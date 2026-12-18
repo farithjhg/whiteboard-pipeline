@@ -77,6 +77,7 @@ wbp approve <id>             # refuses while a claim is unticked; prints the ren
 wbp render                   # submit to Golpo, wait, download output/<id>/video.mp4
 wbp upload                   # uploads as private (or scheduled, see below)
 wbp status                   # every job, its stage, its spend
+wbp ui                       # the same steps in the browser, plus an assistant on the local model
 ```
 
 Optional: drop a `thumbnail.jpg` or `thumbnail.png` (1280×720) into `output/<id>/` before uploading. Custom thumbnails need a verified YouTube channel.

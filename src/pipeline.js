@@ -230,9 +230,11 @@ export function nextSlots(cfg, store, count, now) {
   return slots;
 }
 
-export async function upload(ctx, { limit } = {}) {
+export async function upload(ctx, { limit, ids } = {}) {
   const { cfg, store, log } = ctx;
-  const jobs = store.inStage('rendered').slice(0, limit ?? cfg.youtube.maxUploadsPerRun);
+  const ready = store.inStage('rendered').filter((j) => !ids?.length || ids.includes(j.id));
+  if (ids?.length && ready.length < ids.length) throw new Error(`Only rendered videos can be uploaded; not rendered: ${ids.filter((id) => !ready.some((j) => j.id === id)).join(', ')}`);
+  const jobs = ready.slice(0, limit ?? cfg.youtube.maxUploadsPerRun);
   if (!jobs.length) return [];
   const uploader = await ctx.deps.uploader();
   const uploaded = [];

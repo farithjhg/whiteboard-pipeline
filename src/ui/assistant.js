@@ -1,0 +1,159 @@
+// The assistant on the "Assistant" page: the local Ollama model with tools to
+// read the pipeline. It never runs an action itself; it proposes one, the page
+// shows it as a button, and only the person's click runs it.
+import { jobDetail, ACTIONS } from './shared.js';
+
+const MAX_ROUNDS = 6;
+const MAX_HISTORY = 40;
+
+const TOOLS = [
+  {
+    name: 'list_jobs',
+    description: 'Every job in the pipeline with its id, stage, title and any error. Stages: idea, scripted (waiting for review), approved, rendered, uploaded, rejected, failed.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'read_job',
+    description: 'One job: its stage, the full script.md the person edits, which claims are still unticked, and for a local render the drawing prompt and check result of every scene.',
+    parameters: { type: 'object', properties: { id: { type: 'string', description: 'Job id, like v20261218-250225' } }, required: ['id'] },
+  },
+  {
+    name: 'read_task_log',
+    description: 'Recent actions (research, draft, render, upload...) with their status; with task_id, the last lines of that action\'s log.',
+    parameters: { type: 'object', properties: { task_id: { type: 'string' } } },
+  },
+  {
+    name: 'propose_action',
+    description: 'Offer the person a button that runs one pipeline action. Nothing runs until they click it. Use it when the person asks for an action or it is clearly the next step.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: Object.keys(ACTIONS) },
+        id: { type: 'string', description: 'Job id; every action except research needs one' },
+        query: { type: 'string', description: 'research only: a search phrase instead of the configured ones' },
+        why: { type: 'string', description: 'One short sentence shown under the button' },
+      },
+      required: ['action', 'why'],
+    },
+  },
+];
+
+function systemPrompt(cfg, focusJob) {
+  return `You are the studio assistant in "wbp ui", a local app that makes whiteboard explainer videos for one YouTube channel. You run on this Mac.
+
+The pipeline, in order:
+1. research: find old popular videos in the niche (YouTube API) -> ideas
+2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
+3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)
+4. approve: refuses while any claim is unticked -> "approved"
+5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
+6. the person watches the video, then attach -> "rendered"
+7. upload: to YouTube as ${cfg.youtube.privacyStatus}
+
+Rules:
+- Use the tools to look things up; never guess a job id, a stage or what a script says.
+- You cannot run actions. To offer one, call propose_action; the person decides. Say "I've put a button below" rather than claiming it ran.
+- Never tick claims or approve on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
+- When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
+- For a render, read_job shows each scene's check. A scene that never passed is worth a look: suggest rewriting its "drawing" in scenes.json with fewer, simpler objects.
+- Be brief and plain. Short paragraphs, no headings.
+Settings: scripts by ${cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model}; render engine ${cfg.render.engine}; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
+}
+
+function runTool(app, name, args, proposals) {
+  const store = app.ctx().store;
+  switch (name) {
+    case 'list_jobs':
+      return store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title, ...(j.stage === 'failed' ? { failedStage: j.failedStage, error: j.lastError } : {}), ...(j.youtube?.url ? { url: j.youtube.url } : {}) }));
+    case 'read_job': {
+      const d = jobDetail(app.cfg, store.get(String(args.id ?? '')));
+      return {
+        id: d.job.id,
+        stage: d.job.stage,
+        inspiredBy: d.job.source?.title,
+        scriptMd: d.scriptMd,
+        uncheckedClaims: d.parsed?.unchecked ?? null,
+        render: d.local && {
+          video: Boolean(d.local.video),
+          scenes: d.local.scenes.map((s) => ({ n: s.n, drawing: s.drawing, passed: s.check?.passed ?? null, attempts: s.check?.attempts, problem: s.check?.vision?.problems || (s.check && !s.check.passed ? s.check.pixels : undefined) })),
+        },
+      };
+    }
+    case 'read_task_log': {
+      if (args.task_id) {
+        const t = app.tasks.items.get(String(args.task_id));
+        if (!t) return { error: 'No such task' };
+        return { ...app.tasks.summary(t), log: t.log.slice(-60) };
+      }
+      return app.tasks.list().slice(0, 10);
+    }
+    case 'propose_action': {
+      const spec = ACTIONS[args.action];
+      if (!spec) return { error: `Unknown action ${args.action}` };
+      if (spec.needsId && !args.id) return { error: `${args.action} needs a job id` };
+      if (spec.needsId) store.get(String(args.id)); // throws for an unknown id
+      const p = { action: args.action, id: args.id ?? null, query: args.query ?? null, why: args.why ?? '', label: `${spec.label}${args.id ? ` ${args.id}` : ''}` };
+      proposals.push(p);
+      return { shown: true, note: 'The person sees a button for this. It has not run.' };
+    }
+    default:
+      return { error: `No tool ${name}` };
+  }
+}
+
+export async function assistantTurn({ app, messages, focusJob, fetchImpl = globalThis.fetch }) {
+  const { cfg } = app;
+  const model = cfg.ui?.assistantModel ?? cfg.script.ollamaModel;
+  const url = `${cfg.script.ollamaUrl.replace(/\/$/, '')}/api/chat`;
+  // Keep only roles Ollama understands, and the recent part of a long chat.
+  const history = messages.filter((m) => ['user', 'assistant', 'tool'].includes(m?.role)).slice(-MAX_HISTORY);
+  while (history.length && history[0].role === 'tool') history.shift();
+  const proposals = [];
+  const added = [];
+
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    let res;
+    try {
+      res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          think: false,
+          tools: TOOLS.map((t) => ({ type: 'function', function: t })),
+          options: { num_ctx: cfg.script.ollamaNumCtx, temperature: 0.3 },
+          messages: [{ role: 'system', content: systemPrompt(cfg, focusJob) }, ...history, ...added],
+        }),
+      });
+    } catch (err) {
+      throw new Error(`Could not reach Ollama at ${cfg.script.ollamaUrl} (${err.message}). Open the Ollama app.`);
+    }
+    const body = await res.text();
+    if (!res.ok) throw new Error(`Ollama answered ${res.status}: ${body.slice(0, 200)}${res.status === 404 ? ` (ollama pull ${model})` : ''}`);
+    const msg = JSON.parse(body).message ?? {};
+    const calls = msg.tool_calls ?? [];
+    added.push({ role: 'assistant', content: msg.content ?? '', ...(calls.length ? { tool_calls: calls } : {}) });
+    if (!calls.length) break;
+    for (const call of calls) {
+      const name = call.function?.name;
+      let args = call.function?.arguments ?? {};
+      if (typeof args === 'string') {
+        try {
+          args = JSON.parse(args);
+        } catch {
+          args = {};
+        }
+      }
+      let result;
+      try {
+        result = runTool(app, name, args, proposals);
+      } catch (err) {
+        result = { error: err.message };
+      }
+      added.push({ role: 'tool', tool_name: name, content: JSON.stringify(result) });
+    }
+  }
+  const last = [...added].reverse().find((m) => m.role === 'assistant' && m.content?.trim());
+  return { messages: [...history, ...added], reply: last?.content ?? '', proposals };
+}
