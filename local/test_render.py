@@ -126,7 +126,7 @@ class FakeOllama(BaseHTTPRequestHandler):
         if "images" in msg:
             ok = not FakeOllama.reject_first_drawing
             FakeOllama.reject_first_drawing = False
-            out = {"white_background": True, "matches_scene": ok, "has_text": False, "problems": "" if ok else "no thermometer"}
+            out = {"white_background": True, "line_art": True, "matches_scene": ok, "has_text": False, "problems": "" if ok else "no thermometer"}
         else:
             n = msg["content"].count("\n") and int(msg["content"].split("split into ")[1].split(" ")[0])
             out = {"scenes": [{"index": i + 1, "drawing": f"a stick figure, scene {i + 1}"} for i in range(n)]}
@@ -148,6 +148,34 @@ class FakeDrawer:
         d.ellipse((260, 60, 380, 180), outline="black", width=6)
         d.line((320, 180, 320, 290), fill="black", width=6)
         im.save(out)
+
+
+class DrawerSave(unittest.TestCase):
+    def test_redraw_replaces_the_file(self):
+        """mflux's save() keeps an existing file unless overwrite=True."""
+
+        class Image:
+            def __init__(self, seed):
+                self.seed = seed
+
+            def save(self, path, export_json_metadata=False, overwrite=False):
+                p = Path(path)
+                if p.exists() and not overwrite:
+                    p = p.with_name(f"{p.stem}_1{p.suffix}")
+                p.write_text(str(self.seed))
+
+        class Model:
+            def generate_image(self, seed, prompt, **k):
+                return Image(seed)
+
+        drawer = object.__new__(render.Drawer)
+        drawer.model, drawer.steps, drawer.width, drawer.height = Model(), 9, 64, 64
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "scene_01.png"
+            drawer.draw("x", 1000, png)
+            drawer.draw("x", 1001, png)
+            self.assertEqual(png.read_text(), "1001")
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["scene_01.png"])
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
