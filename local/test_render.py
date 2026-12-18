@@ -150,6 +150,115 @@ class FakeDrawer:
         im.save(out)
 
 
+class VoiceWindow(unittest.TestCase):
+    """voice_prep.pick_window: which stretch of a recording becomes the reference."""
+
+    def words(self, text, step=0.5):
+        return [{"word": w, "start": i * step, "end": i * step + 0.4} for i, w in enumerate(text.split())]
+
+    def test_ends_at_a_sentence_inside_the_limit(self):
+        import voice_prep
+
+        w = self.words("Ajá compadre siéntese que le voy a echar el cuento. Yo me crie oyendo vallenato en la terraza de mi casa con la radio prendida desde temprano y", step=0.7)
+        i, j = voice_prep.pick_window(w, max_s=14)
+        self.assertEqual((i, j), (0, 10))
+        self.assertTrue(w[j - 1]["word"].endswith("."))
+
+    def test_without_punctuation_it_cuts_at_the_longest_pause(self):
+        import voice_prep
+
+        w = self.words(" ".join(f"w{k}" for k in range(40)))
+        for later in w[16:]:  # a breath after word 15 (6.4 s in)
+            later["start"] += 0.6
+            later["end"] += 0.6
+        self.assertEqual(voice_prep.pick_window(w, max_s=14), (0, 16))
+
+    def test_with_no_pause_it_keeps_what_fits(self):
+        import voice_prep
+
+        w = self.words(" ".join(f"w{k}" for k in range(60)))
+        i, j = voice_prep.pick_window(w, max_s=14)
+        self.assertLessEqual(w[j - 1]["end"] - w[0]["start"], 14)
+        self.assertEqual(j, 28)
+
+    def test_short_recordings_are_kept_whole(self):
+        import voice_prep
+
+        w = self.words("Hola, soy de Pivijay.")
+        self.assertEqual(voice_prep.pick_window(w), (0, 4))
+        self.assertEqual(voice_prep.pick_window([]), (0, 0))
+
+
+class CloneTrim(unittest.TestCase):
+    """tts_clone.find_start: where the new text begins after a repeated reference tail."""
+
+    def words(self, text, t0=0.0):
+        return [{"word": w, "start": t0 + i * 0.4, "end": t0 + i * 0.4 + 0.3} for i, w in enumerate(text.split())]
+
+    def test_cuts_repeated_reference_tail(self):
+        import tts_clone
+
+        heard = self.words("Un amigo que se fue. Bienvenidos a Vallenatos de mi Tierra.")
+        self.assertAlmostEqual(tts_clone.find_start(heard, "Bienvenidos a Vallenatos de mi Tierra."), 2.0)
+
+    def test_nothing_to_cut_when_it_starts_right(self):
+        import tts_clone
+
+        heard = self.words("La gota fría nació de una piqueria")
+        self.assertIsNone(tts_clone.find_start(heard, "La Gota Fría nació de una piqueria"))
+
+    def test_accents_and_case_do_not_matter(self):
+        import tts_clone
+
+        heard = self.words("compadres. Pero antes de contar quien gano")
+        self.assertAlmostEqual(tts_clone.find_start(heard, "Pero antes de contar quién ganó"), 0.4)
+
+    def test_no_cut_when_the_text_is_not_found(self):
+        import tts_clone
+
+        self.assertIsNone(tts_clone.find_start(self.words("algo totalmente distinto aquí"), "Bienvenidos a la parranda"))
+
+
+class CloneVoices(unittest.TestCase):
+    """render.clone_voices hands every scene to the helper in one call."""
+
+    def test_one_call_for_all_scenes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "fake_helper.py"
+            fake.write_text(
+                "import json, sys, wave\n"
+                "job = json.load(sys.stdin)\n"
+                "open(sys.argv[0] + '.job', 'w').write(json.dumps(job))\n"
+                "print('mlx-audio chatter')\n"
+                "for it in job['items']:\n"
+                "    with wave.open(it['out'], 'wb') as w:\n"
+                "        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(b'\\0\\0' * 24000)\n"
+                "    print(json.dumps({'out': it['out'], 'seconds': 1.0, 'cut': 0.5, 'note': ', cut 0.5 s'}))\n"
+            )
+            ref = tmp / "ref.wav"
+            ref.write_bytes(b"RIFF")
+            (tmp / "ref.txt").write_text("Soy de Pivijay.\n")
+            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es")
+            real = render.CLONE_HELPER
+            render.CLONE_HELPER = fake
+            try:
+                render.clone_voices(a, [(1, "Hola.", tmp / "scene_01.wav"), (2, "Adiós.", tmp / "scene_02.wav")])
+            finally:
+                render.CLONE_HELPER = real
+            job = json.loads(Path(str(fake) + ".job").read_text())
+            self.assertEqual([i["text"] for i in job["items"]], ["Hola.", "Adiós."])
+            self.assertEqual(job["ref_text"], "Soy de Pivijay.")
+            self.assertEqual(job["lang"], "es")
+            self.assertTrue((tmp / "scene_02.wav").exists())
+
+    def test_missing_reference_is_explained(self):
+        a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", ref_audio="/no/such.wav", ref_text="x", lang="es")
+        with self.assertRaises(SystemExit) as e:
+            render.clone_voices(a, [(1, "Hola.", Path("/tmp/x.wav"))])
+        self.assertIn("--ref-audio", str(e.exception))
+
+
 class DrawerSave(unittest.TestCase):
     def test_redraw_replaces_the_file(self):
         """mflux's save() keeps an existing file unless overwrite=True."""

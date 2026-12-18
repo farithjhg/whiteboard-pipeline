@@ -17,6 +17,14 @@ export const DEFAULTS = {
     competitorMinViews: 100_000,
     resultsPerQuery: 50,
     saturationChecksPerRun: 10,
+    // Keep only old videos whose title has one of these words, e.g.
+    // ["historia", "anécdota"] in a music niche. Empty keeps everything.
+    titleMustInclude: [],
+    // What the "how crowded is it now" search looks for; {topic} is the old
+    // title cleaned up. E.g. "historia de la canción {topic}".
+    saturationQuery: '{topic}',
+    // "revive" (default) or "untold": see findIdeas in src/research.js.
+    mode: 'revive',
     regionCode: 'US',
     relevanceLanguage: 'en',
   },
@@ -48,6 +56,10 @@ export const DEFAULTS = {
     // whiteboard-animator (docs/mac-mini-local.md, step 6), and the voice.
     python: '~/wbp-local/bin/python',
     voice: null, // a name from `ollama show phonon`, e.g. "Hugh"
+    // Or narrate in the voice of a short recording, in any language Qwen3-TTS
+    // speaks: { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es" }
+    // (docs/mac-mini-local.md, "A voice in another language").
+    clone: null,
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {

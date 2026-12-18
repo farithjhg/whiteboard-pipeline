@@ -30,7 +30,7 @@ export async function research(ctx, queries) {
   const created = ideas.map((v) =>
     store.create({
       source: { id: v.id, title: v.title, channelTitle: v.channelTitle, views: v.views, seconds: v.seconds, publishedAt: v.publishedAt, query: v.query },
-      research: { score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews },
+      research: { score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews, ...(v.mode ? { mode: v.mode, competitors: v.competitors } : {}) },
     }),
   );
   log(`${created.length} new ideas (${yt.searchCalls} of the 100 daily search.list calls used)`);

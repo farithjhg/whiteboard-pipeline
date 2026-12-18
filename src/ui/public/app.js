@@ -444,10 +444,220 @@ function assistantView() {
   );
 }
 
+// ---------- voice ----------
+
+// Follow a task's log; onEnd gets "done" or "failed" and the error.
+function stream(taskId, onLine, onEnd) {
+  const es = new EventSource(`/api/tasks/${taskId}/stream`);
+  es.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'log') onLine(ev.line);
+    if (ev.type === 'end') {
+      es.close();
+      onEnd(ev.status, ev.error);
+    }
+  };
+  es.onerror = () => es.close();
+}
+
+const MAX_RECORD = 45;
+const recorder = { rec: null, stream: null, ctx: null, chunks: [], blob: null, type: '', timer: null, started: 0 };
+
+function stopMic() {
+  recorder.stream?.getTracks().forEach((t) => t.stop());
+  recorder.ctx?.close().catch(() => {});
+  clearInterval(recorder.timer);
+  Object.assign(recorder, { rec: null, stream: null, ctx: null, timer: null });
+}
+
+async function voiceView() {
+  const v = await api('GET', '/api/voice');
+  const progress = h('pre', { class: 'log voice-log', hidden: true, 'aria-live': 'polite' });
+
+  async function sendAudio(blob, ext, source) {
+    if (blob.size < 2000) return toast('That recording is empty. Check the microphone.', true);
+    progress.hidden = false;
+    progress.textContent = 'Sending the recording to this Mac…\n';
+    try {
+      const res = await fetch(`/api/voice/recordings?ext=${encodeURIComponent(ext)}&source=${source}`, { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+      const t = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(t.error || `${res.status} ${res.statusText}`);
+      stream(t.id, (line) => { progress.textContent += `${line}\n`; progress.scrollTop = progress.scrollHeight; }, async (status, error) => {
+        await refresh();
+        if (status === 'done') {
+          toast(`Voice ${t.voice} is ready. Check its words, then hear a test.`);
+          recorder.blob = null;
+          route();
+        } else {
+          progress.textContent += `\n${error}\n`;
+          toast(`Could not prepare the voice: ${error}`, true);
+        }
+      });
+    } catch (err) {
+      progress.textContent += `${err.message}\n`;
+      toast(err.message, true);
+    }
+  }
+
+  // ---- record in the browser ----
+  const clock = h('span', { class: 'clock', text: '0:00' });
+  const level = h('span', { class: 'level' }, h('span', { class: 'fill' }));
+  const recBtn = h('button', { class: 'primary rec' }, 'Start recording');
+  const playback = h('div', { class: 'take', hidden: true });
+
+  function showTake() {
+    if (!recorder.blob) return void (playback.hidden = true);
+    const url = URL.createObjectURL(recorder.blob);
+    const secs = Math.round((recorder.duration ?? 0));
+    playback.hidden = false;
+    playback.replaceChildren(
+      h('audio', { controls: true, src: url }),
+      h('div', { class: 'row' },
+        h('button', { class: 'go', onclick: (e) => { e.target.disabled = true; sendAudio(recorder.blob, recorder.type.includes('mp4') ? 'm4a' : 'webm', 'browser'); } }, 'Make a voice from this take'),
+        h('button', { class: 'quiet', onclick: () => { recorder.blob = null; showTake(); } }, 'Discard'),
+        h('span', { class: 'meta', text: `${secs} s recorded` })),
+    );
+  }
+
+  async function start() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('This browser cannot record. Upload a file instead.', true);
+    try {
+      // No browser clean-up: noise suppression and auto gain make a cloned voice sound processed.
+      recorder.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    } catch (err) {
+      return toast(`No microphone: ${err.message}. Allow the microphone for this page, or upload a file.`, true);
+    }
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+    recorder.rec = new MediaRecorder(recorder.stream, type ? { mimeType: type } : {});
+    recorder.type = recorder.rec.mimeType || type;
+    recorder.chunks = [];
+    recorder.rec.ondataavailable = (e) => e.data.size && recorder.chunks.push(e.data);
+    recorder.rec.onstop = () => {
+      recorder.duration = (Date.now() - recorder.started) / 1000;
+      recorder.blob = new Blob(recorder.chunks, { type: recorder.type.split(';')[0] || 'audio/webm' });
+      stopMic();
+      recBtn.textContent = 'Record again';
+      recBtn.classList.remove('live');
+      level.firstChild.style.width = '0';
+      showTake();
+    };
+    recorder.ctx = new AudioContext();
+    const an = recorder.ctx.createAnalyser();
+    an.fftSize = 1024;
+    recorder.ctx.createMediaStreamSource(recorder.stream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const tick = () => {
+      if (!recorder.rec) return;
+      an.getFloatTimeDomainData(buf);
+      let peak = 0;
+      for (const x of buf) peak = Math.max(peak, Math.abs(x));
+      level.firstChild.style.width = `${Math.min(100, peak * 140)}%`;
+      level.classList.toggle('hot', peak > 0.95);
+      requestAnimationFrame(tick);
+    };
+    recorder.started = Date.now();
+    recorder.rec.start(250);
+    recBtn.textContent = 'Stop';
+    recBtn.classList.add('live');
+    playback.hidden = true;
+    recorder.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - recorder.started) / 1000);
+      clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      if (s >= MAX_RECORD) recorder.rec?.stop();
+    }, 250);
+    tick();
+  }
+  recBtn.addEventListener('click', () => (recorder.rec ? recorder.rec.stop() : start()));
+  showTake();
+
+  // ---- upload a file ----
+  const file = h('input', { type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp', id: 'voice-file', class: 'file', onchange: (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const ext = (f.name.split('.').pop() || 'audio').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'audio';
+    sendAudio(f, ext, 'upload');
+    e.target.value = '';
+  } });
+
+  // ---- the voices made so far ----
+  function voiceCard(x) {
+    const words = h('textarea', { rows: 4, 'aria-label': `What ${x.name} says` }, x.text);
+    const saveWords = h('button', { class: 'quiet', onclick: async () => {
+      try {
+        await api('PUT', `/api/voice/${x.name}/text`, { text: words.value });
+        toast('Words saved');
+      } catch (err) { toast(err.message, true); }
+    } }, 'Save words');
+    const say = h('textarea', { rows: 3, 'aria-label': 'Test sentence' }, x.test?.text ?? v.testText);
+    const testLog = h('p', { class: 'meta', 'aria-live': 'polite' });
+    const testBtn = h('button', { class: 'primary', onclick: async () => {
+      testBtn.disabled = true;
+      try {
+        if (words.value.trim() !== x.text) await api('PUT', `/api/voice/${x.name}/text`, { text: words.value });
+        const t = await api('POST', `/api/voice/${x.name}/test`, { text: say.value });
+        testLog.textContent = 'Starting…';
+        stream(t.id, (line) => (testLog.textContent = line), async (status, error) => {
+          testBtn.disabled = false;
+          if (status === 'done') { toast('Test ready. Press play.'); route(); }
+          else { testLog.textContent = error; toast(error, true); }
+        });
+      } catch (err) { testBtn.disabled = false; toast(err.message, true); }
+    } }, x.test ? 'Hear it again' : 'Hear a test');
+    const useBtn = h('button', { class: 'go', onclick: async () => {
+      if (!(await confirmBox(`Narrate with ${x.name}?`, 'New renders on this channel will speak in this voice. Videos already rendered keep theirs.', 'Use this voice'))) return;
+      try {
+        await api('POST', `/api/voice/${x.name}/use`, {});
+        await refresh();
+        toast(`New renders will use ${x.name}`);
+        route();
+      } catch (err) { toast(err.message, true); }
+    } }, 'Use for narration');
+
+    return h('article', { class: `voice-card${x.active ? ' active' : ''}` },
+      h('div', { class: 'row between' },
+        h('h3', { text: x.name }),
+        x.active ? h('span', { class: 'chip uploaded', text: 'Narrating new videos' }) : useBtn),
+      h('p', { class: 'meta', text: `${x.seconds ?? '?'} s kept${x.source ? `, ${x.source === 'upload' ? 'uploaded file' : 'recorded here'}` : ''}, ${ago(x.createdAt)}` }),
+      h('div', { class: 'pair' },
+        h('div', {}, h('p', { class: 'label', text: 'Reference' }), h('audio', { controls: true, preload: 'none', src: `/voice-files/${x.name}.wav` })),
+        h('div', {}, h('p', { class: 'label', text: 'Test' }), x.test ? h('audio', { controls: true, preload: 'none', src: x.test.url }) : h('p', { class: 'meta', text: 'No test yet' }))),
+      h('label', { class: 'label', text: 'What the reference says, word for word' }), words,
+      h('div', { class: 'row' }, saveWords, x.fullText && x.fullText !== x.text && h('span', { class: 'meta', text: 'Only the first sentences were kept: 6 to 14 seconds clone best.' })),
+      h('label', { class: 'label', text: 'Test sentence' }), say,
+      h('div', { class: 'row' }, testBtn, testLog),
+    );
+  }
+
+  return h('div', { class: 'voice' },
+    h('h1', { text: 'Voice' }),
+    h('p', { class: 'lede', text: `The narration voice for ${state.channel}. Record yourself here or upload a recording from your phone. This Mac keeps 6 to 14 seconds of clear speech, writes down the words, and learns the voice from them. Nothing leaves this Mac.` }),
+    !v.ready && h('p', { class: 'error', text: `The voice tools are not installed: no Python at ${v.python}. Set them up with docs/mac-mini-local.md, "A voice in another language", then reload.` }),
+    h('div', { class: 'voice-grid' },
+      h('section', { class: 'voice-in' },
+        h('h2', { text: 'Record here' }),
+        h('p', { class: 'meta', text: 'Read this out loud, with the energy you would use telling it to a friend. Or tell a story of your own; the words are written down for you.' }),
+        h('blockquote', { class: 'read-aloud', text: v.paragraph }),
+        h('div', { class: 'row' }, recBtn, clock, level),
+        h('p', { class: 'meta', text: `Quiet room, mouth a hand's width from the mic. Stops by itself after ${MAX_RECORD} s.` }),
+        playback),
+      h('section', { class: 'voice-in' },
+        h('h2', { text: 'Upload from your phone' }),
+        h('p', { class: 'meta', text: 'Record with the phone\'s voice recorder (Voice Memos on iPhone), send it to this Mac with AirDrop, WhatsApp or email, then pick the file. Any common format works: m4a, mp3, wav, ogg, opus.' }),
+        h('div', { class: 'row' }, file, h('label', { class: 'button', for: 'voice-file', text: 'Choose a recording' })))),
+    progress,
+    h('h2', { class: 'voices-head', text: v.voices.length ? 'Voices' : 'No voices yet' }),
+    v.voices.length ? h('div', { class: 'voices' }, v.voices.map(voiceCard)) : h('p', { class: 'empty', text: 'Make one above. It shows up here with a test you can listen to before using it.' }),
+  );
+}
+
 // ---------- routing ----------
 
 async function route() {
   window.onbeforeunload = null;
+  if (!location.hash.startsWith('#/voice') && recorder.rec) {
+    recorder.rec.stop();
+    stopMic();
+  }
   const [, page, arg] = location.hash.split('/');
   for (const a of document.querySelectorAll('[data-nav]')) a.toggleAttribute('aria-current', a.dataset.nav === (page || 'board') || (page === 'job' && a.dataset.nav === 'board'));
   document.querySelectorAll('[data-nav][aria-current]').forEach((a) => a.setAttribute('aria-current', 'page'));
@@ -456,6 +666,7 @@ async function route() {
     let node;
     if (page === 'job' && arg) node = await jobView(arg);
     else if (page === 'assistant') node = assistantView();
+    else if (page === 'voice') node = await voiceView();
     else if (page === 'activity') node = activityView(arg);
     else node = boardView();
     view.replaceChildren(node);
@@ -474,5 +685,5 @@ route();
 // Pick up stages changed from the CLI in another window.
 setInterval(() => {
   if (document.hidden || document.activeElement?.tagName === 'TEXTAREA') return;
-  refresh().then(() => { if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity')) route(); }).catch(() => {});
+  refresh().then(() => { if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity') && !location.hash.startsWith('#/voice')) route(); }).catch(() => {});
 }, 15000);

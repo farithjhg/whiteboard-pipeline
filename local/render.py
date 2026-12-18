@@ -7,7 +7,8 @@ Steps, each saved under output/<id>/local/ so a re-run skips finished work:
   1. Split the "## Script" narration of script.md into scenes of a few sentences.
      The narration is used word for word; the model never rewrites it.
   2. Ollama writes one drawing description per scene.
-  3. Ollama's Phonon voice reads each scene (scene_NN.wav).
+  3. Ollama's Phonon voice reads each scene (scene_NN.wav), or with --tts clone,
+     Qwen3-TTS reads it in the voice of a short recording (local/tts_clone.py).
   4. Z-Image Turbo (mflux, MLX) draws each scene (scene_NN.png).
   5. Each drawing is checked: a pixel test for a white background, then the
      Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
@@ -23,7 +24,9 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -66,6 +69,7 @@ CHECK_SCHEMA = {
 }
 
 SAMPLE_RATE = 24_000  # Phonon: 16-bit mono PCM at 24 kHz
+CLONE_HELPER = Path(__file__).with_name("tts_clone.py")
 
 
 # ---------- script.md ----------
@@ -218,7 +222,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
         "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
-        "scenes. No words, labels or numbers in the drawing. Do not describe style, colors of the "
+        "scenes. Write every description in English, whatever the narration's language. "
+        "No words, labels or numbers in the drawing. Do not describe style, colors of the "
         f"background or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
     )
     for _ in range(2):
@@ -269,6 +274,41 @@ class Drawer:
         image.save(str(out), overwrite=True)
 
 
+# ---------- cloned voice (mlx-audio, in its own Python) ----------
+
+def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
+    """Narrate (n, text, wav) items in the --ref-audio voice with local/tts_clone.py."""
+    python = Path(os.path.expanduser(a.tts_python))
+    if not python.exists():
+        raise SystemExit(f"No Python at {python}. Create it (docs/mac-mini-local.md, \"A voice in another language\") or pass --tts-python.")
+    if not a.ref_audio or not Path(a.ref_audio).exists():
+        raise SystemExit("--tts clone needs --ref-audio: a WAV of the voice to use")
+    if not a.ref_text:
+        raise SystemExit("--tts clone needs --ref-text: what --ref-audio says, word for word")
+    ref_text = Path(a.ref_text).read_text().strip() if a.ref_text.endswith(".txt") and Path(a.ref_text).exists() else a.ref_text
+    job = {
+        "model": a.tts_model, "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
+        "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
+    }
+    names = {str(wav.resolve()): n for n, _, wav in items}
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
+    print(f"Narrating {len(items)} scenes in the cloned voice ({a.tts_model})...")
+    proc = subprocess.Popen([str(python), str(CLONE_HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc.stdin.write(json.dumps(job))
+    proc.stdin.close()
+    for line in proc.stdout:
+        if not line.startswith("{"):
+            continue  # mlx-audio's own progress output
+        r = json.loads(line)
+        print(f"  voice {names.get(r['out'], 0):02d}: {r['seconds']:.1f} s{r.get('note', '')}")
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        for _, _, wav in items:  # a half-written clip would be reused next run
+            if wav.exists() and wav.stat().st_size < 1000:
+                wav.unlink()
+        raise SystemExit(f"tts_clone.py failed:\n{err[-1500:]}")
+
+
 # ---------- main ----------
 
 def main(argv: list[str] | None = None) -> None:
@@ -278,6 +318,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--model", default="gemma4:31b", help="Ollama model for drawing prompts and checks (needs image input)")
     ap.add_argument("--voice-model", default="phonon")
     ap.add_argument("--voice", default=None, help="a voice from `ollama show phonon`, e.g. Hugh; default: the model's own")
+    ap.add_argument("--tts", default="phonon", choices=["phonon", "clone"], help="clone: speak in the voice of --ref-audio (Qwen3-TTS, any language)")
+    ap.add_argument("--tts-python", default="~/wbp-tts/bin/python", help="--tts clone: the Python that has mlx-audio")
+    ap.add_argument("--tts-model", default="mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit")
+    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-15 s of clean speech in the voice to use")
+    ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
+    ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")
     ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")
     ap.add_argument("--quantize", type=int, default=8, choices=[4, 8])
     ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
@@ -317,12 +363,15 @@ def main(argv: list[str] | None = None) -> None:
     save()
 
     # 3. Narration.
-    for sc in manifest["scenes"]:
-        wav = work / f"scene_{sc['n']:02d}.wav"
-        if not wav.exists():
-            secs = write_wav(wav, ol.speak(a.voice_model, a.voice, sc["narration"]))
+    missing = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.wav").exists()]
+    if a.tts == "clone":
+        if missing:
+            clone_voices(a, [(sc["n"], sc["narration"], work / f"scene_{sc['n']:02d}.wav") for sc in missing])
+    else:
+        for sc in missing:
+            secs = write_wav(work / f"scene_{sc['n']:02d}.wav", ol.speak(a.voice_model, a.voice, sc["narration"]))
             print(f"  voice {sc['n']:02d}: {secs:.1f} s")
-    ol.unload(a.voice_model)
+        ol.unload(a.voice_model)
 
     # 4-5. Drawings, checked and redrawn.
     todo = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.png").exists()]

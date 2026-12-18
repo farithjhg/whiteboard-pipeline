@@ -204,8 +204,33 @@ dialog::backdrop { background: rgba(27,31,36,.35); }
 dialog h2 { font-size: var(--step-1); margin-bottom: 8px; }
 dialog p { color: var(--ink-soft); margin-bottom: 20px; }
 
+/* ---- voice ---- */
+.voice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; margin-top: 24px; }
+.voice-in { display: grid; gap: 12px; align-content: start; border-top: 3px solid var(--tray); padding-top: 16px; }
+.read-aloud { margin: 4px 0; font: 500 var(--step-1)/1.6 var(--head); max-width: 52ch; border-left: 3px solid var(--blue); padding-left: 16px; }
+.rec.live { background: var(--red); border-color: var(--red); }
+.clock { font-variant-numeric: tabular-nums; color: var(--ink-soft); min-width: 3ch; }
+.level { flex: 1; min-width: 120px; max-width: 260px; height: 8px; border-radius: 999px; background: var(--wall); overflow: hidden; }
+.level .fill { display: block; height: 100%; width: 0; background: var(--green); transition: width 60ms linear; }
+.level.hot .fill { background: var(--red); }
+.take { display: grid; gap: 10px; }
+.file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.file:focus-visible + .button { outline: 3px solid var(--blue); outline-offset: 2px; }
+label.button { cursor: pointer; }
+.voice-log { margin-top: 20px; max-height: 220px; }
+.voices-head { margin-top: 36px; }
+.voices { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 20px; margin-top: 14px; }
+.voice-card { display: grid; gap: 8px; border: 1.5px solid var(--tray); border-radius: 10px; padding: 16px; align-content: start; }
+.voice-card.active { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
+.voice-card textarea { font: inherit; border: 1.5px solid var(--tray); border-radius: 8px; padding: 8px 10px; resize: vertical; }
+.voice-card textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-wash); }
+.voice-card audio { width: 100%; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.label { font-size: var(--step--1); font-weight: 600; color: var(--ink-soft); }
+.row.between { justify-content: space-between; }
+
 @media (max-width: 860px) {
-  .split, .tasks { grid-template-columns: 1fr; }
+  .split, .tasks, .pair { grid-template-columns: 1fr; }
   .panel { position: static; border-left: none; border-top: 3px solid var(--tray); padding: 18px 0 0; }
   .setup { margin-left: 0; width: 100%; }
 }

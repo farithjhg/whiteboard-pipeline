@@ -263,6 +263,39 @@ For the page, set the voice and the Python in `wbp.config.json` rather than on t
 
 `extraArgs` takes any other `render.py` option, such as `["--quantize", "4"]`. The page listens only on 127.0.0.1 and refuses requests from other websites. It runs one render at a time and keeps the Mac awake while it runs.
 
+### A voice in another language (or your own voice)
+
+Phonon's commercial-use voice speaks only English: `phonon:40m-es` and the other language tags are CC BY-NC. For any other language, `local/render.py --tts clone` narrates in the voice of a short recording, using Qwen3-TTS 1.7B (Apache 2.0) through `mlx-audio`. Record your own voice, or someone else's with their clear permission.
+
+Install it in its own Python, so it can't clash with mflux:
+
+```bash
+uv venv ~/wbp-tts -p 3.12
+source ~/wbp-tts/bin/activate
+uv pip install mlx-audio mlx-whisper soundfile
+```
+
+Record about 15 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
+
+```bash
+cd ~/my-channel && mkdir -p voice
+ffmpeg -i ~/Downloads/recording.m4a -ac 1 -ar 24000 voice/mi_voz_ref.wav
+open -e voice/mi_voz_ref.txt      # type the words spoken in mi_voz_ref.wav, exactly
+```
+
+Then tell `wbp.config.json` to use it, and set the script language:
+
+```json
+"script": { "language": "Spanish", ... },
+"render": { "engine": "local", "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es" } }
+```
+
+`wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
+
+The first run downloads the voice model (about 2 GB) and Whisper (about 1.6 GB). Qwen3-TTS copies a voice by continuing the recording, and it often repeats the recording's last words before the new text. `local/tts_clone.py` transcribes every clip with Whisper and cuts at the start of the approved words.
+
+**A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural.
+
 ## 9. When something goes wrong
 
 | Message or symptom | Fix |

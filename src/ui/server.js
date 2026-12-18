@@ -13,6 +13,7 @@ import { fromMarkdown } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
+import { voiceRoutes } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
@@ -86,7 +87,11 @@ export class Tasks {
 export function renderCommand(cfg, id) {
   const r = cfg.render;
   const python = expandHome(r.python);
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...(r.voice ? ['--voice', r.voice] : []), ...(r.extraArgs ?? [])];
+  const c = r.clone;
+  const voice = c
+    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
+    : r.voice ? ['--voice', r.voice] : [];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
@@ -98,7 +103,7 @@ function runRender(cfg, id, append, task, spawnImpl = spawn) {
   const env = { ...process.env, PYTHONUNBUFFERED: '1' };
   // ffmpeg from Homebrew, even when the UI was started from a bare shell.
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
-  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
+  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.clone ? ` --tts clone --ref-audio ${cfg.render.clone.refAudio}` : cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
   return new Promise((resolve, reject) => {
     const child = spawnImpl(cmd, args, { cwd: cfg.paths.root, env });
     task.kill = () => child.kill('SIGINT');
@@ -231,10 +236,13 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     },
   };
 
+  const voice = voiceRoutes({ app, HttpError, send, serveFile, inside, readJson });
+
   async function route(req, res, url) {
     const { pathname } = url;
     const m = (re) => re.exec(pathname);
     let g;
+    if (await voice(req, res, pathname, url)) return;
 
     if (req.method === 'GET' && pathname === '/api/state') {
       const store = app.ctx().store;
@@ -244,7 +252,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
           provider: cfg.script.provider,
           scriptModel: cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model,
           engine: cfg.render.engine,
-          voice: cfg.render.voice,
+          voice: cfg.render.clone ? `cloned from ${path.basename(cfg.render.clone.refAudio)}` : cfg.render.voice,
           reviewRequired: cfg.review.required,
           privacy: cfg.youtube.privacyStatus,
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),

@@ -46,6 +46,9 @@ export function buildPrompt({ idea, cfg, avoidTitles = [], feedback }) {
   const lines = [
     `Topic inspiration: an older video titled "${idea.source.title}" (${idea.source.views.toLocaleString()} views, ${Math.round(idea.source.seconds / 60)} min long, ${idea.source.publishedAt.slice(0, 4)}).`,
     `Niche search term: ${idea.source.query}`,
+    ...(idea.research?.mode === 'untold'
+      ? ['The video is a popular song. Your topic is the true story behind that song: who wrote it, for whom or about what, and how it became known. Tell only what is well documented; where accounts differ or you are unsure, say so in the narration and list it in claims_to_verify. Never invent people, places, dates or anecdotes.']
+      : []),
     `Audience: ${s.audience}`,
     `Channel voice: ${s.channelVoice}`,
     `Language: ${s.language}`,
