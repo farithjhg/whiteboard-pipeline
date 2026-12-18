@@ -1,7 +1,8 @@
-// wbp studio: board, job pages, activity log and assistant. No framework;
-// every piece of text goes in through textContent, never innerHTML.
+// wbp studio: board, job pages, activity log, command palette and assistant.
+// Zero dependencies; every piece of untrusted text goes in through textContent, never innerHTML.
 const view = document.getElementById('view');
 let state = null;
+let boardFilter = '';
 let chat = { messages: [], turns: [], focus: '' };
 
 // ---------- helpers ----------
@@ -15,12 +16,20 @@ function h(tag, attrs = {}, ...kids) {
     else if (k === 'text') el.textContent = v;
     else el.setAttribute(k, v === true ? '' : v);
   }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  for (const kid of kids.flat()) {
+    if (kid != null && kid !== false) {
+      el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    }
+  }
   return el;
 }
 
 async function api(method, url, body) {
-  const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const res = await fetch(url, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
@@ -45,7 +54,18 @@ function confirmBox(title, body, ok) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
 }
 
+function openLightbox(src, title, caption) {
+  const d = document.getElementById('lightbox');
+  const img = document.getElementById('lightbox-img');
+  img.src = src;
+  img.alt = title;
+  document.getElementById('lightbox-title').textContent = title;
+  document.getElementById('lightbox-caption').textContent = caption || '';
+  d.showModal();
+}
+
 const ago = (t) => {
+  if (!t) return '';
   const s = Math.round((Date.now() - new Date(t).getTime()) / 1000);
   if (s < 60) return 'just now';
   if (s < 3600) return `${Math.round(s / 60)} min ago`;
@@ -56,12 +76,30 @@ const minutesOf = (words) => (words / 150).toFixed(1);
 
 // ---------- state and actions ----------
 
+function renderHeaderMeta() {
+  if (!state) return;
+  const c = state.config;
+  const setup = document.getElementById('setup');
+  const pills = [
+    h('span', { class: 'meta-pill' }, h('span', { class: 'dot' }), state.channel),
+    h('span', { class: `meta-pill ${c.provider === 'ollama' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.scriptModel),
+    h('span', { class: `meta-pill ${c.engine === 'local' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.engine === 'local' ? 'local render' : 'Golpo'),
+  ];
+  if (c.voice) pills.push(h('span', { class: 'meta-pill' }, `voice: ${c.voice}`));
+  pills.push(h('span', { class: 'meta-pill' }, c.privacy));
+  setup.replaceChildren(...pills);
+
+  const reviewCount = state.jobs.filter((j) => j.stage === 'scripted' || j.stage === 'failed').length;
+  const reviewBadge = document.getElementById('nav-review');
+  reviewBadge.hidden = reviewCount === 0;
+  reviewBadge.textContent = String(reviewCount);
+
+  document.getElementById('busy').hidden = !state.tasks.some((t) => t.status === 'running');
+}
+
 async function refresh() {
   state = await api('GET', '/api/state');
-  const c = state.config;
-  document.getElementById('setup').textContent =
-    `${state.channel}: scripts by ${c.scriptModel}, ${c.engine === 'local' ? 'drawn on this Mac' : 'rendered by Golpo'}${c.voice ? `, voice ${c.voice}` : ''}, uploads ${c.privacy}`;
-  document.getElementById('busy').hidden = !state.tasks.some((t) => t.status === 'running');
+  renderHeaderMeta();
   return state;
 }
 
@@ -73,7 +111,6 @@ async function run(action, extra = {}) {
   return task;
 }
 
-// Follow a task to its end, then redraw whatever page is open.
 const following = new Set();
 function follow(taskId, onLine) {
   if (following.has(taskId) && !onLine) return;
@@ -108,6 +145,86 @@ async function act(action, extra, btn) {
   }
 }
 
+// ---------- command palette (Cmd/Ctrl+K) ----------
+
+const palette = document.getElementById('palette');
+const paletteInput = document.getElementById('palette-input');
+const paletteList = document.getElementById('palette-list');
+let paletteItems = [];
+let paletteIndex = 0;
+
+function buildPaletteItems(query) {
+  const q = query.trim().toLowerCase();
+  const base = [
+    { label: 'Go to Board', meta: 'View', run: () => (location.hash = '#/board') },
+    { label: 'Go to Assistant', meta: 'View', run: () => (location.hash = '#/assistant') },
+    { label: 'Go to Activity', meta: 'View', run: () => (location.hash = '#/activity') },
+  ];
+  if (state?.config?.youtubeResearch) {
+    base.push({ label: 'Find new topics', meta: 'Action', run: () => act('research', {}) });
+  }
+  const jobItems = (state?.jobs ?? []).map((j) => ({
+    label: j.title || j.id,
+    meta: j.stage,
+    run: () => (location.hash = `#/job/${j.id}`),
+  }));
+  const all = [...base, ...jobItems];
+  return q ? all.filter((item) => item.label.toLowerCase().includes(q) || item.meta.toLowerCase().includes(q)) : all;
+}
+
+function paintPalette() {
+  paletteItems = buildPaletteItems(paletteInput.value);
+  if (paletteIndex >= paletteItems.length) paletteIndex = 0;
+  if (!paletteItems.length) {
+    paletteList.replaceChildren(h('li', { class: 'empty', text: 'No matching videos or commands.' }));
+    return;
+  }
+  paletteList.replaceChildren(...paletteItems.map((item, idx) =>
+    h('li', {}, h('button', {
+      type: 'button',
+      class: `palette-item${idx === paletteIndex ? ' is-active' : ''}`,
+      role: 'option',
+      'aria-selected': String(idx === paletteIndex),
+      onclick: () => {
+        palette.close();
+        item.run();
+      },
+    }, h('span', { text: item.label }), h('span', { class: 'p-meta', text: item.meta })))));
+}
+
+function openPalette() {
+  paletteInput.value = '';
+  paletteIndex = 0;
+  paintPalette();
+  palette.showModal();
+  paletteInput.focus();
+}
+
+document.getElementById('cmd-open').addEventListener('click', openPalette);
+document.getElementById('palette-close').addEventListener('click', () => palette.close());
+paletteInput.addEventListener('input', () => { paletteIndex = 0; paintPalette(); });
+paletteInput.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (paletteItems.length) { paletteIndex = (paletteIndex + 1) % paletteItems.length; paintPalette(); }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (paletteItems.length) { paletteIndex = (paletteIndex - 1 + paletteItems.length) % paletteItems.length; paintPalette(); }
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const item = paletteItems[paletteIndex];
+    if (item) { palette.close(); item.run(); }
+  }
+});
+palette.addEventListener('click', (e) => { if (e.target === palette) palette.close(); });
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (palette.open) palette.close();
+    else openPalette();
+  }
+});
+
 // ---------- board ----------
 
 const STAGES = [
@@ -118,58 +235,150 @@ const STAGES = [
   { stage: 'uploaded', name: 'On YouTube', hint: 'Uploaded videos and their links.' },
 ];
 
-function magnet(j) {
-  const meta = {
-    idea: j.score != null ? `score ${j.score}` : '',
-    scripted: j.words ? `${j.words} words, about ${minutesOf(j.words)} min` : '',
-    approved: 'waiting to render',
-    rendered: 'video attached',
-    uploaded: j.url ?? '',
-    failed: `${j.failedStage} failed: ${j.lastError ?? ''}`,
-    rejected: 'set aside',
-  }[j.stage];
-  return h('a', { class: `magnet ${j.stage}`, href: `#/job/${j.id}` }, h('span', { class: 't', text: j.title || j.id }), h('span', { class: 'm', text: [meta, ago(j.updatedAt)].filter(Boolean).join(', ') }));
+function magnet(j, idx = 0) {
+  const runningRender = state.tasks.some((t) => t.status === 'running' && t.jobId === j.id);
+  const badge = runningRender
+    ? 'Rendering…'
+    : {
+        idea: j.score != null ? `score ${j.score}` : 'Idea',
+        scripted: j.words ? `${j.words}w · ${minutesOf(j.words)}m` : 'Review',
+        approved: 'waiting to render',
+        rendered: 'video attached',
+        uploaded: 'live',
+        failed: `${j.failedStage} failed`,
+        rejected: 'set aside',
+      }[j.stage];
+  const sub = j.stage === 'uploaded' && j.url
+    ? j.url.replace('https://', '')
+    : j.stage === 'failed'
+      ? (j.lastError ?? '').slice(0, 60)
+      : ago(j.updatedAt);
+
+  return h('a', {
+    class: `magnet ${j.stage}${runningRender ? ' is-running' : ''}`,
+    href: `#/job/${j.id}`,
+    style: `animation-delay:${Math.min(idx, 6) * 45}ms`,
+  },
+    h('span', { class: 'open-arrow', 'aria-hidden': 'true', text: '→' }),
+    h('span', { class: 't', text: j.title || j.id }),
+    h('span', { class: 'm-row' },
+      badge && h('span', { class: 'badge', text: badge }),
+      sub && h('span', { class: 'm', text: sub }),
+    ),
+  );
 }
 
 function flowArrow() {
-  // One hand-drawn marker stroke along the stage headings, ending in an arrowhead.
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('class', 'flow');
-  svg.setAttribute('viewBox', '0 0 1060 46');
+  svg.setAttribute('viewBox', '0 0 1120 44');
   svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('aria-hidden', 'true');
-  svg.innerHTML =
-    '<path class="draw" d="M150 27 C 190 20, 215 33, 250 26 S 400 22, 430 27 S 600 31, 650 25 S 820 22, 862 28 S 1010 24, 1046 26"/>' +
-    '<path d="M1034 17 L1048 26 L1033 35"/>';
+  const p1 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p1.setAttribute('class', 'draw');
+  p1.setAttribute('d', 'M100 22 C 170 19, 225 24, 290 21 S 445 19, 520 22 S 675 24, 750 21 S 915 19, 990 22 S 1065 20, 1106 21');
+  const p2 = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p2.setAttribute('d', 'M1094 13 L1108 21 L1093 29');
+  svg.append(p1, p2);
   return svg;
 }
 
 function boardView() {
-  const by = (s) => state.jobs.filter((j) => j.stage === s);
-  const top = h('div', { class: 'job-head' },
-    h('div', {}, h('h1', { text: 'Board' }), h('p', { class: 'lede', text: 'Each note is one video, moving left to right. A red magnet means it is waiting for you.' })),
-    h('div', { class: 'row' },
+  const all = state.jobs;
+  const q = boardFilter.trim().toLowerCase();
+  const visible = q ? all.filter((j) => (j.title || '').toLowerCase().includes(q) || j.id.toLowerCase().includes(q) || (j.source || '').toLowerCase().includes(q)) : all;
+  const by = (s) => visible.filter((j) => j.stage === s);
+  const countAll = (s) => all.filter((j) => j.stage === s).length;
+  const runningCount = state.tasks.filter((t) => t.status === 'running').length;
+  const waitingReview = countAll('scripted');
+  const failedCount = countAll('failed');
+
+  const top = h('div', { class: 'board-hero' },
+    h('div', {},
+      h('h1', { text: 'Board' }),
+      h('p', { class: 'lede', text: 'Each note is one video, moving left to right. A red magnet means it is waiting for you.' }),
+    ),
+    h('div', { class: 'board-actions' },
       h('button', { class: 'quiet', onclick: () => (location.hash = '#/assistant') }, 'Ask the assistant'),
-      h('button', { class: 'primary', disabled: !state.config.youtubeResearch, title: state.config.youtubeResearch ? '' : 'Add YOUTUBE_API_KEY to .env first', onclick: (e) => act('research', {}, e.currentTarget) }, 'Find topics'),
+      h('button', {
+        class: 'primary',
+        disabled: !state.config.youtubeResearch,
+        title: state.config.youtubeResearch ? '' : 'Add YOUTUBE_API_KEY to .env first',
+        onclick: (e) => act('research', {}, e.currentTarget),
+      }, 'Find topics'),
     ),
   );
+
+  const filterInput = h('input', {
+    class: 'filter-input',
+    type: 'search',
+    placeholder: 'Filter videos…',
+    'aria-label': 'Filter videos on board',
+    value: boardFilter,
+    oninput: (e) => {
+      boardFilter = e.target.value;
+      const pos = e.target.selectionStart;
+      route();
+      const next = document.querySelector('.filter-input');
+      if (next) {
+        next.focus();
+        next.setSelectionRange(pos, pos);
+      }
+    },
+  });
+
+  const statsStrip = h('div', { class: 'stats-strip' },
+    waitingReview + failedCount > 0 && h('span', { class: 'stat-pill is-red' }, h('strong', { text: String(waitingReview + failedCount) }), 'needs you'),
+    runningCount > 0 && h('span', { class: 'stat-pill is-blue' }, h('strong', { text: String(runningCount) }), 'running'),
+    h('span', { class: 'stat-pill is-blue' }, h('strong', { text: String(countAll('approved')) }), 'approved'),
+    h('span', { class: 'stat-pill' }, h('strong', { text: String(countAll('rendered')) }), 'ready'),
+    h('span', { class: 'stat-pill is-green' }, h('strong', { text: String(countAll('uploaded')) }), 'on YouTube'),
+    all.length > 0 && h('div', { class: 'filter-wrap' },
+      h('span', { class: 'filter-icon', 'aria-hidden': 'true', text: '⌕' }),
+      filterInput,
+    ),
+  );
+
+  const pipelineTotal = STAGES.reduce((sum, st) => sum + countAll(st.stage), 0);
+  const progressBar = pipelineTotal > 0 && h('div', { class: 'pipeline-bar', 'aria-hidden': 'true' },
+    STAGES.map(({ stage }) => {
+      const n = countAll(stage);
+      return n ? h('span', { class: `seg-${stage}`, style: `width:${(n / pipelineTotal) * 100}%` }) : null;
+    }),
+  );
+
   const cols = STAGES.map(({ stage, name, hint }) => {
     const jobs = by(stage);
-    return h('section', { class: 'col', 'aria-labelledby': `h-${stage}` },
-      h('div', { class: 'stage-head' }, h('h2', { id: `h-${stage}` }, name, h('span', { class: 'count', text: jobs.length || '' }))),
+    return h('section', { class: `col stage-${stage}`, 'aria-labelledby': `h-${stage}` },
+      h('div', { class: 'stage-head' },
+        h('h2', { id: `h-${stage}` },
+          h('span', { class: 'stage-dot', 'aria-hidden': 'true' }),
+          name,
+          h('span', { class: `count${jobs.length ? ' has-items' : ''}`, text: String(jobs.length) }),
+        ),
+      ),
       h('p', { class: 'stage-hint', text: hint }),
-      jobs.length ? jobs.map(magnet) : h('p', { class: 'empty', text: stage === 'idea' ? 'No ideas yet. Find topics to fill this column.' : 'Nothing here.' }),
+      jobs.length
+        ? jobs.map((j, i) => magnet(j, i))
+        : h('p', { class: 'empty', text: q ? 'No matching videos.' : stage === 'idea' ? 'No ideas yet. Click "Find topics" to fill this column.' : 'Nothing here yet.' }),
     );
   });
+
   const stuck = by('failed');
   const aside = by('rejected');
-  return h('div', {},
+
+  return h('div', { class: 'view-enter' },
     top,
-    !state.config.youtubeResearch && h('p', { class: 'note', text: 'Research needs YOUTUBE_API_KEY in .env (main README, Setup step 3). Until then, ideas can only come from elsewhere.' }),
+    statsStrip,
+    progressBar,
+    !state.config.youtubeResearch && h('div', { class: 'callout', role: 'note' },
+      h('span', { class: 'callout-dot', 'aria-hidden': 'true' }),
+      h('p', {}, 'Research needs ', h('code', { text: 'YOUTUBE_API_KEY' }), ' in ', h('code', { text: '.env' }), ' (see main README, Setup step 3). Until then, ideas can only come from elsewhere.'),
+    ),
     h('div', { class: 'stages-wrap' }, flowArrow(), h('div', { class: 'stages' }, cols)),
     stuck.length + aside.length > 0 && h('div', { class: 'aside-cols' },
-      stuck.length > 0 && h('section', { class: 'col' }, h('h2', { text: 'Needs attention' }), stuck.map(magnet)),
-      aside.length > 0 && h('section', { class: 'col' }, h('h2', { text: 'Set aside' }), aside.map(magnet)),
+      stuck.length > 0 && h('section', { class: 'col' }, h('h2', { text: `Needs attention (${stuck.length})` }), stuck.map((j, i) => magnet(j, i))),
+      aside.length > 0 && h('section', { class: 'col' }, h('h2', { text: `Set aside (${aside.length})` }), aside.map((j, i) => magnet(j, i))),
     ),
   );
 }
@@ -197,6 +406,26 @@ function claimStates(md) {
   return out;
 }
 
+function stageStepper(currentStage) {
+  const idx = STAGES.findIndex((s) => s.stage === currentStage);
+  if (idx === -1) return null;
+  const kids = [];
+  STAGES.forEach((s, i) => {
+    if (i > 0) kids.push(h('span', { class: `step-line${i <= idx ? ' is-done' : ''}`, 'aria-hidden': 'true' }));
+    const cls = ['step'];
+    if (i < idx) cls.push('is-done');
+    else if (i === idx) {
+      cls.push('is-current');
+      if (currentStage === 'scripted') cls.push('is-review');
+    }
+    kids.push(h('div', { class: cls.join(' ') },
+      h('span', { class: 'step-circle', text: i < idx ? '✓' : String(i + 1) }),
+      h('span', { text: s.name }),
+    ));
+  });
+  return h('div', { class: 'stepper', 'aria-label': 'Pipeline progress' }, kids);
+}
+
 function scriptEditor(d) {
   const job = d.job;
   let saved = d.scriptMd;
@@ -204,26 +433,50 @@ function scriptEditor(d) {
   ta.value = d.scriptMd;
   const claimsList = h('ul', { class: 'claims' });
   const gate = h('p', { class: 'gate' });
+  const progressFill = h('div', { class: 'progress-fill' });
+  const claimRatio = h('span', { class: 'chip' });
+  const dirtyPill = h('span', { class: 'dirty-pill is-saved' });
   const words = h('span');
   const saveBtn = h('button', { onclick: () => save() }, 'Save');
   const approveBtn = h('button', { class: 'go', onclick: () => approve() }, 'Approve script');
 
   function paint() {
     const claims = claimStates(ta.value);
-    claimsList.replaceChildren(...claims.map((c, i) => h('li', {}, h('label', { class: c.done ? 'done' : 'open' },
-      h('input', { type: 'checkbox', checked: c.done, onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked); paint(); } }),
-      h('span', { text: c.text })))));
-    if (!claims.length) claimsList.replaceChildren(h('li', { class: 'meta', text: 'No claims listed. Read the script once more before approving.' }));
+    claimsList.replaceChildren(...claims.map((c, i) =>
+      h('li', {}, h('label', { class: c.done ? 'done' : 'open' },
+        h('input', {
+          type: 'checkbox',
+          checked: c.done,
+          onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked); paint(); },
+        }),
+        h('span', { text: c.text })))));
+    if (!claims.length) {
+      claimsList.replaceChildren(h('li', { class: 'meta', text: 'No claims listed. Read the script once more before approving.' }));
+    }
     const open = claims.filter((c) => !c.done).length;
+    const done = claims.length - open;
+    const pct = claims.length ? Math.round((done / claims.length) * 100) : 100;
+    progressFill.style.width = `${pct}%`;
+    progressFill.className = `progress-fill${open === 0 ? ' is-ok' : done > 0 ? ' is-mid' : ''}`;
+    claimRatio.textContent = `${done}/${claims.length}`;
+    claimRatio.className = `chip ${open === 0 ? 'uploaded' : 'scripted'}`;
+
     gate.className = `gate ${open ? 'blocked' : 'ok'}`;
-    gate.textContent = open ? `${open} of ${claims.length} claims still to check. Tick each one after checking it, or delete it with its sentence.` : 'Every claim is ticked.';
+    gate.textContent = open
+      ? `${open} of ${claims.length} claims still to check. Tick each one after verifying it, or delete it with its sentence.`
+      : '✓ Every claim is ticked and ready to approve.';
+
     const script = /## Script\s*\n([\s\S]*?)(\n## |$)/.exec(ta.value)?.[1] ?? '';
     const n = script.trim().split(/\s+/).filter(Boolean).length;
-    words.textContent = `${n} words, about ${minutesOf(n)} min of narration`;
+    words.textContent = `${n} words · ~${minutesOf(n)} min narration`;
+
     const dirty = ta.value !== saved;
+    dirtyPill.textContent = dirty ? 'Unsaved edits' : 'Saved';
+    dirtyPill.className = `dirty-pill ${dirty ? 'is-dirty' : 'is-saved'}`;
     saveBtn.disabled = !dirty;
-    saveBtn.textContent = dirty ? 'Save' : 'Saved';
+    saveBtn.textContent = dirty ? 'Save changes' : 'Save';
     approveBtn.disabled = open > 0;
+    approveBtn.className = `go${open === 0 ? ' ready-glow' : ''}`;
   }
 
   async function save() {
@@ -255,15 +508,33 @@ function scriptEditor(d) {
   paint();
 
   return h('div', { class: 'split' },
-    h('div', {}, ta, h('p', { class: 'meta', style: 'margin-top:8px' }, 'This is output/', job.id, '/script.md. Edits here are what gets rendered. ⌘S saves.')),
+    h('div', { class: 'editor-card' },
+      h('div', { class: 'editor-bar' },
+        h('span', {}, h('code', { text: `output/${job.id}/script.md` }), ' · ⌘S saves'),
+        h('div', { class: 'row', style: 'gap:8px' }, words, dirtyPill),
+      ),
+      ta,
+    ),
     h('aside', { class: 'panel', 'aria-label': 'Review' },
-      h('h3', { text: 'Claims to check' }),
+      h('div', { class: 'row between' }, h('h3', { text: 'Claims to check' }), claimRatio),
+      h('div', { class: 'progress-track' }, progressFill),
       claimsList,
       gate,
-      h('p', { class: 'meta' }, words),
-      h('div', { class: 'row' }, saveBtn, approveBtn),
-      h('button', { class: 'quiet danger', onclick: async (e) => { if (await confirmBox('Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.', 'Reject')) act('reject', { id: job.id }, e.currentTarget); } }, 'Reject'),
-      h('button', { class: 'quiet', onclick: () => { chat.focus = job.id; location.hash = '#/assistant'; } }, 'Ask the assistant about these claims'),
+      h('div', { class: 'panel-actions' }, saveBtn, approveBtn),
+      h('div', { class: 'row between', style: 'padding-top:6px;border-top:1px solid var(--line)' },
+        h('button', {
+          class: 'quiet sm',
+          onclick: () => { chat.focus = job.id; location.hash = '#/assistant'; },
+        }, 'Ask assistant'),
+        h('button', {
+          class: 'quiet danger sm',
+          onclick: async (e) => {
+            if (await confirmBox('Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.', 'Reject')) {
+              act('reject', { id: job.id }, e.currentTarget);
+            }
+          },
+        }, 'Reject'),
+      ),
     ),
   );
 }
@@ -274,38 +545,96 @@ function renderSection(d, { canAttach }) {
   const mine = running?.jobId === job.id;
   const L = d.local;
   const bits = [];
+
   if (mine) {
     const log = h('pre', { class: 'log', 'aria-live': 'polite' });
     follow(running.id, (line) => { log.textContent += `${line}\n`; log.scrollTop = log.scrollHeight; });
-    bits.push(h('div', { class: 'row' }, h('h3', { text: 'Rendering on this Mac' }), h('button', { class: 'quiet danger', onclick: async () => { if (await confirmBox('Stop the render?', 'Finished voice and drawings are kept; running it again picks up where it stopped.', 'Stop')) api('POST', `/api/tasks/${running.id}/stop`).catch((e) => toast(e.message, true)); } }, 'Stop')), log);
+    bits.push(
+      h('div', { class: 'console-wrap' },
+        h('div', { class: 'console-bar' },
+          h('span', { text: `Rendering ${job.id} on this Mac…` }),
+          h('button', {
+            type: 'button',
+            onclick: async () => {
+              if (await confirmBox('Stop the render?', 'Finished voice and drawings are kept; running it again picks up where it stopped.', 'Stop')) {
+                api('POST', `/api/tasks/${running.id}/stop`).catch((e) => toast(e.message, true));
+              }
+            },
+          }, 'Stop'),
+        ),
+        log,
+      ),
+    );
   }
+
   if (L?.video && !mine) {
-    bits.push(h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/${L.video}?v=${Date.now()}` }));
+    bits.push(
+      h('div', { class: 'video-frame' },
+        h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/${L.video}?v=${Date.now()}` }),
+      ),
+    );
     if (canAttach) {
-      bits.push(h('p', { class: 'note', text: 'Watch all of it before you use it: check every drawing against what is said, and that nothing on screen is wrong or has stray text.' }));
+      bits.push(h('p', { class: 'note', style: 'margin-top:14px', text: 'Watch all of it before you use it: check every drawing against what is said, and verify nothing on screen is wrong or has stray text.' }));
     }
   }
+
   const failedScenes = L?.scenes.filter((s) => s.check && !s.check.passed) ?? [];
-  const actions = h('div', { class: 'row' });
+  const actions = h('div', { class: 'row', style: 'margin-top:16px' });
   if (state.config.engine === 'local' && job.stage === 'approved' && !mine) {
-    actions.append(h('button', { class: L?.video ? '' : 'primary', disabled: Boolean(running), title: running ? `A render is running (${running.jobId})` : '', onclick: (e) => act('render', { id: job.id }, e.currentTarget) }, L?.video ? 'Render again' : 'Render video'));
+    actions.append(h('button', {
+      class: L?.video ? '' : 'primary',
+      disabled: Boolean(running),
+      title: running ? `A render is running (${running.jobId})` : '',
+      onclick: (e) => act('render', { id: job.id }, e.currentTarget),
+    }, L?.video ? 'Render again' : 'Render video'));
   }
   if (canAttach && L?.video && !mine) {
-    actions.append(h('button', { class: 'go', onclick: async (e) => { if (await confirmBox('Use this video?', 'Only if you watched all of it. It becomes the video that gets uploaded.', 'I watched it, use it')) act('attach', { id: job.id }, e.currentTarget); } }, 'Use this video'));
+    actions.append(h('button', {
+      class: 'go',
+      onclick: async (e) => {
+        if (await confirmBox('Use this video?', 'Only if you watched all of it. It becomes the video that gets uploaded.', 'I watched it, use it')) {
+          act('attach', { id: job.id }, e.currentTarget);
+        }
+      },
+    }, 'Use this video'));
   }
-  bits.push(actions);
+  if (actions.childNodes.length) bits.push(actions);
+
   if (L?.scenes?.length) {
-    bits.push(h('h3', { style: 'margin-top:28px', text: `Scenes${failedScenes.length ? `, ${failedScenes.length} did not pass the check` : ''}` }));
-    if (failedScenes.length) bits.push(h('p', { class: 'meta', text: 'To redo one: rewrite its "drawing" in output/' + job.id + '/local/scenes.json with fewer, simpler objects, delete its scene_NN.png and render again. Finished scenes are reused.' }));
+    bits.push(
+      h('div', { class: 'scenes-head' },
+        h('h3', { text: `Scenes (${L.scenes.length})` }),
+        failedScenes.length > 0 && h('span', { class: 'chip failed', text: `${failedScenes.length} did not pass check` }),
+      ),
+    );
+    if (failedScenes.length) {
+      bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: `To redo one: edit its "drawing" in output/${job.id}/local/scenes.json with simpler objects, delete its scene_NN.png, and render again.` }));
+    }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
-      const verdict = !c ? '' : c.passed ? `Passed on try ${c.attempts}` : `Did not pass: ${c.vision?.problems || c.pixels}`;
-      return h('figure', { class: 'scene', style: 'margin:0' },
-        s.image ? h('img', { src: `/files/${job.id}/${s.image}?v=${Date.now()}`, alt: s.drawing, loading: 'lazy' }) : h('div', { class: 'empty', text: 'Not drawn yet' }),
-        h('figcaption', {}, h('strong', { text: `Scene ${s.n}. ` }), verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }), h('p', { class: 'said', text: `“${s.narration}”` })));
+      const verdict = !c ? '' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const imgUrl = s.image ? `/files/${job.id}/${s.image}?v=${Date.now()}` : null;
+      return h('figure', { class: 'scene' },
+        imgUrl
+          ? h('button', {
+              type: 'button',
+              class: 'scene-img-btn',
+              title: 'Click to enlarge',
+              onclick: () => openLightbox(imgUrl, `Scene ${s.n}`, s.narration),
+            }, h('img', { src: imgUrl, alt: s.drawing, loading: 'lazy' }))
+          : h('div', { class: 'empty', text: 'Not drawn yet' }),
+        h('figcaption', { style: 'display:grid;gap:5px' },
+          h('div', { class: 'scene-top' },
+            h('strong', { text: `Scene ${s.n}` }),
+            verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }),
+          ),
+          h('p', { class: 'said', text: `“${s.narration}”` }),
+        ),
+      );
     })));
   }
-  return h('section', { style: 'margin-top:28px' }, bits);
+
+  return h('section', {}, bits);
 }
 
 async function jobView(id) {
@@ -313,45 +642,91 @@ async function jobView(id) {
   const job = d.job;
   const title = job.script?.title ?? job.source?.title ?? job.id;
   const head = h('div', { class: 'job-head' },
-    h('div', {}, h('p', { class: 'crumbs' }, h('a', { href: '#/board', text: 'Board' }), ` / ${job.id}`), h('h1', { text: title }),
-      h('p', { class: 'row', style: 'margin-top:8px' }, h('span', { class: `chip ${job.stage}`, text: job.stage }), job.source && h('span', { class: 'meta', text: `Inspired by “${job.source.title}”, ${job.source.views?.toLocaleString()} views` }))),
+    h('div', {},
+      h('p', { class: 'crumbs' }, h('a', { href: '#/board', text: '← Board' }), '/', job.id),
+      h('h1', { text: title }),
+      h('p', { class: 'row', style: 'margin-top:10px' },
+        h('span', { class: `chip ${job.stage}`, text: job.stage }),
+        job.source && h('span', { class: 'meta', text: `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
+      ),
+    ),
   );
+
   const body = [];
+  const stepper = stageStepper(job.stage);
+  if (stepper) body.push(stepper);
+
   switch (job.stage) {
     case 'idea':
-      body.push(h('p', { class: 'lede', text: `The local model writes an original script on this topic. It takes about a minute per minute of video.` }),
-        h('div', { class: 'row', style: 'margin-top:16px' },
-          h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
-          h('button', { class: 'quiet danger', onclick: (e) => act('reject', { id: job.id }, e.currentTarget) }, 'Reject idea')));
+      body.push(
+        h('div', { class: 'idea-card' },
+          h('div', { class: 'idea-metrics' },
+            job.research?.score != null && h('span', { class: 'stat-pill is-blue' }, 'score', h('strong', { text: String(job.research.score) })),
+            job.source?.views != null && h('span', { class: 'stat-pill' }, h('strong', { text: job.source.views.toLocaleString() }), 'past views'),
+          ),
+          h('p', { class: 'lede', style: 'margin:0', text: `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
+          h('div', { class: 'row' },
+            h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
+            h('button', { class: 'quiet danger', onclick: (e) => act('reject', { id: job.id }, e.currentTarget) }, 'Reject idea'),
+          ),
+        ),
+      );
       break;
     case 'scripted':
-      if (d.parseError) body.push(h('p', { class: 'error', text: `script.md can't be read: ${d.parseError}` }));
+      if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `script.md can't be read: ${d.parseError}` }));
       body.push(scriptEditor(d));
       break;
     case 'approved':
       body.push(renderSection(d, { canAttach: true }));
-      body.push(h('details', { style: 'margin-top:28px' }, h('summary', { text: 'Approved script' }), h('p', { class: 'readonly', style: 'margin-top:12px', text: job.script?.script ?? '' })));
+      body.push(
+        h('details', { style: 'margin-top:28px' },
+          h('summary', { style: 'cursor:pointer;font-weight:600;color:var(--ink-soft)', text: 'View approved script' }),
+          h('p', { class: 'readonly', style: 'margin-top:12px', text: job.script?.script ?? '' }),
+        ),
+      );
       break;
     case 'rendered':
-      body.push(h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/video.mp4?v=${Date.now()}` }),
-        h('div', { class: 'row', style: 'margin-top:16px' },
-          h('button', { class: 'primary', disabled: !state.config.youtubeUpload, title: state.config.youtubeUpload ? '' : 'Add the YouTube OAuth client to .env and run wbp auth-youtube', onclick: async (e) => {
-            if (await confirmBox('Upload to YouTube?', `“${title}” goes up as ${state.config.privacy}. You can change that in YouTube Studio afterwards.`, 'Upload')) act('upload', { id: job.id, confirm: true }, e.currentTarget);
-          } }, 'Upload to YouTube')),
-        !state.config.youtubeUpload && h('p', { class: 'note', style: 'margin-top:12px', text: 'Uploading needs YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in .env, then wbp auth-youtube once in Terminal.' }));
+      body.push(
+        h('div', { class: 'video-frame' },
+          h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/video.mp4?v=${Date.now()}` }),
+        ),
+        h('div', { class: 'row', style: 'margin-top:18px' },
+          h('button', {
+            class: 'primary',
+            disabled: !state.config.youtubeUpload,
+            title: state.config.youtubeUpload ? '' : 'Add the YouTube OAuth client to .env and run wbp auth-youtube',
+            onclick: async (e) => {
+              if (await confirmBox('Upload to YouTube?', `“${title}” goes up as ${state.config.privacy}. You can change that in YouTube Studio afterwards.`, 'Upload')) {
+                act('upload', { id: job.id, confirm: true }, e.currentTarget);
+              }
+            },
+          }, 'Upload to YouTube'),
+        ),
+        !state.config.youtubeUpload && h('p', { class: 'note', style: 'margin-top:12px', text: 'Uploading needs YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in .env, then wbp auth-youtube once in Terminal.' }),
+      );
       break;
     case 'uploaded':
-      body.push(h('p', {}, 'On YouTube: ', h('a', { href: job.youtube.url, target: '_blank', rel: 'noopener', text: job.youtube.url }), job.youtube.publishAt ? ` (publishes ${new Date(job.youtube.publishAt).toLocaleString()})` : ` (${job.youtube.privacy})`));
+      body.push(
+        h('div', { class: 'live-card' },
+          h('span', { class: 'chip uploaded', style: 'justify-self:start', text: 'Live on YouTube' }),
+          h('p', {}, h('a', { href: job.youtube.url, target: '_blank', rel: 'noopener', style: 'font-weight:700;font-size:1.05rem', text: job.youtube.url })),
+          h('p', { class: 'meta', text: job.youtube.publishAt ? `Scheduled to publish ${new Date(job.youtube.publishAt).toLocaleString()}` : `Visibility: ${job.youtube.privacy}` }),
+        ),
+      );
       break;
     case 'failed':
-      body.push(h('p', { class: 'error', text: `${job.failedStage} failed: ${job.lastError}` }),
-        h('div', { class: 'row', style: 'margin-top:16px' }, h('button', { class: 'primary', onclick: (e) => act('retry', { id: job.id }, e.currentTarget) }, 'Retry')));
+      body.push(
+        h('p', { class: 'error', text: `${job.failedStage} failed: ${job.lastError}` }),
+        h('div', { class: 'row', style: 'margin-top:16px' },
+          h('button', { class: 'primary', onclick: (e) => act('retry', { id: job.id }, e.currentTarget) }, 'Retry'),
+        ),
+      );
       break;
     case 'rejected':
       body.push(h('p', { class: 'lede', text: job.rejectReason ? `Rejected: ${job.rejectReason}` : 'Rejected.' }));
       break;
   }
-  return h('div', {}, head, body);
+  return h('div', { class: 'view-enter' }, head, body);
 }
 
 // ---------- activity ----------
@@ -364,49 +739,98 @@ function activityView(selected) {
     log.textContent = '';
     follow(pick.id, (line) => { log.textContent += `${line}\n`; log.scrollTop = log.scrollHeight; });
   }
-  return h('div', {},
+  const copyBtn = h('button', {
+    type: 'button',
+    onclick: () => navigator.clipboard?.writeText(log.textContent).then(() => toast('Log copied'), () => toast('Could not copy log', true)),
+  }, 'Copy log');
+
+  return h('div', { class: 'view-enter' },
     h('h1', { text: 'Activity' }),
-    h('p', { class: 'lede', text: 'Everything started from this page since wbp ui was opened, newest first.' }),
+    h('p', { class: 'lede', text: 'Live stream of everything started from wbp studio in this session, newest first.' }),
     tasks.length
       ? h('div', { class: 'tasks' },
-          h('ul', { class: 'task-list' }, tasks.map((t) => h('li', {}, h('button', { 'aria-pressed': String(t.id === pick?.id), onclick: () => (location.hash = `#/activity/${t.id}`) },
-            h('span', { text: t.label }), h('span', { class: `state ${t.status}`, text: t.status }))))),
-          log)
-      : h('p', { class: 'empty', style: 'margin-top:20px', text: 'Nothing has run yet. Start from the board or ask the assistant.' }),
+          h('ul', { class: 'task-list' }, tasks.map((t) =>
+            h('li', {}, h('button', {
+              class: 'task-card',
+              'aria-pressed': String(t.id === pick?.id),
+              onclick: () => (location.hash = `#/activity/${t.id}`),
+            },
+              h('div', { class: 'task-card-top' },
+                h('span', { class: 'task-title', text: t.label }),
+                h('span', { class: `state ${t.status}`, text: t.status }),
+              ),
+              h('span', { class: 'task-sub', text: t.lastLine || ago(t.startedAt) }),
+            )))),
+          h('div', { class: 'console-wrap' },
+            h('div', { class: 'console-bar' },
+              h('span', { text: pick ? `${pick.label} · ${pick.status}` : 'Output' }),
+              copyBtn,
+            ),
+            log,
+          ),
+        )
+      : h('p', { class: 'empty', style: 'margin-top:22px', text: 'Nothing has run yet. Start from the board or ask the assistant.' }),
   );
 }
 
 // ---------- assistant ----------
 
+const STARTERS = [
+  { title: 'What is waiting for me?', desc: 'Review open scripts and failed jobs' },
+  { title: 'Check claims needing a source', desc: 'Audit facts in the current draft' },
+  { title: 'How did the last render go?', desc: 'Summarize logs and flagged scenes' },
+  { title: 'What should I do next?', desc: 'Recommend the highest-impact step' },
+];
+
 function assistantView() {
   const turns = h('div', { class: 'turns', 'aria-live': 'polite' });
-  const input = h('textarea', { rows: 2, placeholder: 'Ask about a script, a render or what to do next', 'aria-label': 'Message' });
+  const input = h('textarea', { rows: 2, placeholder: 'Ask about a script, a render, or what to do next…', 'aria-label': 'Message' });
   const send = h('button', { class: 'primary', type: 'submit' }, 'Send');
   const focus = h('select', { 'aria-label': 'Job in focus', onchange: (e) => (chat.focus = e.target.value) },
     h('option', { value: '', text: 'No job in focus' }),
-    state.jobs.filter((j) => !['rejected'].includes(j.stage)).map((j) => h('option', { value: j.id, selected: chat.focus === j.id, text: `${j.title.slice(0, 50)} (${j.stage})` })));
+    state.jobs.filter((j) => j.stage !== 'rejected').map((j) =>
+      h('option', { value: j.id, selected: chat.focus === j.id, text: `${(j.title || j.id).slice(0, 50)} (${j.stage})` })));
 
   function proposalBox(p) {
-    const btn = h('button', { class: 'primary', onclick: async () => {
-      if (p.action === 'upload' && !(await confirmBox('Upload to YouTube?', `${p.id} goes up as ${state.config.privacy}.`, 'Upload'))) return;
-      if (p.action === 'attach' && !(await confirmBox('Use this video?', 'Only if you watched all of it.', 'I watched it, use it'))) return;
-      btn.disabled = true;
-      act(p.action, { id: p.id ?? undefined, query: p.query ?? undefined, confirm: p.action === 'upload' ? true : undefined }).finally(() => (btn.textContent = 'Started'));
-    } }, p.label);
-    return h('div', { class: 'proposal' }, h('div', { class: 'row' }, btn, p.id && h('a', { href: `#/job/${p.id}`, text: 'Open job' })), p.why && h('p', { text: p.why }));
+    const btn = h('button', {
+      class: 'primary',
+      onclick: async () => {
+        if (p.action === 'upload' && !(await confirmBox('Upload to YouTube?', `${p.id} goes up as ${state.config.privacy}.`, 'Upload'))) return;
+        if (p.action === 'attach' && !(await confirmBox('Use this video?', 'Only if you watched all of it.', 'I watched it, use it'))) return;
+        btn.disabled = true;
+        act(p.action, { id: p.id ?? undefined, query: p.query ?? undefined, confirm: p.action === 'upload' ? true : undefined })
+          .finally(() => (btn.textContent = 'Started'));
+      },
+    }, p.label);
+    return h('div', { class: 'proposal' },
+      h('div', { class: 'row' }, btn, p.id && h('a', { href: `#/job/${p.id}`, text: 'Open job →' })),
+      p.why && h('p', { text: p.why }),
+    );
   }
 
   function paint() {
-    turns.replaceChildren(...chat.turns.map((t) => h('div', { class: `turn ${t.role}${t.pending ? ' thinking' : ''}` }, t.text, (t.proposals ?? []).map(proposalBox))));
     if (!chat.turns.length) {
-      turns.replaceChildren(h('div', { class: 'starters' }, [
-        'What is waiting for me?',
-        'Which claims in the script under review need a source?',
-        'How did the last render go?',
-        'What should I do next?',
-      ].map((q) => h('button', { onclick: () => { input.value = q; submit(); } }, q))));
+      turns.replaceChildren(
+        h('div', { class: 'starter-grid' },
+          STARTERS.map((s) =>
+            h('button', {
+              type: 'button',
+              class: 'starter-card',
+              onclick: () => { input.value = s.title; submit(); },
+            }, h('strong', { text: s.title }), h('span', { text: s.desc })))),
+      );
+      return;
     }
-    window.scrollTo({ top: document.body.scrollHeight });
+    turns.replaceChildren(...chat.turns.map((t) => {
+      if (t.pending) {
+        return h('div', { class: 'turn assistant thinking' },
+          h('span', { class: 'typing-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+          h('span', { text: t.text }),
+        );
+      }
+      return h('div', { class: `turn ${t.role}` }, t.text, (t.proposals ?? []).map(proposalBox));
+    }));
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
   }
 
   async function submit(e) {
@@ -436,9 +860,21 @@ function assistantView() {
     if (e.key === 'Enter' && !e.shiftKey) submit(e);
   });
   paint();
-  return h('div', { class: 'chat' },
-    h('div', {}, h('h1', { text: 'Assistant' }), h('p', { class: 'lede', text: `Runs on ${state.config.scriptModel} on this Mac. It can read every job, script and render log, and offers actions as buttons. Nothing runs until you click.` })),
-    h('div', { class: 'focus' }, h('span', { text: 'Talking about' }), focus, chat.turns.length > 0 && h('button', { class: 'quiet', onclick: () => { chat.messages = []; chat.turns = []; paint(); } }, 'New conversation')),
+
+  return h('div', { class: 'chat view-enter' },
+    h('div', {},
+      h('h1', { text: 'Assistant' }),
+      h('p', { class: 'lede', text: `Runs locally on ${state.config.scriptModel}. Reads every job, script, and render log, and only proposes actions as buttons — nothing runs until you click.` }),
+    ),
+    h('div', { class: 'focus-bar' },
+      h('span', { text: 'Talking about' }),
+      focus,
+      chat.turns.length > 0 && h('button', {
+        class: 'quiet sm',
+        style: 'margin-left:auto',
+        onclick: () => { chat.messages = []; chat.turns = []; paint(); },
+      }, 'New conversation'),
+    ),
     turns,
     h('form', { class: 'composer', onsubmit: submit }, input, send),
   );
@@ -449,8 +885,11 @@ function assistantView() {
 async function route() {
   window.onbeforeunload = null;
   const [, page, arg] = location.hash.split('/');
-  for (const a of document.querySelectorAll('[data-nav]')) a.toggleAttribute('aria-current', a.dataset.nav === (page || 'board') || (page === 'job' && a.dataset.nav === 'board'));
-  document.querySelectorAll('[data-nav][aria-current]').forEach((a) => a.setAttribute('aria-current', 'page'));
+  const active = page === 'job' ? 'board' : page || 'board';
+  for (const a of document.querySelectorAll('[data-nav]')) {
+    if (a.dataset.nav === active) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
   try {
     if (!state) await refresh();
     let node;
@@ -460,7 +899,10 @@ async function route() {
     else node = boardView();
     view.replaceChildren(node);
   } catch (err) {
-    view.replaceChildren(h('p', { class: 'error', text: err.message }), h('p', { style: 'margin-top:12px' }, h('a', { href: '#/board', text: 'Back to the board' })));
+    view.replaceChildren(
+      h('p', { class: 'error', text: err.message }),
+      h('p', { style: 'margin-top:14px' }, h('a', { href: '#/board', text: '← Back to the board' })),
+    );
   }
 }
 
@@ -469,10 +911,13 @@ window.addEventListener('hashchange', async () => {
   route();
   view.focus({ preventScroll: true });
 });
+
 await refresh().catch((err) => toast(err.message, true));
 route();
-// Pick up stages changed from the CLI in another window.
+
 setInterval(() => {
-  if (document.hidden || document.activeElement?.tagName === 'TEXTAREA') return;
-  refresh().then(() => { if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity')) route(); }).catch(() => {});
+  if (document.hidden || document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.classList.contains('filter-input')) return;
+  refresh().then(() => {
+    if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity')) route();
+  }).catch(() => {});
 }, 15000);
