@@ -33,9 +33,22 @@ Open **Terminal**. Install Apple's command-line tools if you don't have them (a 
 xcode-select --install
 ```
 
-Install Homebrew from https://brew.sh. Run the one-line command shown there, then the two `echo … >> ~/.zprofile` lines it prints at the end. Then:
+Install Homebrew (from https://brew.sh). It asks for your Mac password:
 
 ```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Put it on your PATH, for this window and every new one. On Apple Silicon it lives in `/opt/homebrew`. If you skip this, you get `zsh: command not found: brew`:
+
+```bash
+echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile && eval "$(/opt/homebrew/bin/brew shellenv)"
+```
+
+Then:
+
+```bash
+brew --version
 brew install node ffmpeg uv git
 ```
 
