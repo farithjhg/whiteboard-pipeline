@@ -1,0 +1,110 @@
+// Settings live in wbp.config.json (no secrets); keys come from the environment
+// or a .env file next to it.
+import fs from 'node:fs';
+import path from 'node:path';
+
+export const DEFAULTS = {
+  niche: {
+    // Search terms for the niche. Research looks for videos on these that did
+    // well in the "old" window and checks how crowded the topic is now.
+    queries: [],
+    oldWindow: { from: '2018-01-01', to: '2020-12-31' },
+    minViews: 1_000_000,
+    // Old videos shorter than this are the ones worth "expanding".
+    maxSourceSeconds: 600,
+    recentMonths: 12,
+    // A recent video above this many views counts as a strong competitor.
+    competitorMinViews: 100_000,
+    resultsPerQuery: 50,
+    saturationChecksPerRun: 10,
+    regionCode: 'US',
+    relevanceLanguage: 'en',
+  },
+  script: {
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    language: 'English',
+    audience: 'curious adults with no background in the topic',
+    channelVoice: 'calm, curious, precise; plain words; no hype',
+    targetMinutes: 4,
+    wordsPerMinute: 150,
+    // USD per million tokens, for the spend report.
+    priceInputPerMTok: 4,
+    priceOutputPerMTok: 20,
+  },
+  golpo: {
+    baseUrl: 'https://api.golpoai.com',
+    engine: 'golpo_sketch', // golpo_sketch | golpo_canvas | golpo_studio
+    styleVariant: 'improved(beta)',
+    narrationVoice: 'male-1',
+    narrationLanguage: 'en',
+    narrationInstructions: 'Warm, clear, unhurried explainer delivery.',
+    backgroundTrack: 'documentary',
+    enableColor: true,
+    orientation: 'horizontal',
+    scenePacing: 'normal',
+    penAnimationStyle: null, // canvas/studio only: stylus | marker | pen
+    // Longest video your Golpo plan allows (API Only: 10).
+    maxMinutes: 10,
+    maxConcurrentRenders: 3,
+    pollDeadlineMinutes: 60,
+    // API Only entry rate: 2 credits per second, 60 credits per USD.
+    creditsPerSecond: 2,
+    creditsPerUsd: 60,
+  },
+  youtube: {
+    categoryId: '27', // Education
+    defaultLanguage: 'en',
+    privacyStatus: 'private', // private | unlisted | public
+    // When enabled, uploads go up private and YouTube publishes them at these
+    // times (UTC), one slot per video, starting tomorrow.
+    schedule: { enabled: false, timesUtc: ['15:00'], minDaysFromNow: 1 },
+    maxUploadsPerRun: 1,
+    notifySubscribers: true,
+    // YouTube asks for this only for realistic content; whiteboard animation
+    // is not. Set true if your videos depict realistic people or events.
+    containsSyntheticMedia: false,
+    disclosureLine:
+      'Script researched and written with AI assistance and checked by a person. Animation and narration made with Golpo AI.',
+    defaultTags: [],
+  },
+  review: {
+    // Every script waits for a person to read it, fix it and tick off its
+    // claims. See README: YouTube treats unreviewed mass-produced AI video as spam.
+    required: true,
+  },
+};
+
+function merge(base, over) {
+  if (over === undefined) return base;
+  if (base === null || typeof base !== 'object' || Array.isArray(base)) return over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over ?? {})) out[k] = merge(base[k], v);
+  return out;
+}
+
+export function loadConfig(dir = process.cwd()) {
+  const envFile = path.join(dir, '.env');
+  if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+  const file = process.env.WBP_CONFIG ?? path.join(dir, 'wbp.config.json');
+  const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const cfg = merge(DEFAULTS, user);
+  cfg.paths = {
+    root: dir,
+    data: path.join(dir, 'data'),
+    output: path.join(dir, 'output'),
+    configFile: file,
+  };
+  cfg.env = {
+    golpoApiKey: process.env.GOLPO_API_KEY,
+    youtubeApiKey: process.env.YOUTUBE_API_KEY,
+    youtubeClientId: process.env.YOUTUBE_CLIENT_ID,
+    youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
+  };
+  return cfg;
+}
+
+export function need(value, name, hint) {
+  if (!value) throw new Error(`${name} is not set. ${hint}`);
+  return value;
+}
