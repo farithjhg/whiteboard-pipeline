@@ -21,7 +21,7 @@ macOS lets the GPU use about 36 GB of the 48 GB. `gemma4:31b` and Z-Image fit to
 **Before you start:**
 - About **40 GB of free disk**: 20 GB for `gemma4:31b`, 10 GB for the Z-Image weights (with `-q 8`, mflux downloads the ready-made 8-bit build `mflux-community/z-image-turbo-mflux-q8`), plus room for videos.
 - About an hour, mostly downloads.
-- Steps 1–4, 6 and the drafting half of step 7 were run on an M5 Pro Mac mini (48 GB) in December 2026 with Ollama 0.40.23, mflux and whiteboard-animator 0.1.1. Phonon's speech endpoint returns 16-bit mono 24 kHz audio, `gemma4:31b` drafted a 1-minute script in about 70 seconds, and the step 6 test drawing took under 3 minutes including the download. Step 7 is a short smoke test, so a problem shows up before you render a full video.
+- Steps 1–4, 6 and 7 were run on an M5 Pro Mac mini (48 GB) in December 2026 with Ollama 0.40.23, mflux and whiteboard-animator 0.1.1. `gemma4:31b` drafted a 1-minute script in about 70 seconds. The step 6 test drawing took under 3 minutes including the download. `local/render.py` turned the approved script into a 48-second, 4-scene video in about 10 minutes, most of it redraws. Steps 5 and 8 (YouTube) were not run. Step 7 is a short smoke test, so a problem shows up before you render a full video.
 
 ---
 
@@ -223,7 +223,7 @@ What `local/render.py` does, and what it leaves in `output/<id>/local/`:
 2. `gemma4:31b` describes one drawing per scene. These go into `scenes.json`.
 3. Phonon reads each scene into `scene_NN.wav`.
 4. Z-Image Turbo draws `scene_NN.png` in black marker on white.
-5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it matches the scene and whether it has stray text. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end.
+5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end.
 6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
 
 **Fixing one scene:** open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, everything is redone.
@@ -243,6 +243,25 @@ Useful options (`python local/render.py --help` lists them all):
 **How long a 4-minute video takes:** about 18–20 scenes. Published mflux timings for Z-Image Turbo on M4 Pro-class Macs range from about 20 seconds to over a minute per 1024 px image, and the M5 Pro should be at least as fast. Count on **roughly 15 to 45 minutes**, depending on redraws. This is an estimate from those figures; the script prints the real time when it finishes.
 
 **Cron:** `wbp run` still drafts and uploads, but with `"engine": "local"` it doesn't render: it lists the approved scripts waiting for `local/render.py`. Render by hand, because you need to watch each video before you attach it.
+
+### The same steps in the browser: `wbp ui`
+
+```bash
+cd ~/my-channel
+wbp ui                       # opens http://127.0.0.1:4777 (Ctrl+C stops it)
+```
+
+The **Board** shows every video as a note in its stage column, with a button for the next step. A script under review opens in an editor with its claims as checkboxes. Ticking one ticks it in `script.md`, and **Approve script** stays greyed out until every claim is ticked. An approved script has **Render video**, which runs `local/render.py` with its log streaming live. Afterwards the page shows the video and every scene with its check result. You click **Use this video** after watching it, then **Upload to YouTube**, which asks you to confirm first.
+
+The **Assistant** is `gemma4:31b` with read access to your jobs, scripts, scene checks and logs. Ask it things like "Which claims need a source?" or "Why did scene 2 fail?". It can't run anything itself. It offers the next step as a button, and nothing happens until you click it. Each answer takes about 30–60 seconds.
+
+For the page, set the voice and the Python in `wbp.config.json` rather than on the command line:
+
+```json
+"render": { "engine": "local", "voice": "Hugh", "python": "~/wbp-local/bin/python", "extraArgs": [] }
+```
+
+`extraArgs` takes any other `render.py` option, such as `["--quantize", "4"]`. The page listens only on 127.0.0.1 and refuses requests from other websites. It runs one render at a time and keeps the Mac awake while it runs.
 
 ## 9. When something goes wrong
 

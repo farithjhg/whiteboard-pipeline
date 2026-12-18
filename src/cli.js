@@ -3,11 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import Anthropic from '@anthropic-ai/sdk';
 import { loadConfig, need } from './config.js';
-import { Store } from './store.js';
-import { Golpo } from './golpo.js';
-import { YouTubeResearch, YouTubeUploader, authorize, accessToken } from './youtube.js';
+import { context } from './context.js';
+import { authorize } from './youtube.js';
 import * as P from './pipeline.js';
 import { report } from './costs.js';
 
@@ -25,35 +23,11 @@ const HELP = `wbp: whiteboard video pipeline
   wbp auth-youtube                 sign in to the YouTube channel (once)
   wbp upload [--limit N]           upload rendered videos (private or scheduled)
   wbp run [--draft N]              render + upload (and optionally draft N); for cron
+  wbp ui [--port N]                open the pipeline and its assistant in the browser
   wbp status                       every job, its stage and spend
   wbp retry <id> [--force]         put a failed job back where it failed
   wbp costs --videos N --minutes M --rpm X[,Y]   monthly cost and break-even views
 `;
-
-function context(cfg) {
-  const store = new Store(cfg.paths.data);
-  const youtubeOAuth = {
-    clientId: cfg.env.youtubeClientId,
-    clientSecret: cfg.env.youtubeClientSecret,
-    dataDir: cfg.paths.data,
-  };
-  return {
-    cfg,
-    store,
-    log: (m) => console.log(m),
-    now: () => Date.now(),
-    deps: {
-      research: () => new YouTubeResearch({ apiKey: need(cfg.env.youtubeApiKey, 'YOUTUBE_API_KEY', 'Create one in Google Cloud with the YouTube Data API v3 enabled.') }),
-      anthropic: () => new Anthropic(),
-      golpo: () => new Golpo({ apiKey: need(cfg.env.golpoApiKey, 'GOLPO_API_KEY', 'API keys come with the API Only, Scale, or Business + API plans.'), baseUrl: cfg.golpo.baseUrl }),
-      uploader: async () => {
-        need(youtubeOAuth.clientId, 'YOUTUBE_CLIENT_ID', 'Create a Desktop OAuth client in Google Cloud.');
-        need(youtubeOAuth.clientSecret, 'YOUTUBE_CLIENT_SECRET', 'Create a Desktop OAuth client in Google Cloud.');
-        return new YouTubeUploader({ token: await accessToken(youtubeOAuth) });
-      },
-    },
-  };
-}
 
 function table(rows) {
   for (const j of rows) {
@@ -77,6 +51,8 @@ async function main(argv) {
       minutes: { type: 'string' },
       rpm: { type: 'string' },
       other: { type: 'string' },
+      port: { type: 'string' },
+      'no-open': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -166,6 +142,14 @@ async function main(argv) {
       } finally {
         release();
       }
+    }
+    case 'ui': {
+      const { startServer } = await import('./ui/server.js');
+      const { port } = await startServer({ cfg, port: num(o.port) });
+      const url = `http://127.0.0.1:${port}/`;
+      console.log(`wbp ui for ${path.basename(cfg.paths.root)}: ${url}  (Ctrl+C to stop)`);
+      if (!o['no-open'] && process.platform === 'darwin') (await import('node:child_process')).spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
+      return new Promise(() => {});
     }
     case 'status': {
       table(store.all());
