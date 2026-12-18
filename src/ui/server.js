@@ -1,0 +1,354 @@
+// "wbp ui": a local web page for the whole pipeline, plus an assistant that
+// runs on the local Ollama model. Listens on 127.0.0.1 only. It calls the same
+// pipeline functions as the CLI, so the review gate is the same: approve still
+// refuses unticked claims, and nothing is attached or uploaded without a click.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { context } from '../context.js';
+import { fromMarkdown } from '../review.js';
+import { ACTIONS, jobDetail } from './shared.js';
+import * as P from '../pipeline.js';
+import { assistantTurn } from './assistant.js';
+
+export { ACTIONS, jobDetail };
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC = path.join(HERE, 'public');
+export const RENDER_PY = path.join(HERE, '..', '..', 'local', 'render.py');
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+
+// ---- tasks: every action runs as one, so the page can follow its log ----
+
+export class Tasks {
+  constructor() {
+    this.items = new Map();
+    this.seq = 0;
+  }
+
+  start({ action, jobId, label }, fn) {
+    const id = `t${++this.seq}`;
+    const task = { id, action, jobId: jobId ?? null, label, status: 'running', log: [], startedAt: Date.now(), endedAt: null, error: null, listeners: new Set() };
+    this.items.set(id, task);
+    const append = (line) => {
+      for (const l of String(line).split(/\r|\n/)) {
+        if (!l.trim() || l.includes('%|')) continue; // tqdm progress bars
+        task.log.push(l);
+        if (task.log.length > 2000) task.log.splice(0, task.log.length - 2000);
+        for (const fn of task.listeners) fn({ type: 'log', line: l });
+      }
+    };
+    Promise.resolve()
+      .then(() => fn(append, task))
+      .then(
+        () => (task.status = 'done'),
+        (err) => {
+          task.status = 'failed';
+          task.error = err.message;
+          append(err.message);
+        },
+      )
+      .finally(() => {
+        task.endedAt = Date.now();
+        for (const fn of task.listeners) fn({ type: 'end', status: task.status, error: task.error });
+      });
+    return task;
+  }
+
+  running(action) {
+    return [...this.items.values()].find((t) => t.status === 'running' && (!action || t.action === action));
+  }
+
+  summary(t) {
+    return { id: t.id, action: t.action, jobId: t.jobId, label: t.label, status: t.status, startedAt: t.startedAt, endedAt: t.endedAt, error: t.error, lastLine: t.log.at(-1) ?? '' };
+  }
+
+  list() {
+    return [...this.items.values()].reverse().map((t) => this.summary(t));
+  }
+}
+
+// ---- local render: local/render.py in the Python from step 6 ----
+
+export function renderCommand(cfg, id) {
+  const r = cfg.render;
+  const python = expandHome(r.python);
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...(r.voice ? ['--voice', r.voice] : []), ...(r.extraArgs ?? [])];
+  // caffeinate keeps the Mac awake for a long render.
+  return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
+}
+
+function runRender(cfg, id, append, task, spawnImpl = spawn) {
+  const python = expandHome(cfg.render.python);
+  if (!fs.existsSync(python)) throw new Error(`No Python at ${python}. Create it (docs/mac-mini-local.md, step 6) or set render.python in wbp.config.json.`);
+  const [cmd, args] = renderCommand(cfg, id);
+  const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+  // ffmpeg from Homebrew, even when the UI was started from a bare shell.
+  if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
+  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
+  return new Promise((resolve, reject) => {
+    const child = spawnImpl(cmd, args, { cwd: cfg.paths.root, env });
+    task.kill = () => child.kill('SIGINT');
+    child.stdout.on('data', (b) => append(b.toString()));
+    child.stderr.on('data', (b) => append(b.toString()));
+    child.on('error', reject);
+    child.on('close', (code, signal) => (code === 0 ? resolve() : reject(new Error(signal ? `Render stopped (${signal})` : `render.py exited with code ${code}`))));
+  });
+}
+
+function startAction(app, body) {
+  const { action, id, query, reason, force } = body ?? {};
+  const spec = ACTIONS[action];
+  if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
+  if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
+  const { cfg } = app;
+  const label = `${spec.label}${id ? ` ${id}` : ''}`;
+  if (action === 'render') {
+    if (cfg.render.engine !== 'local') throw new HttpError(400, 'render.engine is not "local"; run wbp render for Golpo');
+    const busy = app.tasks.running('render');
+    if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
+    const job = app.ctx().store.get(id);
+    if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
+  }
+  if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
+  return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
+    const ctx = app.ctx(append);
+    switch (action) {
+      case 'research': {
+        const created = await P.research(ctx, query ? [].concat(query) : undefined);
+        for (const j of created) append(`${j.id}  score ${j.research.score}  "${j.source.title}"`);
+        return;
+      }
+      case 'draft':
+        return void (await P.draft(ctx, { ids: [id] }));
+      case 'approve':
+        return void P.approve(ctx, id, { force: false });
+      case 'reject':
+        P.reject(ctx, id, reason ?? '');
+        return append(`${id} rejected`);
+      case 'render':
+        return runRender(cfg, id, append, task, app.spawn);
+      case 'attach': {
+        const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
+        P.attach(ctx, id, video);
+        return append(`${id}: video attached; ready to upload`);
+      }
+      case 'upload': {
+        const release = ctx.store.lock();
+        try {
+          const done = await P.upload(ctx, { ids: [id], limit: 1 });
+          if (!done.length) throw new Error(`${id} was not uploaded; see the job's error`);
+        } finally {
+          release();
+        }
+        return;
+      }
+      case 'retry':
+        P.retry(ctx, id, { force: Boolean(force) });
+        return append(`${id} is back in ${ctx.store.get(id).stage}`);
+    }
+  });
+}
+
+// ---- HTTP ----
+
+async function readJson(req, limit = 2_000_000) {
+  if (!/^application\/json\b/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Send JSON');
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > limit) throw new HttpError(413, 'Request too large');
+    chunks.push(c);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    throw new HttpError(400, 'Body is not valid JSON');
+  }
+}
+
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+function serveFile(req, res, file) {
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    throw new HttpError(404, 'Not found');
+  }
+  if (!st.isFile()) throw new HttpError(404, 'Not found');
+  const type = TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+  if (range && (range[1] || range[2])) {
+    let start = range[1] ? Number(range[1]) : st.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : st.size - 1;
+    start = Math.max(0, start);
+    end = Math.min(end, st.size - 1);
+    if (start > end) {
+      res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+      return res.end();
+    }
+    res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' });
+    return fs.createReadStream(file, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' });
+  fs.createReadStream(file).pipe(res);
+}
+
+// Resolve a path under base, refusing anything that climbs out of it.
+function inside(base, rel) {
+  const full = path.resolve(base, rel);
+  if (full !== base && !full.startsWith(base + path.sep)) throw new HttpError(404, 'Not found');
+  return full;
+}
+
+export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {}) {
+  const app = {
+    cfg,
+    tasks: new Tasks(),
+    spawn: spawnImpl,
+    ctx: (log = () => {}) => {
+      const c = context(cfg, { log });
+      c.deps.fetch = () => fetchImpl;
+      return c;
+    },
+  };
+
+  async function route(req, res, url) {
+    const { pathname } = url;
+    const m = (re) => re.exec(pathname);
+    let g;
+
+    if (req.method === 'GET' && pathname === '/api/state') {
+      const store = app.ctx().store;
+      return send(res, 200, {
+        channel: path.basename(cfg.paths.root),
+        config: {
+          provider: cfg.script.provider,
+          scriptModel: cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model,
+          engine: cfg.render.engine,
+          voice: cfg.render.voice,
+          reviewRequired: cfg.review.required,
+          privacy: cfg.youtube.privacyStatus,
+          youtubeResearch: Boolean(cfg.env.youtubeApiKey),
+          youtubeUpload: Boolean(cfg.env.youtubeClientId && cfg.env.youtubeClientSecret),
+        },
+        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, words: j.scriptMeta?.words ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
+        tasks: app.tasks.list(),
+        actions: ACTIONS,
+      });
+    }
+
+    if (req.method === 'GET' && (g = m(/^\/api\/jobs\/([^/]+)$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      return send(res, 200, jobDetail(cfg, app.ctx().store.get(g[1])));
+    }
+
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/script$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'scripted') throw new HttpError(409, `${job.id} is ${job.stage}; only scripts waiting for review can be edited here`);
+      const { markdown } = await readJson(req);
+      if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
+      fromMarkdown(markdown); // refuse a file approve could not read
+      fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/run') {
+      const task = startAction(app, await readJson(req));
+      return send(res, 202, app.tasks.summary(task));
+    }
+
+    if (req.method === 'POST' && (g = m(/^\/api\/tasks\/([^/]+)\/stop$/))) {
+      const t = app.tasks.items.get(g[1]);
+      if (!t) throw new HttpError(404, 'No such task');
+      if (t.status !== 'running' || !t.kill) throw new HttpError(409, 'This task cannot be stopped');
+      t.kill();
+      return send(res, 202, app.tasks.summary(t));
+    }
+
+    if (req.method === 'GET' && (g = m(/^\/api\/tasks\/([^/]+)\/stream$/))) {
+      const t = app.tasks.items.get(g[1]);
+      if (!t) throw new HttpError(404, 'No such task');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      const emit = (ev) => res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      for (const line of t.log) emit({ type: 'log', line });
+      if (t.status !== 'running') {
+        emit({ type: 'end', status: t.status, error: t.error });
+        return res.end();
+      }
+      const listener = (ev) => {
+        emit(ev);
+        if (ev.type === 'end') res.end();
+      };
+      t.listeners.add(listener);
+      req.on('close', () => t.listeners.delete(listener));
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assistant') {
+      const { messages, focusJob } = await readJson(req);
+      if (!Array.isArray(messages)) throw new HttpError(400, 'messages must be a list');
+      const out = await assistantTurn({ app, messages, focusJob, fetchImpl });
+      return send(res, 200, out);
+    }
+
+    if (req.method === 'GET' && (g = m(/^\/files\/([^/]+)\/(.+)$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const base = path.resolve(cfg.paths.output, g[1]);
+      return serveFile(req, res, inside(base, decodeURIComponent(g[2])));
+    }
+
+    if (req.method === 'GET' && !pathname.startsWith('/api/')) {
+      const rel = pathname === '/' ? 'index.html' : decodeURIComponent(pathname.slice(1));
+      return serveFile(req, res, inside(PUBLIC, rel));
+    }
+
+    throw new HttpError(404, 'Not found');
+  }
+
+  app.handler = (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    // Only this machine's own page may use the API: a wrong Host means DNS
+    // rebinding; a foreign Origin means another site's page posting here.
+    const host = req.headers.host ?? '';
+    const port = req.socket.localPort;
+    const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+    if (!allowedHosts.includes(host)) return send(res, 403, { error: 'Open this page at http://127.0.0.1 on this Mac' });
+    const origin = req.headers.origin;
+    if (req.method !== 'GET' && origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) return send(res, 403, { error: 'Cross-site request refused' });
+    route(req, res, url).catch((err) => {
+      const status = err.status ?? (/^No job /.test(err.message) ? 404 : 400);
+      if (!res.headersSent) send(res, status, { error: err.message });
+      else res.end();
+    });
+  };
+  return app;
+}
+
+export function startServer({ cfg, port, fetchImpl, spawnImpl } = {}) {
+  const app = createApp({ cfg, fetchImpl, spawnImpl });
+  const server = http.createServer(app.handler);
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port ?? cfg.ui?.port ?? 4777, '127.0.0.1', () => resolve({ server, app, port: server.address().port }));
+  });
+}

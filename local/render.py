@@ -10,7 +10,7 @@ Steps, each saved under output/<id>/local/ so a re-run skips finished work:
   3. Ollama's Phonon voice reads each scene (scene_NN.wav).
   4. Z-Image Turbo (mflux, MLX) draws each scene (scene_NN.png).
   5. Each drawing is checked: a pixel test for a white background, then the
-     Ollama vision model for "matches the scene, no stray text". Failures are
+     Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
      redrawn with a new seed, up to --tries times.
   6. whiteboard-animator draws each picture in time with its narration and
      joins the scenes into video.mp4.
@@ -55,9 +55,10 @@ DRAWINGS_SCHEMA = {
 
 CHECK_SCHEMA = {
     "type": "object",
-    "required": ["white_background", "matches_scene", "has_text", "problems"],
+    "required": ["white_background", "line_art", "matches_scene", "has_text", "problems"],
     "properties": {
         "white_background": {"type": "boolean"},
+        "line_art": {"type": "boolean"},
         "matches_scene": {"type": "boolean"},
         "has_text": {"type": "boolean"},
         "problems": {"type": "string"},
@@ -234,9 +235,12 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         "This image is meant to be one scene of a whiteboard explainer video.\n"
         f"Narration during the scene: {narration}\nIntended drawing: {drawing}\n\n"
         "white_background: is the background plain pure white (no paper texture, gray, color or frame)?\n"
-        "matches_scene: does it clearly show the intended drawing?\n"
+        "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n"
+        "matches_scene: would a viewer recognize the main subject of the intended drawing while hearing the "
+        "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
+        "or missing decoration, or a different arrangement is fine and still counts as true.\n"
         "has_text: does it contain any letters, words or numbers?\n"
-        "problems: one short sentence on what is wrong, or empty."
+        "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
     return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA)
 
@@ -260,7 +264,9 @@ class Drawer:
         image = self.model.generate_image(
             prompt=prompt, seed=seed, num_inference_steps=self.steps, width=self.width, height=self.height
         )
-        image.save(str(out))
+        # mflux's save() defaults to overwrite=False and writes scene_NN_1.png
+        # instead, which would leave every retry checking the first drawing.
+        image.save(str(out), overwrite=True)
 
 
 # ---------- main ----------
@@ -334,7 +340,7 @@ def main(argv: list[str] | None = None) -> None:
                 if ok and not a.no_vision_check:
                     v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"])
                     verdict["vision"] = v
-                    ok = v["white_background"] and v["matches_scene"] and not v["has_text"]
+                    ok = v["white_background"] and v.get("line_art", True) and v["matches_scene"] and not v["has_text"]
                     why = v.get("problems") or why
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
                 save()

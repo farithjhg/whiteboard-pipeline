@@ -1,0 +1,49 @@
+// What the page and the assistant both need: the action list and the view of
+// one job (its script.md and, after a local render, every scene).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fromMarkdown } from '../review.js';
+
+// ---- what the page shows for one job ----
+
+export function jobDetail(cfg, job) {
+  const dir = path.join(cfg.paths.output, job.id);
+  const md = path.join(dir, 'script.md');
+  const out = { job, scriptMd: null, parsed: null, parseError: null, local: null };
+  if (fs.existsSync(md)) {
+    out.scriptMd = fs.readFileSync(md, 'utf8');
+    try {
+      out.parsed = fromMarkdown(out.scriptMd);
+    } catch (err) {
+      out.parseError = err.message;
+    }
+  }
+  const scenesFile = path.join(dir, 'local', 'scenes.json');
+  if (fs.existsSync(scenesFile)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(scenesFile, 'utf8'));
+      out.local = {
+        video: fs.existsSync(path.join(dir, 'local', 'video.mp4')) ? `local/video.mp4` : null,
+        scenes: m.scenes.map((s) => {
+          const png = `local/scene_${String(s.n).padStart(2, '0')}.png`;
+          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check };
+        }),
+      };
+    } catch {}
+  }
+  return out;
+}
+
+// ---- actions, shared by the buttons and the assistant's proposals ----
+
+export const ACTIONS = {
+  research: { label: 'Find topics', needsId: false },
+  draft: { label: 'Write script', needsId: true },
+  approve: { label: 'Approve script', needsId: true },
+  reject: { label: 'Reject', needsId: true },
+  render: { label: 'Render video', needsId: true },
+  attach: { label: 'Use this video', needsId: true },
+  upload: { label: 'Upload to YouTube', needsId: true },
+  retry: { label: 'Retry', needsId: true },
+};
+

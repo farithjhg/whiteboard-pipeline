@@ -44,6 +44,14 @@ export const DEFAULTS = {
     // golpo: wbp render sends approved scripts to Golpo.
     // local: render with local/render.py on your own machine, then wbp attach.
     engine: 'golpo',
+    // Used by "wbp ui" when engine is "local": the Python that has mflux and
+    // whiteboard-animator (docs/mac-mini-local.md, step 6), and the voice.
+    python: '~/wbp-local/bin/python',
+    voice: null, // a name from `ollama show phonon`, e.g. "Hugh"
+    extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
+  },
+  ui: {
+    port: 4777,
   },
   golpo: {
     baseUrl: 'https://api.golpoai.com',

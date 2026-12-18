@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>wbp studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='5' width='26' height='19' rx='2' fill='white' stroke='%23C9CDD2' stroke-width='3'/%3E%3Cpath d='M8 17c3-5 6 2 9-3s4-3 7-5' fill='none' stroke='%231F4BB8' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/board">wbp studio</a>
+    <nav aria-label="Pages">
+      <a href="#/board" data-nav="board">Board</a>
+      <a href="#/assistant" data-nav="assistant">Assistant</a>
+      <a href="#/activity" data-nav="activity">Activity <span class="pulse" id="busy" hidden></span></a>
+    </nav>
+    <p class="setup" id="setup"></p>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-body"></p>
+      <div class="row end">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button value="ok" id="confirm-ok" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
