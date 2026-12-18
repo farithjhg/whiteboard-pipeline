@@ -3,3 +3,4 @@ data/
 output/
 .env
 wbp.config.json
+__pycache__/

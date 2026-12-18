@@ -1,0 +1,264 @@
+# Running wbp fully local on a Mac mini (M5 Pro, 48 GB)
+
+This replaces both paid services. **Ollama** writes the scripts instead of Claude. Drawing, voice and animation run on the Mac instead of Golpo. YouTube research and upload still use Google's free API.
+
+```
+wbp research ─> wbp draft ─> you edit + tick claims ─> wbp approve ─> python local/render.py ─> you watch ─> wbp attach ─> wbp upload
+ YouTube API     Ollama        output/<id>/script.md                  Ollama + mflux + Phonon       video.mp4
+                (gemma4:31b)                                           + whiteboard-animator
+```
+
+| Step | Tool | Memory while running | License |
+|---|---|---|---|
+| Script | Ollama, `gemma4:31b` | about 20 GB | Apache 2.0 |
+| Drawing prompts and the check of each drawing | Ollama, `gemma4:31b` (reads images) | same model | Apache 2.0 |
+| Narration | Ollama, `phonon` (English, Mac only) | about 0.2 GB | Apache 2.0 for the default `phonon` tag only |
+| Drawings | Z-Image Turbo through `mflux` (Apple MLX) | about 8–12 GB once loaded | Apache 2.0 according to its model card (see step 10) |
+| Hand-drawn animation timed to the voice | `whiteboard-animator` + ffmpeg | CPU, small | MIT |
+
+macOS lets the GPU use about 36 GB of the 48 GB. `gemma4:31b` and Z-Image fit together in that, and `local/render.py` unloads the language model while the image model loads, because loading uses the most memory.
+
+**Before you start:**
+- About **70 GB of free disk**: 20 GB for `gemma4:31b`, up to about 31 GB for the Z-Image weights, plus room for videos.
+- About an hour, mostly downloads.
+- I could not run Ollama, Phonon or mflux on a real Mac while writing this: they need Apple Silicon. Everything else, including `local/render.py` with whiteboard-animator and ffmpeg, was tested with a stand-in for Ollama and a fake image model. The commands come from each tool's documentation as of December 2026. Step 7 is a one-scene smoke test, so a problem shows up before you render a full video.
+
+---
+
+## 1. Install the basics
+
+Open **Terminal**. Install Apple's command-line tools if you don't have them (a window pops up, click Install):
+
+```bash
+xcode-select --install
+```
+
+Install Homebrew (from https://brew.sh). It asks for your Mac password:
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Put it on your PATH, for this window and every new one. On Apple Silicon it lives in `/opt/homebrew`. If you skip this, you get `zsh: command not found: brew`:
+
+```bash
+echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile && eval "$(/opt/homebrew/bin/brew shellenv)"
+```
+
+Then:
+
+```bash
+brew --version
+brew install node ffmpeg uv git
+```
+
+Check them:
+
+```bash
+node --version    # v22.13 or newer
+ffmpeg -version | head -1
+ffmpeg -encoders 2>/dev/null | grep libx264    # must print a line
+uv --version
+```
+
+## 2. Install Ollama and the models
+
+Download Ollama for macOS from https://ollama.com/download, drag it to Applications and open it once. The llama icon in the menu bar means the server is running. Then:
+
+```bash
+ollama --version            # 0.40.11 or newer, for Phonon
+ollama pull gemma4:31b      # about 20 GB: scripts, drawing prompts, drawing checks
+ollama pull phonon          # about 110 MB: the English voice
+```
+
+Try them:
+
+```bash
+ollama run gemma4:31b "In two sentences, why do we shiver?"
+ollama run phonon "Hello. This is the narration voice."
+ollama show phonon          # lists about 38 voices: Hugh, Zoey, Freya, Easton...
+ollama run phonon --voice Hugh "Testing the Hugh voice." > hugh.wav && afplay hugh.wav
+```
+
+Pick a voice you like, for step 8. Only pull the plain `phonon` tag: the `phonon:40m-…` tags and the non-English ones are CC BY-NC (no commercial use), and `phonon:31m-en` has only one voice.
+
+**A smaller, faster model:** `gemma4:12b` (8 GB) writes faster, but it makes more factual mistakes. With 48 GB, `gemma4:31b` is the better default. `qwen3.8:27b` (19 GB) is an alternative that also reads images. If you switch, use the same name in steps 4 and 8.
+
+## 3. Get wbp
+
+```bash
+cd ~
+git clone https://github.com/farithjhg/whiteboard-pipeline.git
+cd whiteboard-pipeline
+npm install
+npm link                    # puts "wbp" on your PATH
+npm test                    # all tests should pass
+```
+
+## 4. Make a channel folder and switch wbp to local
+
+```bash
+mkdir ~/my-channel && cd ~/my-channel
+wbp init
+cp .env.example .env
+open -e wbp.config.json
+```
+
+Make `wbp.config.json` look like this. Change the queries, audience and voice to fit your niche:
+
+```json
+{
+  "niche": {
+    "queries": ["how does the body survive", "survival science explained"],
+    "oldWindow": { "from": "2018-01-01", "to": "2020-12-31" },
+    "minViews": 1000000,
+    "maxSourceSeconds": 600
+  },
+  "script": {
+    "provider": "ollama",
+    "ollamaModel": "gemma4:31b",
+    "targetMinutes": 4,
+    "audience": "curious adults with no background in the topic",
+    "channelVoice": "calm, curious, precise; plain words; no hype"
+  },
+  "render": { "engine": "local" },
+  "youtube": {
+    "privacyStatus": "private",
+    "disclosureLine": "Script written with AI assistance and checked by a person. Drawings, narration and animation made with AI tools.",
+    "schedule": { "enabled": false, "timesUtc": ["15:00"], "minDaysFromNow": 1 },
+    "defaultTags": []
+  },
+  "review": { "required": true }
+}
+```
+
+- `"provider": "ollama"`: `wbp draft` asks your local model, and the script costs $0.
+- `"engine": "local"`: `wbp approve` points you to `local/render.py`, and `wbp render` / `wbp run` don't call Golpo.
+- `disclosureLine`: the default mentions Golpo, which you no longer use.
+
+## 5. Set up YouTube (free)
+
+Open `.env` (`open -e .env`). Leave `ANTHROPIC_API_KEY` and `GOLPO_API_KEY` empty. For YouTube, follow step 3 of the main README's *Setup*: an API key for research and a Desktop-app OAuth client for uploads. Then run this once:
+
+```bash
+wbp auth-youtube
+```
+
+## 6. Install the drawing and animation tools
+
+Create one Python environment for `local/render.py` and its two libraries:
+
+```bash
+uv venv ~/wbp-local -p 3.12
+source ~/wbp-local/bin/activate
+uv pip install mflux whiteboard-animator
+```
+
+Run `source ~/wbp-local/bin/activate` again in every new Terminal window before you use `local/render.py`.
+
+Download the Z-Image Turbo weights and make one test drawing. The first run downloads the weights and takes a while:
+
+```bash
+cd ~/my-channel
+mflux-generate-z-image-turbo \
+  --prompt "A stick figure shivering in the snow next to a thermometer. Hand-drawn whiteboard sketch. Black marker line art on a pure white background, thick clean outlines, no shading, no text." \
+  --width 1280 --height 720 --steps 9 --seed 42 -q 8 \
+  --output test.png
+open test.png
+```
+
+Animate that picture:
+
+```bash
+whiteboard-animate test.png --duration 8 -o test.mp4 && open test.mp4
+```
+
+You should see the stick figure draw itself stroke by stroke. If the background came out gray or textured, the animator treats it as ink. `local/render.py` checks for this and redraws.
+
+If pip tries to compile OpenCV, run `uv pip install --only-binary=opencv-python-headless whiteboard-animator`.
+
+## 7. Smoke test: one short video end to end
+
+Make a 1-minute script first, so problems show up fast. In `wbp.config.json`, set `"targetMinutes": 1` for now. Then:
+
+```bash
+cd ~/my-channel
+wbp research
+wbp ideas
+wbp draft --top 1           # gemma4:31b writes output/<id>/script.md
+wbp review                  # shows the id and the file
+```
+
+Open `output/<id>/script.md`. Read it, fix it, check every claim and tick it `- [x]`, or delete the claim along with its sentence. A local model gets more facts wrong than Claude, so check carefully. Then:
+
+```bash
+wbp approve <id>
+source ~/wbp-local/bin/activate
+caffeinate -i python ~/whiteboard-pipeline/local/render.py output/<id> --voice Hugh
+open output/<id>/local/video.mp4
+```
+
+`caffeinate -i` stops the Mac from sleeping during the render. If the video looks right, set `targetMinutes` back to 4.
+
+## 8. Daily use
+
+```bash
+cd ~/my-channel
+wbp research                 # find topics
+wbp draft --top 3            # three scripts, free, on the Mac
+# edit and tick each output/<id>/script.md
+wbp approve <id>
+source ~/wbp-local/bin/activate
+caffeinate -i python ~/whiteboard-pipeline/local/render.py output/<id> --voice Hugh
+open output/<id>/local/video.mp4       # watch all of it
+wbp attach <id> output/<id>/local/video.mp4
+wbp upload                   # private by default
+```
+
+What `local/render.py` does, and what it leaves in `output/<id>/local/`:
+
+1. It splits the approved narration into scenes of about 30 words (about 12 seconds) on sentence boundaries. The words you approved are spoken exactly as written, and the model never rewrites them.
+2. `gemma4:31b` describes one drawing per scene. These go into `scenes.json`.
+3. Phonon reads each scene into `scene_NN.wav`.
+4. Z-Image Turbo draws `scene_NN.png` in black marker on white.
+5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it matches the scene and whether it has stray text. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end.
+6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
+
+**Fixing one scene:** open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, everything is redone.
+
+Useful options (`python local/render.py --help` lists them all):
+
+| Option | Default | Use |
+|---|---|---|
+| `--voice Hugh` | the model's own voice | any name from `ollama show phonon` |
+| `--scene-words 30` | 30 | lower means more, shorter scenes |
+| `--tries 3` | 3 | drawings per scene before keeping the last |
+| `--quantize 4` | 8 | less memory, a bit rougher drawings |
+| `--image-model-path filipstrand/Z-Image-Turbo-mflux-4bit` | none | a pre-quantized 4-bit download, smaller than the full weights |
+| `--no-vision-check` | off | skip the model's check (faster, more bad drawings) |
+| `--model gemma4:12b` | `gemma4:31b` | a faster model for prompts and checks |
+
+**How long a 4-minute video takes:** about 18–20 scenes. Published mflux timings for Z-Image Turbo on M4 Pro-class Macs range from about 20 seconds to over a minute per 1024 px image, and the M5 Pro should be at least as fast. Count on **roughly 15 to 45 minutes**, depending on redraws. This is an estimate from those figures; the script prints the real time when it finishes.
+
+**Cron:** `wbp run` still drafts and uploads, but with `"engine": "local"` it doesn't render: it lists the approved scripts waiting for `local/render.py`. Render by hand, because you need to watch each video before you attach it.
+
+## 9. When something goes wrong
+
+| Message or symptom | Fix |
+|---|---|
+| `Could not reach Ollama at http://localhost:11434` | Open the Ollama app (menu-bar icon). |
+| `Ollama answered 404 … Run: ollama pull gemma4:31b` | Pull that model, or fix `ollamaModel` / `--model`. |
+| `this model requires MLX support` | Phonon only runs on Apple Silicon. Check that you aren't running Terminal under Rosetta: `uname -m` must print `arm64`. |
+| `hit the context limit` while drafting | Raise `"ollamaNumCtx": 32768` under `script`. |
+| `mflux is not installed in this Python` | Run `source ~/wbp-local/bin/activate` first. |
+| Mac slows down and swaps during drawing | Use `--quantize 4`, or quit other apps. Check memory with `ollama ps` and Activity Monitor. |
+| Drawings keep failing the check | Rewrite the `"drawing"` in `scenes.json` with simpler objects, or raise `--tries`. Line art with a few objects animates best. |
+| Drawing runs ahead of or behind the voice | whiteboard-animator estimates timing from the length of each scene. Shorter scenes (`--scene-words 20`) keep picture and voice closer. |
+| `wbp approve` refuses | A claim is still unticked. That is the review gate working. |
+
+## 10. Licenses and YouTube
+
+- **Free to use commercially:** Ollama, `gemma4`, the default `phonon` tag, whiteboard-animator and mflux. Run `ollama show phonon --license` once to confirm.
+- **Z-Image Turbo:** its model card on Hugging Face (Tongyi-MAI/Z-Image-Turbo) lists Apache 2.0. Some write-ups say to double-check, so read the card before you monetize.
+- **Avoid for a monetized channel:** FLUX.2 klein **9B** and `phonon:40m-*` are non-commercial. FLUX.2 klein **4B** is Apache 2.0 and is a fine alternative drawer (`mflux-generate-flux2 --model flux2-klein-4b`), but `local/render.py` uses Z-Image.
+- **YouTube:** the review gate matters more with a local model, not less. The *inauthentic content* policy refuses monetization for mass-produced, repetitive video. Keep `review.required` on, watch every video, and give each one its own angle.

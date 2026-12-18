@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Render an approved wbp script into a whiteboard video, entirely on this Mac.
+
+    python local/render.py output/<id>
+
+Steps, each saved under output/<id>/local/ so a re-run skips finished work:
+  1. Split the "## Script" narration of script.md into scenes of a few sentences.
+     The narration is used word for word; the model never rewrites it.
+  2. Ollama writes one drawing description per scene.
+  3. Ollama's Phonon voice reads each scene (scene_NN.wav).
+  4. Z-Image Turbo (mflux, MLX) draws each scene (scene_NN.png).
+  5. Each drawing is checked: a pixel test for a white background, then the
+     Ollama vision model for "matches the scene, no stray text". Failures are
+     redrawn with a new seed, up to --tries times.
+  6. whiteboard-animator draws each picture in time with its narration and
+     joins the scenes into video.mp4.
+
+Delete a scene_NN.png (or edit its prompt in scenes.json and delete the png)
+and run again to redo just that scene. Then: wbp attach <id> <video.mp4>.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+
+STYLE = (
+    "Hand-drawn whiteboard sketch. Black marker line art on a pure white background, "
+    "thick clean outlines, a few flat accent colors at most, generous empty white space. "
+    "No shading, no gradients, no shadows, no paper texture, no frame or border, "
+    "no photo realism. No text, letters, numbers or labels."
+)
+
+DRAWINGS_SCHEMA = {
+    "type": "object",
+    "required": ["scenes"],
+    "properties": {
+        "scenes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["index", "drawing"],
+                "properties": {"index": {"type": "integer"}, "drawing": {"type": "string"}},
+            },
+        }
+    },
+}
+
+CHECK_SCHEMA = {
+    "type": "object",
+    "required": ["white_background", "matches_scene", "has_text", "problems"],
+    "properties": {
+        "white_background": {"type": "boolean"},
+        "matches_scene": {"type": "boolean"},
+        "has_text": {"type": "boolean"},
+        "problems": {"type": "string"},
+    },
+}
+
+SAMPLE_RATE = 24_000  # Phonon: 16-bit mono PCM at 24 kHz
+
+
+# ---------- script.md ----------
+
+def read_script_md(text: str) -> dict:
+    """Pull the title, narration and visual notes out of a wbp script.md."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    title = next((l[2:].strip() for l in text.splitlines() if l.startswith("# ")), "")
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in text.splitlines():
+        m = re.match(r"^## (.+?)\s*$", line)
+        if m:
+            current = m.group(1)
+            sections[current] = []
+        elif current:
+            sections[current].append(line)
+    if "Script" not in sections:
+        raise SystemExit('script.md has no "## Script" section')
+    get = lambda k: "\n".join(sections.get(k, [])).strip()
+    return {"title": title, "script": get("Script"), "visual": get("Visual instructions")}
+
+
+def split_scenes(narration: str, target_words: int = 30, max_chars: int = 1500) -> list[str]:
+    """Group whole sentences into scenes of about target_words words.
+
+    Joining the scenes with spaces gives back the narration (whitespace aside),
+    so what is spoken is exactly what was approved.
+    """
+    flat = re.sub(r"\s+", " ", narration).strip()
+    if not flat:
+        raise SystemExit("The ## Script section is empty")
+    sentences = re.findall(r"[^.!?]+(?:[.!?]+[\"'\u201d\u2019)]*|$)", flat)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    scenes: list[str] = []
+    cur: list[str] = []
+    for s in sentences:
+        words = sum(len(x.split()) for x in cur)
+        if cur and (words + len(s.split()) > target_words * 1.4 or len(" ".join(cur + [s])) > max_chars):
+            scenes.append(" ".join(cur))
+            cur = []
+        cur.append(s)
+        if sum(len(x.split()) for x in cur) >= target_words:
+            scenes.append(" ".join(cur))
+            cur = []
+    if cur:
+        # A short tail joins the previous scene rather than flashing by.
+        if scenes and sum(len(x.split()) for x in cur) < target_words / 3:
+            scenes[-1] = scenes[-1] + " " + " ".join(cur)
+        else:
+            scenes.append(" ".join(cur))
+    return scenes
+
+
+# ---------- audio ----------
+
+def write_wav(path: Path, pcm: bytes, pad_seconds: float = 0.35) -> float:
+    """Write 16-bit mono PCM as a proper WAV (with real lengths), plus a short pause."""
+    pcm = pcm + b"\x00\x00" * int(SAMPLE_RATE * pad_seconds)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(pcm)
+    return len(pcm) / 2 / SAMPLE_RATE
+
+
+# ---------- drawings ----------
+
+def pixel_check(png: Path) -> tuple[bool, str]:
+    """whiteboard-animator treats pixels lighter than 240 as background."""
+    import numpy as np
+    from PIL import Image
+
+    g = np.asarray(Image.open(png).convert("L"), dtype=np.uint8)
+    white = float((g >= 240).mean())
+    ink = float((g < 128).mean())
+    h, w = g.shape
+    b = max(4, min(h, w) // 40)
+    border = np.concatenate([g[:b].ravel(), g[-b:].ravel(), g[:, :b].ravel(), g[:, -b:].ravel()])
+    border_white = float((border >= 240).mean())
+    if border_white < 0.9:
+        return False, f"edges are not white ({border_white:.0%} white)"
+    if white < 0.55:
+        return False, f"too little white background ({white:.0%})"
+    if ink < 0.004:
+        return False, "almost blank"
+    return True, f"{white:.0%} white, {ink:.1%} ink"
+
+
+# ---------- Ollama ----------
+
+class Ollama:
+    def __init__(self, url: str):
+        self.url = url.rstrip("/")
+
+    def _post(self, path: str, body: dict, timeout: float = 600) -> bytes:
+        req = urllib.request.Request(
+            self.url + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:300]
+            hint = f" (try: ollama pull {body.get('model')})" if e.code == 404 else ""
+            raise SystemExit(f"Ollama {path} answered {e.code}: {detail}{hint}")
+        except urllib.error.URLError as e:
+            raise SystemExit(f"Could not reach Ollama at {self.url} ({e.reason}). Open the Ollama app first.")
+
+    def chat_json(self, model: str, messages: list[dict], schema: dict, num_ctx: int = 16384) -> dict:
+        out = json.loads(
+            self._post(
+                "/api/chat",
+                {"model": model, "stream": False, "format": schema, "messages": messages,
+                 "options": {"num_ctx": num_ctx, "temperature": 0.4}},
+            )
+        )
+        return json.loads(out["message"]["content"])
+
+    def speak(self, model: str, voice: str | None, text: str) -> bytes:
+        body = {"model": model, "input": text, "response_format": "pcm"}
+        if voice:
+            body["voice"] = voice
+        return self._post("/v1/audio/speech", body)
+
+    def loaded(self) -> set[str]:
+        try:
+            with urllib.request.urlopen(self.url + "/api/ps", timeout=30) as r:
+                return {m.get("name") for m in json.loads(r.read()).get("models", [])}
+        except (urllib.error.URLError, ValueError):
+            return set()
+
+    def unload(self, model: str) -> None:
+        """Free a loaded model's memory before the image model loads."""
+        names = self.loaded()
+        if model not in names and f"{model}:latest" not in names:
+            return
+        try:
+            self._post("/api/generate", {"model": model, "keep_alive": 0}, timeout=60)
+        except SystemExit:
+            pass
+
+
+def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str]) -> list[str]:
+    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+    prompt = (
+        f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
+        f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
+        "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
+        "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
+        "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
+        "scenes. No words, labels or numbers in the drawing. Do not describe style, colors of the "
+        f"background or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
+    )
+    for _ in range(2):
+        out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA)
+        items = {int(x["index"]): x["drawing"].strip() for x in out.get("scenes", []) if x.get("drawing", "").strip()}
+        if all(i + 1 in items for i in range(len(scenes))):
+            return [items[i + 1] for i in range(len(scenes))]
+    raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
+
+
+def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str) -> dict:
+    img = base64.b64encode(png.read_bytes()).decode()
+    q = (
+        "This image is meant to be one scene of a whiteboard explainer video.\n"
+        f"Narration during the scene: {narration}\nIntended drawing: {drawing}\n\n"
+        "white_background: is the background plain pure white (no paper texture, gray, color or frame)?\n"
+        "matches_scene: does it clearly show the intended drawing?\n"
+        "has_text: does it contain any letters, words or numbers?\n"
+        "problems: one short sentence on what is wrong, or empty."
+    )
+    return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA)
+
+
+class Drawer:
+    """Z-Image Turbo through mflux, loaded once and kept for every scene."""
+
+    def __init__(self, quantize: int, model_path: str | None, steps: int, width: int, height: int):
+        self.steps, self.width, self.height = steps, width, height
+        try:
+            from mflux.models.z_image import ZImage, ZImageTurbo
+            from mflux.models.common.config import ModelConfig
+        except ImportError:
+            raise SystemExit("mflux is not installed in this Python. See docs/mac-mini-local.md, step 6.")
+        if model_path:
+            self.model = ZImage(model_config=ModelConfig.z_image_turbo(), model_path=model_path)
+        else:
+            self.model = ZImageTurbo(quantize=quantize)
+
+    def draw(self, prompt: str, seed: int, out: Path) -> None:
+        image = self.model.generate_image(
+            prompt=prompt, seed=seed, num_inference_steps=self.steps, width=self.width, height=self.height
+        )
+        image.save(str(out))
+
+
+# ---------- main ----------
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Render an approved wbp script locally (Ollama + mflux + whiteboard-animator).")
+    ap.add_argument("job_dir", type=Path, help="output/<id>, the folder that holds script.md")
+    ap.add_argument("--ollama", default="http://localhost:11434")
+    ap.add_argument("--model", default="gemma4:31b", help="Ollama model for drawing prompts and checks (needs image input)")
+    ap.add_argument("--voice-model", default="phonon")
+    ap.add_argument("--voice", default=None, help="a voice from `ollama show phonon`, e.g. Hugh; default: the model's own")
+    ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")
+    ap.add_argument("--quantize", type=int, default=8, choices=[4, 8])
+    ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
+    ap.add_argument("--steps", type=int, default=9)
+    ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--tries", type=int, default=3, help="drawings per scene before keeping the last one")
+    ap.add_argument("--no-vision-check", action="store_true")
+    ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
+    ap.add_argument("--seed", type=int, default=1000)
+    a = ap.parse_args(argv)
+
+    md = a.job_dir / "script.md"
+    if not md.exists():
+        raise SystemExit(f"No {md}. Pass the folder wbp wrote, e.g. output/v20261218-abc123")
+    job_id = a.job_dir.resolve().name
+    work = a.job_dir / "local"
+    work.mkdir(exist_ok=True)
+    manifest_path = work / "scenes.json"
+    script = read_script_md(md.read_text())
+    ol = Ollama(a.ollama)
+    t0 = time.time()
+
+    # 1-2. Scenes and drawing prompts (kept if the narration has not changed).
+    scenes = split_scenes(script["script"], a.scene_words)
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+    if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
+        print(f"Writing drawing prompts for {len(scenes)} scenes with {a.model}...")
+        drawings = write_drawings(ol, a.model, script["title"], script["visual"], scenes)
+        manifest = {"title": script["title"], "scenes": [
+            {"n": i + 1, "narration": s, "drawing": d, "seed": a.seed + i * 100, "check": None}
+            for i, (s, d) in enumerate(zip(scenes, drawings))
+        ]}
+        for f in work.glob("scene_*.*"):
+            f.unlink()
+    save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    save()
+
+    # 3. Narration.
+    for sc in manifest["scenes"]:
+        wav = work / f"scene_{sc['n']:02d}.wav"
+        if not wav.exists():
+            secs = write_wav(wav, ol.speak(a.voice_model, a.voice, sc["narration"]))
+            print(f"  voice {sc['n']:02d}: {secs:.1f} s")
+    ol.unload(a.voice_model)
+
+    # 4-5. Drawings, checked and redrawn.
+    todo = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.png").exists()]
+    if todo:
+        ol.unload(a.model)
+        print(f"Loading Z-Image Turbo (first run downloads the weights)...")
+        drawer = Drawer(a.quantize, a.image_model_path, a.steps, a.width, a.height)
+        for sc in todo:
+            png = work / f"scene_{sc['n']:02d}.png"
+            for attempt in range(1, a.tries + 1):
+                seed = sc["seed"] + attempt - 1
+                drawer.draw(f"{sc['drawing']}\n\n{STYLE}", seed, png)
+                ok, why = pixel_check(png)
+                verdict = {"seed": seed, "pixels": why}
+                if ok and not a.no_vision_check:
+                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"])
+                    verdict["vision"] = v
+                    ok = v["white_background"] and v["matches_scene"] and not v["has_text"]
+                    why = v.get("problems") or why
+                sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
+                save()
+                print(f"  draw {sc['n']:02d} try {attempt}: {'ok' if ok else 'redo'} ({why})")
+                if ok:
+                    break
+            else:
+                print(f"  scene {sc['n']:02d}: kept the last try; look at {png} before uploading")
+
+    # 6. Animate and join.
+    try:
+        from whiteboard_animator import Scene, render_video
+    except ImportError:
+        raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
+    out = work / "video.mp4"
+    print("Animating...")
+    render_video(
+        [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
+        str(out),
+        quality=a.quality,
+    )
+    flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
+    print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
+    if flagged:
+        print(f"Scenes that never passed the check: {flagged}. Watch them, or delete their png and run again.")
+    print(f"Watch it, then: wbp attach {job_id} {out}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

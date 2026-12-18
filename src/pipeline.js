@@ -51,7 +51,14 @@ export async function draft(ctx, { ids, top = 1 } = {}) {
     log(`Writing a script for ${idea.id}: inspired by "${idea.source.title}"`);
     let res;
     try {
-      res = await writeScript({ idea, cfg, avoidTitles, client: ctx.deps.anthropic(), log });
+      res = await writeScript({
+        idea,
+        cfg,
+        avoidTitles,
+        client: cfg.script.provider === 'ollama' ? undefined : ctx.deps.anthropic(),
+        fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch,
+        log,
+      });
     } catch (err) {
       store.fail(idea.id, 'script', err);
       log(`  failed: ${err.message}`);
@@ -86,11 +93,16 @@ export function approve(ctx, id, { force = false } = {}) {
   }
   // Fails here, not after paying for a render, when an edit made it too long.
   const minutes = estimateMinutes(parsed.script, cfg.script.wordsPerMinute);
-  const timing = pickTiming(minutes, cfg.golpo.maxMinutes);
+  const local = cfg.render?.engine === 'local';
+  const timing = local ? null : pickTiming(minutes, cfg.golpo.maxMinutes);
   const { unchecked, ...script } = parsed;
   const updated = store.update(id, { stage: 'approved', script, approvedBy: 'person', approvedAt: new Date(ctx.now()).toISOString() });
-  const { usd } = estimateCredits(timing, cfg);
-  ctx.log(`${id}: about ${minutes.toFixed(1)} min of narration; renders as ${timing} min for about $${usd.toFixed(2)}`);
+  if (local) {
+    ctx.log(`${id}: about ${minutes.toFixed(1)} min of narration. Render it on this machine: python local/render.py output/${id}`);
+  } else {
+    const { usd } = estimateCredits(timing, cfg);
+    ctx.log(`${id}: about ${minutes.toFixed(1)} min of narration; renders as ${timing} min for about $${usd.toFixed(2)}`);
+  }
   return updated;
 }
 

@@ -21,6 +21,8 @@ export const DEFAULTS = {
     relevanceLanguage: 'en',
   },
   script: {
+    // claude: Claude API (paid per script). ollama: a local model (free).
+    provider: 'claude',
     model: 'claude-opus-5-5',
     effort: 'high',
     language: 'English',
@@ -31,6 +33,17 @@ export const DEFAULTS = {
     // USD per million tokens, for the spend report.
     priceInputPerMTok: 4,
     priceOutputPerMTok: 20,
+    // Used when provider is "ollama". gemma4:31b is a 20 GB download and fits
+    // a 48 GB Mac with room for the image model; gemma4:12b suits 16-24 GB.
+    ollamaModel: 'gemma4:31b',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaNumCtx: 16384,
+    ollamaTemperature: 0.7,
+  },
+  render: {
+    // golpo: wbp render sends approved scripts to Golpo.
+    // local: render with local/render.py on your own machine, then wbp attach.
+    engine: 'golpo',
   },
   golpo: {
     baseUrl: 'https://api.golpoai.com',

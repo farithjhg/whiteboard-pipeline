@@ -215,3 +215,24 @@ test('attach takes a hand-rendered video for plans without an API key', async ()
   await P.upload(ctx);
   assert.equal(ctx.store.get(j.id).stage, 'uploaded');
 });
+
+test('local render engine: approve skips the Golpo price and length limit', async () => {
+  const root = tmpDir();
+  const cfg = makeCfg(root, { script: { provider: 'ollama' }, render: { engine: 'local' } });
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(scriptJson()) }, done_reason: 'stop' }) });
+  const ctx = makeCtx(root, { cfg });
+  ctx.deps.fetch = () => fetchImpl;
+  ctx.deps.anthropic = () => {
+    throw new Error('Claude must not be used when script.provider is ollama');
+  };
+  const idea = ctx.store.create({ stage: 'idea', source: { id: 'abc', title: 'Old hit', views: 2_000_000, seconds: 300, publishedAt: '2019-01-01T00:00:00Z', query: 'q' }, research: { score: 1 } });
+  const [job] = await P.draft(ctx, { ids: [idea.id] });
+  assert.equal(job.stage, 'scripted');
+  assert.equal(job.spend.claudeUsd, 0);
+  const file = path.join(root, 'output', job.id, 'script.md');
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replaceAll('- [ ]', '- [x]'));
+  const approved = P.approve(ctx, job.id);
+  assert.equal(approved.stage, 'approved');
+  assert.match(ctx.logs.at(-1), /local\/render\.py output\//);
+  assert.doesNotMatch(ctx.logs.at(-1), /\$/);
+});

@@ -16,7 +16,7 @@ const HELP = `wbp: whiteboard video pipeline
   wbp init                         write wbp.config.json and .env.example here
   wbp research [--query "..."]     find proven old topics in your niche
   wbp ideas                        list ideas by score
-  wbp draft [ids...] [--top N]     have Claude write scripts (default: best idea)
+  wbp draft [ids...] [--top N]     write scripts with Claude or Ollama (default: best idea)
   wbp review                       list scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
   wbp reject <id> [reason]         drop an idea or script
@@ -122,6 +122,10 @@ async function main(argv) {
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);
     case 'render': {
+      if (cfg.render.engine === 'local') {
+        console.log('render.engine is "local": run python local/render.py output/<id> for each approved script, then wbp attach <id> output/<id>/local/video.mp4');
+        return table(store.inStage('approved'));
+      }
       const release = store.lock();
       try {
         return table(await P.render(ctx, { limit: num(o.limit) }));
@@ -151,7 +155,10 @@ async function main(argv) {
       const release = store.lock();
       try {
         if (o.draft) await P.draft(ctx, { top: num(o.draft) });
-        if (store.inStage('approved').length || store.inStage('rendering').length) await P.render(ctx);
+        if (cfg.render.engine === 'local') {
+          const waitingRender = store.inStage('approved').length;
+          if (waitingRender) console.log(`${waitingRender} approved script(s) to render locally: python local/render.py output/<id>`);
+        } else if (store.inStage('approved').length || store.inStage('rendering').length) await P.render(ctx);
         await P.upload(ctx);
         const waiting = store.inStage('scripted').length;
         if (waiting) console.log(`${waiting} script(s) waiting for review: wbp review`);
