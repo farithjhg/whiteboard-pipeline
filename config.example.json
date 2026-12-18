@@ -1,0 +1,26 @@
+{
+  "niche": {
+    "queries": ["how does the body survive", "survival science explained"],
+    "oldWindow": { "from": "2018-01-01", "to": "2020-12-31" },
+    "minViews": 1000000,
+    "maxSourceSeconds": 600
+  },
+  "script": {
+    "targetMinutes": 4,
+    "audience": "curious adults with no background in the topic",
+    "channelVoice": "calm, curious, precise; plain words; no hype"
+  },
+  "golpo": {
+    "engine": "golpo_sketch",
+    "styleVariant": "improved(beta)",
+    "narrationVoice": "male-1",
+    "backgroundTrack": "documentary",
+    "maxMinutes": 10
+  },
+  "youtube": {
+    "privacyStatus": "private",
+    "schedule": { "enabled": false, "timesUtc": ["15:00"], "minDaysFromNow": 1 },
+    "defaultTags": []
+  },
+  "review": { "required": true }
+}
