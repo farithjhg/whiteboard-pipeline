@@ -8,6 +8,8 @@ research ──> idea ──draft──> scripted ──(you edit + approve)─�
                                                                     or: wbp attach <id> file.mp4 (no API plan)
 ```
 
+**Running it for free on a Mac:** with `script.provider: "ollama"` and `render.engine: "local"`, scripts come from a local model and videos are drawn, voiced and animated on your own machine (`local/render.py`), with no Claude or Golpo spend. Step by step for an Apple Silicon Mac: [docs/mac-mini-local.md](docs/mac-mini-local.md).
+
 ## What the tutorial gets right, and what it leaves out
 
 Checked against Golpo's API docs and pricing, Google's YouTube Data API docs and YouTube's monetization policies (December 2026).
@@ -120,6 +122,7 @@ Everything except rendering stays automated:
 
 ```bash
 npm test
+python3 -m unittest discover -s local    # local renderer; the end-to-end test needs whiteboard-animator and ffmpeg
 ```
 
 The tests use fake Claude, Golpo and YouTube clients, plus a local HTTP server that cuts a resumable upload partway through, so they need no keys and spend nothing. Nothing in this folder has been run against the live Golpo or YouTube APIs yet. The first real `wbp render` is the first time a request reaches Golpo, so start with a single short video (`"targetMinutes": 1`).

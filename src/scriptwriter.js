@@ -1,5 +1,6 @@
-// Writes an original narration script with Claude, returned as JSON that
-// matches SCRIPT_SCHEMA. The old video supplies the topic, never the words.
+// Writes an original narration script, returned as JSON that matches
+// SCRIPT_SCHEMA, with Claude (default) or a local model served by Ollama
+// (script.provider: "ollama"). The old video supplies the topic, never the words.
 import Anthropic from '@anthropic-ai/sdk';
 import { TIMINGS } from './golpo.js';
 
@@ -69,38 +70,90 @@ function validate(out) {
   return out;
 }
 
-export async function writeScript({ idea, cfg, avoidTitles, client = new Anthropic(), log = () => {} }) {
+async function askClaude({ client, s, prompt }) {
+  const stream = client.beta.messages.stream({
+    model: s.model,
+    max_tokens: 32000,
+    betas: ['server-side-fallback-2026-07-01'],
+    // On a safety decline the API retries on Anthropic's recommended
+    // fallback model inside the same call.
+    fallbacks: 'default',
+    output_config: { effort: s.effort, format: { type: 'json_schema', schema: SCRIPT_SCHEMA } },
+    system: SYSTEM,
+    messages: [{ role: 'user', content: prompt }],
+  });
+  const msg = await stream.finalMessage();
+  if (msg.stop_reason === 'refusal') {
+    throw new Error(`Claude declined this topic (${msg.stop_details?.category ?? 'no category'}). Reject the idea or reword it.`);
+  }
+  if (msg.stop_reason === 'max_tokens') throw new Error('Claude ran out of output tokens before finishing the script');
+  const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+  const usage = { input_tokens: msg.usage?.input_tokens ?? 0, output_tokens: msg.usage?.output_tokens ?? 0 };
+  return { text, model: msg.model, usage };
+}
+
+// Ollama's /api/chat with "format" set to a JSON schema constrains the reply
+// to that schema. Runs on your own machine, so it costs nothing per script.
+async function askOllama({ fetchImpl, s, prompt }) {
+  const url = `${s.ollamaUrl.replace(/\/$/, '')}/api/chat`;
+  let res;
+  try {
+    res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: s.ollamaModel,
+        stream: false,
+        format: SCRIPT_SCHEMA,
+        ...(s.ollamaThink === undefined ? {} : { think: s.ollamaThink }),
+        options: { num_ctx: s.ollamaNumCtx, temperature: s.ollamaTemperature },
+        messages: [
+          { role: 'system', content: SYSTEM },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
+  } catch (err) {
+    throw new Error(`Could not reach Ollama at ${s.ollamaUrl} (${err.message}). Is the Ollama app running?`);
+  }
+  const body = await res.text();
+  if (!res.ok) {
+    const hint = res.status === 404 ? ` Run: ollama pull ${s.ollamaModel}` : '';
+    throw new Error(`Ollama answered ${res.status}: ${body.slice(0, 300)}${hint}`);
+  }
+  const msg = JSON.parse(body);
+  if (msg.done_reason === 'length') throw new Error(`${s.ollamaModel} hit the context limit (script.ollamaNumCtx = ${s.ollamaNumCtx}) before finishing`);
+  return {
+    text: msg.message?.content ?? '',
+    model: `ollama/${msg.model ?? s.ollamaModel}`,
+    usage: { input_tokens: msg.prompt_eval_count ?? 0, output_tokens: msg.eval_count ?? 0 },
+  };
+}
+
+export async function writeScript({ idea, cfg, avoidTitles, client, fetchImpl = globalThis.fetch, log = () => {} }) {
   const s = cfg.script;
+  const local = s.provider === 'ollama';
+  if (!local && s.provider !== 'claude') throw new Error(`script.provider must be "claude" or "ollama", not "${s.provider}"`);
   const { max: maxWords, target } = wordLimits(s);
   let feedback;
   const usage = { input_tokens: 0, output_tokens: 0 };
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const stream = client.beta.messages.stream({
-      model: s.model,
-      max_tokens: 32000,
-      betas: ['server-side-fallback-2026-07-01'],
-      // On a safety decline the API retries on Anthropic's recommended
-      // fallback model inside the same call.
-      fallbacks: 'default',
-      output_config: { effort: s.effort, format: { type: 'json_schema', schema: SCRIPT_SCHEMA } },
-      system: SYSTEM,
-      messages: [{ role: 'user', content: buildPrompt({ idea, cfg, avoidTitles, feedback }) }],
-    });
-    const msg = await stream.finalMessage();
-    usage.input_tokens += msg.usage?.input_tokens ?? 0;
-    usage.output_tokens += msg.usage?.output_tokens ?? 0;
-
-    if (msg.stop_reason === 'refusal') {
-      throw new Error(`Claude declined this topic (${msg.stop_details?.category ?? 'no category'}). Reject the idea or reword it.`);
+    const prompt = buildPrompt({ idea, cfg, avoidTitles, feedback });
+    const reply = local ? await askOllama({ fetchImpl, s, prompt }) : await askClaude({ client: client ?? new Anthropic(), s, prompt });
+    usage.input_tokens += reply.usage.input_tokens;
+    usage.output_tokens += reply.usage.output_tokens;
+    let parsed;
+    try {
+      parsed = JSON.parse(reply.text);
+    } catch {
+      throw new Error(`${reply.model} returned text that is not JSON: ${reply.text.slice(0, 200)}`);
     }
-    if (msg.stop_reason === 'max_tokens') throw new Error('Claude ran out of output tokens before finishing the script');
-    const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-    const out = validate(JSON.parse(text));
+    const out = validate(parsed);
     const words = wordCount(out.script);
     if (words <= maxWords) {
-      const cost = (usage.input_tokens * s.priceInputPerMTok + usage.output_tokens * s.priceOutputPerMTok) / 1e6;
-      return { script: out, words, model: msg.model, usage, usd: Number(cost.toFixed(4)) };
+      const cost = local ? 0 : (usage.input_tokens * s.priceInputPerMTok + usage.output_tokens * s.priceOutputPerMTok) / 1e6;
+      return { script: out, words, model: reply.model, usage, usd: Number(cost.toFixed(4)) };
     }
     feedback = `it was ${words} words; aim for ${target} and never exceed ${maxWords}.`;
     log(`Draft ran long (${words} words); asking for a shorter one`);
