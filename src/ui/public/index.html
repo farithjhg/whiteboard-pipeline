@@ -5,22 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>wbp studio</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='5' width='26' height='19' rx='2' fill='white' stroke='%23C9CDD2' stroke-width='3'/%3E%3Cpath d='M8 17c3-5 6 2 9-3s4-3 7-5' fill='none' stroke='%231F4BB8' stroke-width='2.5' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='4' width='28' height='22' rx='4' fill='white' stroke='%231F4BB8' stroke-width='2.5'/%3E%3Cpath d='M7 18c3-6 6 2 9-4s4-3 9-6' fill='none' stroke='%231F4BB8' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='8' r='2.5' fill='%23C42B1C'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="top">
-    <a class="brand" href="#/board">wbp studio</a>
-    <nav aria-label="Pages">
-      <a href="#/board" data-nav="board">Board</a>
+    <a class="brand" href="#/board" aria-label="wbp studio home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 28 24" fill="none">
+          <rect x="1.5" y="2" width="25" height="18" rx="3.5" fill="#fff" stroke="currentColor" stroke-width="2"/>
+          <path d="M6.5 14c2.8-5 5.2 2 8.2-3.2 2-3.4 4.2-2.2 6.8-4.3" stroke="#1f4bb8" stroke-width="2.2" stroke-linecap="round"/>
+          <circle cx="21.5" cy="6.5" r="2" fill="#c42b1c"/>
+        </svg>
+      </span>
+      <span class="brand-text">wbp <em>studio</em></span>
+    </a>
+
+    <nav aria-label="Pages" class="nav-pills">
+      <a href="#/board" data-nav="board">Board <span class="nav-badge bad" id="nav-review" hidden></span></a>
       <a href="#/voice" data-nav="voice">Voice</a>
       <a href="#/assistant" data-nav="assistant">Assistant</a>
       <a href="#/activity" data-nav="activity">Activity <span class="pulse" id="busy" hidden></span></a>
     </nav>
-    <p class="setup" id="setup"></p>
+
+    <div class="top-right">
+      <button type="button" class="cmd-trigger" id="cmd-open" title="Quick jump (Cmd/Ctrl+K)">
+        <span aria-hidden="true">⌘K</span>
+        <span class="cmd-label">Jump</span>
+      </button>
+      <div class="setup-pills" id="setup" aria-label="Current configuration"></div>
+    </div>
   </header>
-  <main id="view" tabindex="-1"></main>
+
+  <div class="board-shell">
+    <main id="view" tabindex="-1"></main>
+    <div class="marker-tray" aria-hidden="true">
+      <span class="tray-eraser"></span>
+      <span class="tray-marker is-blue"></span>
+      <span class="tray-marker is-red"></span>
+      <span class="tray-marker is-green"></span>
+      <span class="tray-marker is-ink"></span>
+    </div>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
   <dialog id="confirm">
     <form method="dialog">
       <h2 id="confirm-title"></h2>
@@ -31,6 +60,28 @@
       </div>
     </form>
   </dialog>
+
+  <dialog id="palette" class="palette" aria-label="Quick command palette">
+    <div class="palette-head">
+      <input type="text" id="palette-input" placeholder="Jump to a video, view, or action…" autocomplete="off" spellcheck="false">
+      <button type="button" class="palette-esc" id="palette-close">Esc</button>
+    </div>
+    <ul class="palette-list" id="palette-list" role="listbox"></ul>
+  </dialog>
+
+  <dialog id="lightbox" class="lightbox" aria-label="Scene preview">
+    <form method="dialog" class="lightbox-card">
+      <img id="lightbox-img" alt="">
+      <div class="lightbox-meta">
+        <div>
+          <strong id="lightbox-title"></strong>
+          <p id="lightbox-caption"></p>
+        </div>
+        <button value="close" class="quiet">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <script type="module" src="/app.js"></script>
 </body>
 </html>
