@@ -13,15 +13,15 @@ wbp research ─> wbp draft ─> you edit + tick claims ─> wbp approve ─> py
 | Script | Ollama, `gemma4:31b` | about 20 GB | Apache 2.0 |
 | Drawing prompts and the check of each drawing | Ollama, `gemma4:31b` (reads images) | same model | Apache 2.0 |
 | Narration | Ollama, `phonon` (English, Mac only) | about 0.2 GB | Apache 2.0 for the default `phonon` tag only |
-| Drawings | Z-Image Turbo through `mflux` (Apple MLX) | about 8–12 GB once loaded | Apache 2.0 according to its model card (see step 10) |
+| Drawings | Z-Image Turbo through `mflux` (Apple MLX) | about 7.5 GB at `-q 8` (measured) | Apache 2.0 according to its model card (see step 10) |
 | Hand-drawn animation timed to the voice | `whiteboard-animator` + ffmpeg | CPU, small | MIT |
 
 macOS lets the GPU use about 36 GB of the 48 GB. `gemma4:31b` and Z-Image fit together in that, and `local/render.py` unloads the language model while the image model loads, because loading uses the most memory.
 
 **Before you start:**
-- About **70 GB of free disk**: 20 GB for `gemma4:31b`, up to about 31 GB for the Z-Image weights, plus room for videos.
+- About **40 GB of free disk**: 20 GB for `gemma4:31b`, 10 GB for the Z-Image weights (with `-q 8`, mflux downloads the ready-made 8-bit build `mflux-community/z-image-turbo-mflux-q8`), plus room for videos.
 - About an hour, mostly downloads.
-- I could not run Ollama, Phonon or mflux on a real Mac while writing this: they need Apple Silicon. Everything else, including `local/render.py` with whiteboard-animator and ffmpeg, was tested with a stand-in for Ollama and a fake image model. The commands come from each tool's documentation as of December 2026. Step 7 is a one-scene smoke test, so a problem shows up before you render a full video.
+- Steps 1–4, 6 and the drafting half of step 7 were run on an M5 Pro Mac mini (48 GB) in December 2026 with Ollama 0.40.23, mflux and whiteboard-animator 0.1.1. Phonon's speech endpoint returns 16-bit mono 24 kHz audio, `gemma4:31b` drafted a 1-minute script in about 70 seconds, and the step 6 test drawing took under 3 minutes including the download. Step 7 is a short smoke test, so a problem shows up before you render a full video.
 
 ---
 
@@ -95,6 +95,8 @@ npm link                    # puts "wbp" on your PATH
 npm test                    # all tests should pass
 ```
 
+The render commands in steps 7 and 8 use `~/whiteboard-pipeline/local/render.py`. If you cloned somewhere else, such as an external drive, use that folder instead. `npm link` points `wbp` at whichever folder you ran it in, so `git pull` there updates both.
+
 ## 4. Make a channel folder and switch wbp to local
 
 ```bash
@@ -156,7 +158,7 @@ uv pip install mflux whiteboard-animator
 
 Run `source ~/wbp-local/bin/activate` again in every new Terminal window before you use `local/render.py`.
 
-Download the Z-Image Turbo weights and make one test drawing. The first run downloads the weights and takes a while:
+Download the Z-Image Turbo weights and make one test drawing. The first run downloads about 10 GB, a few minutes on a fast connection. The weights are cached in `~/.cache/huggingface`, so later runs start at once:
 
 ```bash
 cd ~/my-channel
