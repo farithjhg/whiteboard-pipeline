@@ -28,6 +28,13 @@ export function openingProblems(o) {
   return out;
 }
 
+// What the voice says for the opening (same as local/render.py's
+// opening_narration): the lines as one passage, then the credit.
+export function openingNarration(o, lang = 'es') {
+  const lines = o.verse.map((l, i) => (/[.,;:?!…]$/.test(l) ? l : l + (i < o.verse.length - 1 ? ',' : '.')));
+  return `${lines.join(' ')} ${o.song}, ${lang === 'en' ? 'by' : 'de'} ${o.composer}.`;
+}
+
 // script.md with its "## Opening" replaced by o (added before "## Script" if
 // missing). Everything else in the file is kept as it is.
 export function setOpening(md, o) {

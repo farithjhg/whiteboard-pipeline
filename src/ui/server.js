@@ -9,11 +9,11 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { context } from '../context.js';
-import { fromMarkdown, setOpening, openingProblems } from '../review.js';
+import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
-import { voiceRoutes } from './voice.js';
+import { voiceRoutes, runPython, ttsPython, voiceLang, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
@@ -298,6 +298,40 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fs.writeFileSync(file, setOpening(fs.readFileSync(file, 'utf8'), o));
       if (job.stage === 'approved') store.update(job.id, { script: { ...job.script, opening: o } });
       return send(res, 200, jobDetail(cfg, store.get(job.id)));
+    }
+
+    // Hear the opening in the channel's cloned voice before rendering.
+    if (req.method === 'POST' && (g = m(/^\/api\/jobs\/([^/]+)\/opening\/preview$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      await readJson(req);
+      const job = app.ctx().store.get(g[1]);
+      const c = cfg.render.clone;
+      if (!c) throw new HttpError(400, 'Previews use the cloned voice; set one on the Voice page');
+      const file = path.join(cfg.paths.output, job.id, 'script.md');
+      const o = fromMarkdown(fs.readFileSync(file, 'utf8')).opening;
+      if (!o?.verse.length) throw new HttpError(400, 'The opening has no lines yet. Type them and save first.');
+      const problems = openingProblems(o);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      const busy = app.tasks.running('voice');
+      if (busy) throw new HttpError(409, `${busy.label} is still running`);
+      const python = ttsPython(cfg);
+      if (!fs.existsSync(python)) throw new HttpError(400, `No Python at ${python}`);
+      const root = cfg.paths.root;
+      const out = path.join(cfg.paths.output, job.id, 'local', 'opening_preview.wav');
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      const text = openingNarration(o, voiceLang(cfg));
+      const spec = {
+        engine: c.engine ?? 'qwen3', model: c.model ?? null, takes: c.takes ?? 1, lang: voiceLang(cfg),
+        ref_audio: path.resolve(root, c.refAudio),
+        ref_text: fs.readFileSync(path.resolve(root, c.refText), 'utf8').trim(),
+        items: [{ text, out }],
+      };
+      const task = app.tasks.start({ action: 'voice', jobId: job.id, label: `Opening preview ${job.id}` }, async (append, t) => {
+        append(`Speaking: ${text}`);
+        await runPython(app, python, [TTS_CLONE], { stdin: JSON.stringify(spec), append, task: t, cwd: root });
+        append('Preview ready');
+      });
+      return send(res, 202, { ...app.tasks.summary(task), url: `/files/${job.id}/local/opening_preview.wav` });
     }
 
     if (req.method === 'POST' && pathname === '/api/run') {

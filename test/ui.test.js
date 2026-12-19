@@ -348,3 +348,30 @@ test('the opening quote can be written after approval, and is checked', async ()
     await s.close();
   }
 });
+
+test('the opening can be heard in the cloned voice before rendering', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeVoicePython(calls) });
+  const voiceDir = path.join(s.cfg.paths.root, 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+  fs.writeFileSync(path.join(voiceDir, 'v.wav'), 'RIFF');
+  fs.writeFileSync(path.join(voiceDir, 'v.txt'), 'Ajá, compadre.\n');
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/v.wav', refText: 'voice/v.txt', engine: 'voxcpm2', takes: 2 };
+  try {
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/opening/preview`, {});
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /no lines/);
+    await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['primera línea', 'segunda línea'] });
+    r = await s.call('POST', `/api/jobs/${s.job.id}/opening/preview`, {});
+    assert.equal(r.status, 202, r.json?.error);
+    const t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    const job = JSON.parse(calls[0].stdin());
+    assert.equal(job.items[0].text, 'primera línea, segunda línea. Una hoja en blanco, de Wilfran Castillo.');
+    assert.equal(job.engine, 'voxcpm2');
+    assert.equal(job.ref_text, 'Ajá, compadre.');
+    assert.equal((await s.call('GET', r.json.url)).status, 200);
+  } finally {
+    await s.close();
+  }
+});

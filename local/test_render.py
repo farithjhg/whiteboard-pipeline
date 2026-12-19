@@ -230,6 +230,22 @@ class Opening(unittest.TestCase):
             self.assertTrue(render.pixel_check(png)[0])
 
 
+class ReuseScenes(unittest.TestCase):
+    def test_kept_scenes_move_to_their_new_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for n in (1, 2, 3):
+                (work / f"scene_{n:02d}.png").write_text(f"png{n}")
+                (work / f"scene_{n:02d}.wav").write_text(f"wav{n}")
+            # an opening is added first; old scene 2 was edited, 1 and 3 are kept
+            scenes = [{"n": 1, "was": None}, {"n": 2, "was": 1}, {"n": 3, "was": None}, {"n": 4, "was": 3}]
+            render.reuse_scene_files(work, scenes)
+            self.assertEqual(sorted(f.name for f in work.iterdir()), ["scene_02.png", "scene_02.wav", "scene_04.png", "scene_04.wav"])
+            self.assertEqual((work / "scene_02.png").read_text(), "png1")
+            self.assertEqual((work / "scene_04.wav").read_text(), "wav3")
+            self.assertTrue(all("was" not in sc for sc in scenes))
+
+
 class CloneText(unittest.TestCase):
     """tts_clone: what the voice is given to read, and how a take is scored."""
 

@@ -916,13 +916,35 @@ function openingBox(d) {
       save.disabled = false;
     }
   } }, 'Save opening');
+  const player = h('div', { class: 'opening-preview' });
+  const status = h('span', { class: 'meta', 'aria-live': 'polite' });
+  const hear = h('button', { onclick: async () => {
+    hear.disabled = true;
+    try {
+      // Save what's typed first, so the preview is what the render will say.
+      await api('PUT', `/api/jobs/${d.job.id}/opening`, { song: song.value, composer: composer.value, verse: [l1.value, l2.value] });
+      const t = await api('POST', `/api/jobs/${d.job.id}/opening/preview`, {});
+      status.textContent = 'Speaking in your voice…';
+      stream(t.id, (line) => (status.textContent = line.slice(0, 90)), (st, err) => {
+        hear.disabled = false;
+        if (st !== 'done') { status.textContent = err; return toast(err, true); }
+        status.textContent = 'Saved. This is how the video will start:';
+        const audio = h('audio', { controls: true, autoplay: true, src: `${t.url}?v=${Date.now()}` });
+        player.replaceChildren(audio);
+      });
+    } catch (err) {
+      hear.disabled = false;
+      toast(err.message, true);
+    }
+  } }, 'Hear the opening');
   return h('section', { class: 'opening-box' },
     h('div', { class: 'row between' },
       h('h2', { text: 'Opening' }),
       o.verse.length ? h('span', { class: 'chip uploaded', text: 'Recited first' }) : h('span', { class: 'chip', text: 'Empty' })),
     h('p', { class: 'meta', text: 'Up to two lines of the song, recited (not sung) in your voice before the story, then the song and its composer are said and written on the board. A short credited quote; type the lines yourself.' }),
     h('div', { class: 'opening-grid' }, songField, composerField, l1Field, l2Field),
-    h('div', { class: 'row' }, save, words),
+    h('div', { class: 'row' }, save, hear, words),
+    status, player,
   );
 }
 

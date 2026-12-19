@@ -124,6 +124,28 @@ def parse_opening(text: str) -> dict | None:
     return o
 
 
+def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
+    """Renumber kept scenes' files ("was" -> "n") and delete everything else.
+
+    Each scene's "was" is its old number, or None for a new scene.
+    """
+    staged = {}
+    for f in work.glob("scene_*.*"):
+        m = re.match(r"scene_(\d+)\.(png|wav)$", f.name)
+        tmp = f.with_name(f"_old_{f.name}")
+        f.rename(tmp)
+        if m:
+            staged[(int(m.group(1)), m.group(2))] = tmp
+    for sc in scenes:
+        was = sc.pop("was", None)
+        for ext in ("png", "wav"):
+            src = staged.pop((was, ext), None) if was else None
+            if src:
+                src.rename(work / f"scene_{sc['n']:02d}.{ext}")
+    for tmp in work.glob("_old_scene_*"):
+        tmp.unlink()
+
+
 def opening_narration(o: dict, lang: str) -> str:
     """The lines as one recited passage, then the credit."""
     lines = [l if l[-1] in ".,;:?!…" else l + ("," if i < len(o["verse"]) - 1 else ".") for i, l in enumerate(o["verse"])]
@@ -424,19 +446,29 @@ def main(argv: list[str] | None = None) -> None:
         scenes = [opening_narration(opening, a.lang)] + scenes
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
     if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
-        body = scenes[1:] if opening else scenes
-        print(f"Writing drawing prompts for {len(body)} scenes with {a.model}...")
-        drawings = write_drawings(ol, a.model, script["title"], script["visual"], body)
-        if opening:
-            drawings = [OPENING_DRAWING] + drawings
-        manifest = {"title": script["title"], "scenes": [
-            {"n": i + 1, "narration": s, "drawing": d, "seed": a.seed + i * 100, "check": None}
-            for i, (s, d) in enumerate(zip(scenes, drawings))
-        ]}
-        if opening:
-            manifest["scenes"][0]["opening"] = {"song": opening["song"], "composer": opening["composer"]}
-        for f in work.glob("scene_*.*"):
-            f.unlink()
+        old = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
+        new_body = [s for i, s in enumerate(scenes) if s not in old and not (opening and i == 0)]
+        fresh = {}
+        if new_body:
+            print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
+            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body)))
+        manifest = {"title": script["title"], "scenes": []}
+        for i, s in enumerate(scenes):
+            if s in old:  # unchanged narration: keep its drawing, voice and check
+                sc = {k: v for k, v in old[s].items() if k != "opening"}
+            elif opening and i == 0:
+                sc = {"narration": s, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
+            else:
+                sc = {"narration": s, "drawing": fresh[s], "seed": a.seed + i * 100, "check": None}
+            sc["was"] = sc.get("n")
+            sc["n"] = i + 1
+            if opening and i == 0:
+                sc["opening"] = {"song": opening["song"], "composer": opening["composer"]}
+            manifest["scenes"].append(sc)
+        reuse_scene_files(work, manifest["scenes"])
+        kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
+        if kept:
+            print(f"Kept {kept} unchanged scenes; making {len(scenes) - kept} new ones")
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     save()
 

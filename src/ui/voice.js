@@ -78,7 +78,7 @@ export function useVoice(cfg, name) {
   return clone;
 }
 
-function runPython(app, python, args, { stdin, append, task, cwd }) {
+export function runPython(app, python, args, { stdin, append, task, cwd }) {
   const env = { ...process.env, PYTHONUNBUFFERED: '1' };
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
   return new Promise((resolve, reject) => {

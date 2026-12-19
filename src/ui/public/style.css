@@ -1357,3 +1357,4 @@ label.button { cursor: pointer; }
 .opening-field input { font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px; background: #fff; color: var(--ink); }
 .opening-field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
 @media (max-width: 860px) { .opening-grid { grid-template-columns: 1fr; } }
+.opening-preview audio { width: 100%; max-width: 520px; }
