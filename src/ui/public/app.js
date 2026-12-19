@@ -678,6 +678,7 @@ async function jobView(id) {
       body.push(scriptEditor(d));
       break;
     case 'approved':
+      if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
       body.push(renderSection(d, { canAttach: true }));
       body.push(
         h('details', { style: 'margin-top:28px' },
@@ -878,6 +879,50 @@ function assistantView() {
     ),
     turns,
     h('form', { class: 'composer', onsubmit: submit }, input, send),
+  );
+}
+
+// ---------- opening quote (after approval) ----------
+
+// The song's first lines, recited at the start of the video. Editable until
+// the video is made; render.py reads them from script.md.
+function openingBox(d) {
+  const o = d.parsed.opening ?? { song: '', composer: '', verse: [] };
+  const field = (label, value, attrs = {}) => {
+    const input = h('input', { type: 'text', value: value ?? '', ...attrs });
+    return [input, h('label', { class: 'opening-field' }, h('span', { class: 'label', text: label }), input)];
+  };
+  const [song, songField] = field('Song', o.song);
+  const [composer, composerField] = field('Composer', o.composer);
+  const [l1, l1Field] = field('First line, exactly as sung', o.verse[0], { placeholder: 'Leave both lines empty for no opening' });
+  const [l2, l2Field] = field('Second line (optional)', o.verse[1]);
+  const words = h('span', { class: 'meta' });
+  const count = () => {
+    const n = `${l1.value} ${l2.value}`.split(/\s+/).filter(Boolean).length;
+    words.textContent = n ? `${n} of 30 words` : 'No opening: the video starts with the story';
+    words.classList.toggle('over', n > 30);
+  };
+  for (const i of [l1, l2]) i.addEventListener('input', count);
+  count();
+  const save = h('button', { class: 'primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      await api('PUT', `/api/jobs/${d.job.id}/opening`, { song: song.value, composer: composer.value, verse: [l1.value, l2.value] });
+      toast(l1.value.trim() || l2.value.trim() ? 'Opening saved. The next render starts with it.' : 'Opening removed');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  } }, 'Save opening');
+  return h('section', { class: 'opening-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Opening' }),
+      o.verse.length ? h('span', { class: 'chip uploaded', text: 'Recited first' }) : h('span', { class: 'chip', text: 'Empty' })),
+    h('p', { class: 'meta', text: 'Up to two lines of the song, recited (not sung) in your voice before the story, then the song and its composer are said and written on the board. A short credited quote; type the lines yourself.' }),
+    h('div', { class: 'opening-grid' }, songField, composerField, l1Field, l2Field),
+    h('div', { class: 'row' }, save, words),
   );
 }
 

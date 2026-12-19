@@ -1341,3 +1341,19 @@ label.button { cursor: pointer; }
 .voice .label { font-size: var(--step--1); font-weight: 650; color: var(--ink-soft); }
 .voice .meta { color: var(--ink-muted); font-size: var(--step--1); }
 @media (max-width: 860px) { .voice .pair { grid-template-columns: 1fr; } }
+
+/* ---- opening quote ---- */
+.opening-box {
+  display: grid; gap: 12px; margin-bottom: 24px; max-width: 900px;
+  background: var(--board-tint); border: 1px solid var(--line); border-left: 4px solid var(--blue);
+  border-radius: var(--radius-card); padding: 18px 20px;
+}
+.opening-box h2 { font-size: var(--step-1); }
+.opening-box .meta { color: var(--ink-muted); font-size: var(--step--1); }
+.opening-box .meta.over { color: var(--red); font-weight: 650; }
+.opening-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.opening-field { display: grid; gap: 4px; }
+.opening-field .label { font-size: var(--step--1); font-weight: 650; color: var(--ink-soft); }
+.opening-field input { font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px; background: #fff; color: var(--ink); }
+.opening-field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+@media (max-width: 860px) { .opening-grid { grid-template-columns: 1fr; } }

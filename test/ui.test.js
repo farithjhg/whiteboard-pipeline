@@ -325,3 +325,26 @@ test('voice: refuses non-audio posts, other sites, bad names and paths out of vo
     await s.close();
   }
 });
+
+test('the opening quote can be written after approval, and is checked', async () => {
+  const s = await setup({ stage: 'approved' });
+  try {
+    const file = path.join(s.cfg.paths.output, s.job.id, 'script.md');
+    const before = fs.readFileSync(file, 'utf8');
+    let r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: '', verse: ['una línea'] });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /Composer/);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['a', 'b', 'c'] });
+    assert.match(r.json.error, /3 lines/);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['  primera   línea ', '', 'segunda línea'] });
+    assert.equal(r.status, 200, r.json?.error);
+    assert.deepEqual(r.json.parsed.opening, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['primera línea', 'segunda línea'] });
+    assert.deepEqual(s.store.get(s.job.id).script.opening.verse, ['primera línea', 'segunda línea']);
+    const after = fs.readFileSync(file, 'utf8');
+    assert.equal(after.replace(/## Opening[^]*?(?=## Script)/, ''), before, 'the rest of script.md is untouched');
+    s.store.update(s.job.id, { stage: 'rendered' });
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'x', composer: 'y', verse: [] })).status, 409);
+  } finally {
+    await s.close();
+  }
+});

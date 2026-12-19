@@ -28,6 +28,21 @@ export function openingProblems(o) {
   return out;
 }
 
+// script.md with its "## Opening" replaced by o (added before "## Script" if
+// missing). Everything else in the file is kept as it is.
+export function setOpening(md, o) {
+  const block = ['## Opening', `Song: ${o.song ?? ''}`, `Composer: ${o.composer ?? ''}`, ...(o.verse?.length ? o.verse.map((l) => `> ${l}`) : ['> ']), '', ''].join('\n');
+  const at = /^## Opening\s*$/m.exec(md);
+  if (at) {
+    const next = /^## /m.exec(md.slice(at.index + at[0].length));
+    const end = next ? at.index + at[0].length + next.index : md.length;
+    return md.slice(0, at.index) + block + md.slice(end);
+  }
+  const script = /^## Script\s*$/m.exec(md);
+  if (!script) throw new Error('script.md has no "## Script" section');
+  return md.slice(0, script.index) + block + md.slice(script.index);
+}
+
 // The song's name in an upload title: "Song, Artist - Channel" or "Artist - Song (Video)".
 function songFromTitle(title = '') {
   const clean = title.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').trim();

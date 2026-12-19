@@ -9,7 +9,7 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { context } from '../context.js';
-import { fromMarkdown } from '../review.js';
+import { fromMarkdown, setOpening, openingProblems } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
@@ -278,6 +278,26 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fromMarkdown(markdown); // refuse a file approve could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
       return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // The opening quote can still be written after approval: it's a short,
+    // separate part, and render.py reads script.md when it runs.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/opening$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const store = app.ctx().store;
+      const job = store.get(g[1]);
+      if (!['scripted', 'approved'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; the opening can only change before the video is made`);
+      const busy = app.tasks.running('render');
+      if (busy?.jobId === job.id) throw new HttpError(409, 'A render of this video is running; stop it first');
+      const body = await readJson(req);
+      const clean = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
+      const o = { song: clean(body.song), composer: clean(body.composer), verse: (Array.isArray(body.verse) ? body.verse : []).map(clean).filter(Boolean) };
+      const problems = openingProblems(o);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      const file = path.join(cfg.paths.output, job.id, 'script.md');
+      fs.writeFileSync(file, setOpening(fs.readFileSync(file, 'utf8'), o));
+      if (job.stage === 'approved') store.update(job.id, { script: { ...job.script, opening: o } });
+      return send(res, 200, jobDetail(cfg, store.get(job.id)));
     }
 
     if (req.method === 'POST' && pathname === '/api/run') {
