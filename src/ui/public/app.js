@@ -919,6 +919,11 @@ function openingBox(d) {
   const player = h('div', { class: 'opening-preview' });
   const status = h('span', { class: 'meta', 'aria-live': 'polite' });
   const hear = h('button', { onclick: async () => {
+    if (!l1.value.trim() && !l2.value.trim()) {
+      toast('Type the song\'s first line in "First line, exactly as sung", then press Hear the opening.', true);
+      l1.focus();
+      return;
+    }
     hear.disabled = true;
     try {
       // Save what's typed first, so the preview is what the render will say.
