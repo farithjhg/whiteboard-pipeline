@@ -643,6 +643,13 @@ function renderSection(d, { canAttach }) {
           ),
           h('p', { class: 'said', text: `“${s.narration}”` }),
           imageTools,
+          s.clip && h('div', { class: 'row scene-tools' },
+            h('span', { class: 'chip uploaded', text: `♪ Clip ${s.clip.start.toFixed(1)}–${s.clip.end.toFixed(1)} s` }),
+            editable && h('button', { class: 'quiet small', onclick: async () => {
+              await api('DELETE', `/api/jobs/${job.id}/clips?n=${s.n}`);
+              toast(`Clip removed from scene ${s.n}`);
+              route();
+            } }, 'Remove clip')),
         ),
       );
     })));
@@ -693,6 +700,7 @@ async function jobView(id) {
     case 'approved':
       if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
       body.push(musicBox(d));
+      body.push(clipBox(d));
       body.push(renderSection(d, { canAttach: true }));
       body.push(
         h('details', { style: 'margin-top:28px' },
@@ -956,6 +964,89 @@ function musicBox(d) {
         toast('Music removed');
         route();
       } }, 'Remove')),
+  );
+}
+
+// Cut a piece out of audio you may use, for the whole video or one scene.
+function clipBox(d) {
+  const id = d.job.id;
+  const sources = d.media?.sources ?? [];
+  const scenes = d.local?.scenes ?? [];
+  const upload = pickButton(sources.length ? 'Upload another' : 'Upload audio to clip from', AUDIO_TYPES, async (f) => {
+    const name = f.name.replace(/\.[^.]+$/, '');
+    const ext = (f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+    const res = await fetch(`/api/jobs/${id}/media?${new URLSearchParams({ kind: 'clip-source', ext, name })}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    toast('Uploaded. Pick the start and end.');
+    route();
+  }, sources.length ? '' : 'primary');
+  const parts = [
+    h('h2', { text: 'Clip music' }),
+    h('p', { class: 'meta', text: 'Upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed song), then cut the piece you want.' }),
+  ];
+  if (!sources.length) return h('section', { class: 'opening-box clip-box' }, ...parts, h('div', { class: 'row' }, upload));
+
+  const pick = h('select', { 'aria-label': 'Audio to clip from' }, sources.map((x) => h('option', { value: x.id, text: x.name })));
+  const audio = h('audio', { controls: true, preload: 'metadata' });
+  const setSrc = () => { audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`; };
+  pick.addEventListener('change', setSrc);
+  setSrc();
+  const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  const field = (label) => {
+    const input = h('input', { type: 'number', min: '0', step: '0.1', value: '0', 'aria-label': `${label} in seconds` });
+    const now = h('button', { type: 'button', class: 'quiet small', onclick: () => { input.value = audio.currentTime.toFixed(1); show(); } }, 'Set from player');
+    return { input, el: h('label', { class: 'clip-field' }, h('span', { text: `${label} (s)` }), input, now) };
+  };
+  const st = field('Start'), en = field('End');
+  const len = h('span', { class: 'meta' });
+  const show = () => {
+    const a = Number(st.input.value), b = Number(en.input.value);
+    len.textContent = b > a ? `${fmt(a)} to ${fmt(b)}, ${(b - a).toFixed(1)} s` : 'Set an end after the start';
+  };
+  st.input.addEventListener('input', show);
+  en.input.addEventListener('input', show);
+  audio.addEventListener('loadedmetadata', () => { if (Number(en.input.value) === 0) { en.input.value = Math.min(audio.duration, 15).toFixed(1); show(); } });
+  let stopAt = null;
+  audio.addEventListener('timeupdate', () => { if (stopAt != null && audio.currentTime >= stopAt) { audio.pause(); stopAt = null; } });
+  const play = h('button', { type: 'button', onclick: () => {
+    audio.currentTime = Number(st.input.value);
+    stopAt = Number(en.input.value);
+    audio.play();
+  } }, 'Play the cut');
+
+  const where = h('select', { 'aria-label': 'Where the clip goes' },
+    h('option', { value: 'music', text: 'Background music, whole video (loops)' }),
+    scenes.map((sc) => h('option', { value: String(sc.n), text: `Under scene ${sc.n}: ${sc.narration.slice(0, 50)}…` })));
+  const vol = h('input', { type: 'range', min: '0.1', max: '1', step: '0.05', value: '0.5', 'aria-label': 'Clip volume' });
+  const volRow = h('label', { class: 'clip-field' }, h('span', { text: 'Volume under the voice' }), vol);
+  const syncVol = () => { volRow.hidden = where.value === 'music'; };
+  where.addEventListener('change', syncVol);
+  syncVol();
+  const use = h('button', { class: 'primary', onclick: async () => {
+    use.disabled = true;
+    try {
+      const scene = where.value !== 'music';
+      await api('POST', `/api/jobs/${id}/clips`, {
+        source: pick.value, start: Number(st.input.value), end: Number(en.input.value),
+        target: scene ? 'scene' : 'music', n: scene ? Number(where.value) : undefined, volume: Number(vol.value),
+      });
+      toast(scene ? `Clip set under scene ${where.value}. Render again to hear it.` : 'Clip set as background music. Render again to hear it.');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      use.disabled = false;
+    }
+  } }, 'Use this clip');
+  show();
+  return h('section', { class: 'opening-box clip-box' }, ...parts,
+    h('div', { class: 'row' }, pick, upload),
+    audio,
+    h('div', { class: 'row' }, st.el, en.el),
+    h('div', { class: 'row' }, play, len),
+    h('div', { class: 'row' }, where, volRow),
+    h('div', { class: 'row' }, use),
+    scenes.length === 0 && h('p', { class: 'meta', text: 'Render once to put clips under single scenes.' }),
   );
 }
 

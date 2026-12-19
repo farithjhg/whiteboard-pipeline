@@ -238,7 +238,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
   };
 
   const voice = voiceRoutes({ app, HttpError, send, serveFile, inside, readJson });
-  const media = mediaRoutes({ app, HttpError, send, jobDetail });
+  const media = mediaRoutes({ app, HttpError, send, jobDetail, readJson });
 
   async function route(req, res, url) {
     const { pathname } = url;

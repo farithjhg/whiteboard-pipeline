@@ -441,3 +441,43 @@ test('your own files: opening recording, music and a scene image, and taking the
     await s.close();
   }
 });
+
+test('clip music: cut a piece of an uploaded source for the whole video or one scene', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeFfmpeg(calls) });
+  const base = `http://127.0.0.1:${s.port}`;
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', scenes: [{ n: 1, narration: 'Uno.', drawing: 'a', check: null }, { n: 2, narration: 'Dos.', drawing: 'b', check: null }] }));
+  try {
+    let res = await fetch(`${base}/api/jobs/${s.job.id}/media?kind=clip-source&ext=mp3&name=Acordeón%20suave`, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg' }, body: Buffer.alloc(3000, 1) });
+    assert.equal(res.status, 200);
+    let d = await res.json();
+    assert.equal(d.media.sources.length, 1);
+    const src = d.media.sources[0];
+    assert.equal(src.name, 'Acordeón suave');
+    assert.match(src.id, /^source-\d+$/);
+
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 12, end: 20, target: 'scene', n: 2, volume: 0.7 });
+    assert.equal(r.status, 200, r.json?.error);
+    const clip = r.json.local.scenes[1].clip;
+    assert.deepEqual({ ...clip, file: undefined }, { file: undefined, source: src.id, start: 12, end: 20, volume: 0.7 });
+    assert.ok(fs.existsSync(path.join(local, clip.file)));
+    const cut = calls.at(-1).args;
+    assert.deepEqual(cut.slice(4, 8), ['-ss', '12.00', '-t', '8.00']);
+
+    r = await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 30, target: 'music' });
+    assert.equal(r.json.media.music, 'local/music.m4a');
+
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 5, end: 4, target: 'music' })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: '../../etc', start: 0, end: 4, target: 'music' })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 4, target: 'scene', n: 9 })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 4, target: 'x' })).status, 400);
+
+    r = await s.call('DELETE', `/api/jobs/${s.job.id}/clips?n=2`);
+    assert.equal(r.json.local.scenes[1].clip, null);
+    assert.ok(!fs.existsSync(path.join(local, clip.file)));
+  } finally {
+    await s.close();
+  }
+});

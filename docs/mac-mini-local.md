@@ -322,6 +322,7 @@ The first scene recites the lines, then says the song and its composer while the
 
 - **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.
 - **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library.
+- **Clip music:** upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed track), set a start and end by ear ("Set from player", "Play the cut"), and send the piece to the background music or under one scene. A scene clip starts with its scene, is cut with a short fade when the scene ends, and dips under the voice; its volume is set per clip. Clips live in `local/clips/` and are named in `scenes.json`, so they follow their scene through re-renders. There is no YouTube downloader: taking audio from other people's videos breaks YouTube's terms and draws Content ID claims.
 - **Replace image:** a picture of your own for one scene, set on a white 1280x720 board. Line drawings animate best; a photo is "drawn" all at once. "Draw it instead" brings back the generated drawing.
 
 **A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural. The reference also sets the mood. Read it with the energy you want, but don't shout: the copy comes out louder than the original.

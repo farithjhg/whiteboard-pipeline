@@ -130,25 +130,57 @@ def wav_seconds(path: Path) -> float:
         return w.getnframes() / w.getframerate()
 
 
-def mix_music(video: Path, music: Path, out: Path, volume: float = 0.25) -> None:
-    """Lay music under the video's voice: looped, faded in and out, and pushed
-    down (sidechain compression) whenever the voice speaks."""
+def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
+    """Lay music under the video's voice and write `out`.
+
+    `music` loops under the whole video, faded in and out. `clips` are
+    (file, start_seconds, length_seconds, volume): each plays from its scene's
+    start and is cut, with a short fade, when the scene ends. Everything is
+    pushed down (sidechain compression) while the voice speaks.
+    """
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
                            capture_output=True, text=True, env=env)
     length = float(probe.stdout.strip() or 0)
-    fade_out = max(0.0, length - 3)
-    graph = (
-        f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={fade_out:.2f}:d=3[m];"
-        "[0:a]asplit=2[v][key];"
-        "[m][key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck];"
-        "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]"
-    )
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-stream_loop", "-1", "-i", str(music),
-                        "-filter_complex", graph, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+    inputs, beds, parts = ["-i", str(video)], [], []
+    if music:
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        parts.append(f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={max(0.0, length - 3):.2f}:d=3[m]")
+        beds.append("[m]")
+    for i, (f, at, dur, vol) in enumerate(clips or []):
+        k = len(inputs) // 2
+        inputs += ["-i", str(f)]
+        ms = int(at * 1000)
+        parts.append(f"[{k}:a]atrim=0:{dur:.2f},afade=t=out:st={max(0.0, dur - 0.6):.2f}:d=0.6,volume={vol},"
+                     f"aformat=channel_layouts=stereo,adelay={ms}|{ms}[c{i}]")
+        beds.append(f"[c{i}]")
+    if not beds:
+        shutil.copyfile(video, out)
+        return
+    bed = beds[0] if len(beds) == 1 else "[bed]"
+    if len(beds) > 1:
+        parts.append(f"{''.join(beds)}amix=inputs={len(beds)}:duration=longest:dropout_transition=0:normalize=0[bed]")
+    parts += [
+        "[0:a]asplit=2[v][key]",
+        f"{bed}[key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck]",
+        "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]",
+    ]
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
+                        "-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                         "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise SystemExit(f"Mixing the music failed: {r.stderr.strip()[-400:]}")
+
+
+def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
+    """(file, start, length, volume) for every scene with a music clip."""
+    out, at = [], 0.0
+    for sc, d in zip(scenes, durations):
+        c = sc.get("clip")
+        if c and (work / c["file"]).exists():
+            out.append((work / c["file"], at, d, float(c.get("volume", 0.5))))
+        at += d
+    return out
 
 
 def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
@@ -556,16 +588,18 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
     music = work / "music.m4a"
-    voice_only = work / "video_voice.mp4" if music.exists() else out
+    extras = music.exists() or any(sc.get("clip") for sc in manifest["scenes"])
+    voice_only = work / "video_voice.mp4" if extras else out
     print("Animating...")
-    render_video(
+    durations = render_video(
         [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
         str(voice_only),
         quality=a.quality,
     )
-    if music.exists():
-        print("Mixing in the background music...")
-        mix_music(voice_only, music, out, a.music_volume)
+    if extras:
+        clips = scene_clips(work, manifest["scenes"], durations or [])
+        print(f"Mixing in the music{f' and {len(clips)} scene clip(s)' if clips else ''}...")
+        mix_music(voice_only, music if music.exists() else None, out, a.music_volume, clips)
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:

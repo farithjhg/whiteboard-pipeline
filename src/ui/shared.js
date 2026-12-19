@@ -27,7 +27,7 @@ export function jobDetail(cfg, job) {
         video: fs.existsSync(path.join(dir, 'local', 'video.mp4')) ? `local/video.mp4` : null,
         scenes: m.scenes.map((s) => {
           const png = `local/scene_${String(s.n).padStart(2, '0')}.png`;
-          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check };
+          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null };
         }),
       };
     } catch {}

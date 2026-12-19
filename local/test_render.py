@@ -7,6 +7,7 @@ The end-to-end test also needs whiteboard-animator and ffmpeg; it is skipped
 without them.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -246,6 +247,31 @@ class MusicMix(unittest.TestCase):
             info = json.loads(probe.stdout)
             self.assertAlmostEqual(float(info["format"]["duration"]), 6.0, delta=0.3)
             self.assertEqual(sorted(x["codec_type"] for x in info["streams"]), ["audio", "video"])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class SceneClips(unittest.TestCase):
+    def test_a_clip_plays_from_its_scene_start_and_stops_at_its_end(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+            # 6 s of silence as the "voice", so only the clip makes sound
+            run("-f", "lavfi", "-i", "color=white:s=320x180:d=6", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "6",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(t / "voice.mp4"))
+            (t / "clips").mkdir()
+            run("-f", "lavfi", "-i", "sine=f=660:d=10", "-c:a", "aac", str(t / "clips" / "a.m4a"))
+            scenes = [{"n": 1}, {"n": 2, "clip": {"file": "clips/a.m4a", "volume": 1}}, {"n": 3}]
+            clips = render.scene_clips(t, scenes, [2.0, 2.0, 2.0])
+            self.assertEqual([(c[1], c[2]) for c in clips], [(2.0, 2.0)])
+            render.mix_music(t / "voice.mp4", None, t / "out.mp4", clips=clips)
+            def loud(ss):
+                r = subprocess.run([ff, "-hide_banner", "-ss", str(ss), "-t", "1", "-i", str(t / "out.mp4"), "-af", "volumedetect", "-f", "null", "-"],
+                                   capture_output=True, text=True)
+                return float(re.search(r"mean_volume: (-?[\d.]+|-inf)", r.stderr).group(1).replace("-inf", "-200"))
+            self.assertLess(loud(0.5), -60, "scene 1 is quiet")
+            self.assertGreater(loud(2.5), -40, "scene 2 has the clip")
+            self.assertLess(loud(4.8), -60, "scene 3 is quiet again")
 
 
 class ReuseScenes(unittest.TestCase):
