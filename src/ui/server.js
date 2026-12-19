@@ -89,7 +89,7 @@ export function renderCommand(cfg, id) {
   const python = expandHome(r.python);
   const c = r.clone;
   const voice = c
-    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
+    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
   const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.

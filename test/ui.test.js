@@ -141,6 +141,11 @@ test('a cloned voice in config becomes render.py --tts clone arguments', async (
   const i = all.indexOf('--tts');
   assert.deepEqual(all.slice(i, i + 8), ['--tts', 'clone', '--ref-audio', 'voice/mi_voz_ref.wav', '--ref-text', 'voice/mi_voz_ref.txt', '--lang', 'es']);
   assert.ok(!all.includes('--voice'), 'the clone replaces the Phonon voice');
+  assert.ok(!all.includes('--tts-engine'), 'no engine set: render.py keeps its default');
+  cfg.render.clone = { ...cfg.render.clone, engine: 'voxcpm2', takes: 2 };
+  const withEngine = renderCommand(cfg, 'v1')[1];
+  const j = withEngine.indexOf('--tts-engine');
+  assert.deepEqual(withEngine.slice(j, j + 4), ['--tts-engine', 'voxcpm2', '--tts-takes', '2']);
 });
 
 test('render needs an approved script; upload needs confirm', async () => {
@@ -240,7 +245,7 @@ function fakeVoicePython(calls) {
 test('voice: an uploaded recording becomes a reference, a test, and the narration voice', async () => {
   const calls = [];
   const s = await setup({ spawnImpl: fakeVoicePython(calls) });
-  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/old.wav', refText: 'voice/old.txt' };
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/old.wav', refText: 'voice/old.txt', engine: 'voxcpm2', takes: 2 };
   s.cfg.paths.configFile = path.join(s.cfg.paths.root, 'wbp.config.json');
   fs.writeFileSync(s.cfg.paths.configFile, JSON.stringify({ niche: { mode: 'untold' }, render: { engine: 'local', clone: s.cfg.render.clone } }));
   const base = `http://127.0.0.1:${s.port}`;
@@ -259,7 +264,7 @@ test('voice: an uploaded recording becomes a reference, a test, and the narratio
     assert.equal(t.status, 'done', t.error);
     const voiceDir = path.join(s.cfg.paths.root, 'voice');
     assert.equal(fs.readFileSync(path.join(voiceDir, 'originales', 'mi-voz.m4a')).length, 5000);
-    assert.deepEqual(calls[0].args.slice(1), [path.join(voiceDir, 'originales', 'mi-voz.m4a'), path.join(voiceDir, 'mi-voz.wav'), '--lang', 'es']);
+    assert.deepEqual(calls[0].args.slice(1), [path.join(voiceDir, 'originales', 'mi-voz.m4a'), path.join(voiceDir, 'mi-voz.wav'), '--lang', 'es', '--max-seconds', '20']);
     assert.equal(calls[0].cmd, process.execPath);
     assert.equal(fs.readFileSync(path.join(voiceDir, 'mi-voz.txt'), 'utf8'), 'Ajá, compadre.\n');
 
@@ -280,6 +285,8 @@ test('voice: an uploaded recording becomes a reference, a test, and the narratio
     assert.equal(job.ref_text, 'Ajá, compadre!');
     assert.equal(job.ref_audio, path.join(voiceDir, 'mi-voz.wav'));
     assert.equal(job.items[0].text, 'Una prueba.');
+    assert.equal(job.engine, 'voxcpm2');
+    assert.equal(job.takes, 2);
     r = await s.call('GET', '/api/voice');
     assert.match(r.json.voices[0].test.url, /^\/voice-files\/pruebas\/mi-voz\.wav/);
     const clip = await s.call('GET', '/voice-files/pruebas/mi-voz.wav');
@@ -291,7 +298,7 @@ test('voice: an uploaded recording becomes a reference, a test, and the narratio
     const saved = JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8'));
     assert.deepEqual(saved.niche, { mode: 'untold' }, 'other settings are kept');
     assert.equal(saved.render.engine, 'local');
-    assert.deepEqual(saved.render.clone, { python: process.execPath, lang: 'es', refAudio: 'voice/mi-voz.wav', refText: 'voice/mi-voz.txt' });
+    assert.deepEqual(saved.render.clone, { python: process.execPath, lang: 'es', refAudio: 'voice/mi-voz.wav', refText: 'voice/mi-voz.txt', engine: 'voxcpm2', takes: 2 }, 'engine and takes are kept');
     assert.match((await s.call('GET', '/api/state')).json.config.voice, /mi-voz\.wav/);
   } finally {
     await s.close();

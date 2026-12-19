@@ -265,7 +265,10 @@ For the page, set the voice and the Python in `wbp.config.json` rather than on t
 
 ### A voice in another language (or your own voice)
 
-Phonon's commercial-use voice speaks only English: `phonon:40m-es` and the other language tags are CC BY-NC. For any other language, `local/render.py --tts clone` narrates in the voice of a short recording, using Qwen3-TTS 1.7B (Apache 2.0) through `mlx-audio`. Record your own voice, or someone else's with their clear permission.
+Phonon's commercial-use voice speaks only English: `phonon:40m-es` and the other language tags are CC BY-NC. For any other language, `local/render.py --tts clone` narrates in the voice of a short recording, through `mlx-audio`, with one of two models, both Apache 2.0:
+
+- **VoxCPM2** (`"engine": "voxcpm2"`) continues the recording, so it keeps more of the speaker's accent and rhythm. Use this one for a regional accent.
+- **Qwen3-TTS 1.7B** (`"engine": "qwen3"`, the default) copies the voice's sound, but the accent drifts towards a neutral one. Record your own voice, or someone else's with their clear permission.
 
 Install it in its own Python, so it can't clash with mflux:
 
@@ -275,7 +278,9 @@ source ~/wbp-tts/bin/activate
 uv pip install mlx-audio mlx-whisper soundfile
 ```
 
-Record about 15 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
+The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 20 seconds that end on a full sentence and writes the words down for you to correct. It then plays a test sentence, and **Use for narration** saves the settings below.
+
+By hand: record 15 to 20 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
 
 ```bash
 cd ~/my-channel && mkdir -p voice
@@ -287,14 +292,21 @@ Then tell `wbp.config.json` to use it, and set the script language:
 
 ```json
 "script": { "language": "Spanish", ... },
-"render": { "engine": "local", "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es" } }
+"render": { "engine": "local", "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es", "engine": "voxcpm2", "takes": 2 } }
 ```
 
-`wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
+`wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --tts-engine voxcpm2 --tts-takes 2 --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
 
-The first run downloads the voice model (about 2 GB) and Whisper (about 1.6 GB). Qwen3-TTS copies a voice by continuing the recording, and it often repeats the recording's last words before the new text. `local/tts_clone.py` transcribes every clip with Whisper and cuts at the start of the approved words.
+The first run downloads the voice model (about 2 to 3 GB) and Whisper (about 1.6 GB). `local/tts_clone.py` checks every clip with Whisper:
 
-**A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural.
+- **`takes`:** with `"takes": 2`, a scene is spoken up to twice, and the take whose words Whisper hears best is kept. That catches a mangled name.
+- **Repeated reference:** Qwen3-TTS often says the recording's last words again before the new text. That part is cut.
+- **Exclamations:** `¡…!` is spoken as a plain sentence, because both models shout it.
+- **Volume:** every scene is levelled to -23 LUFS.
+
+On an M5 Pro, VoxCPM2 narrates a 12-second scene in about 5 seconds.
+
+**A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural. The reference also sets the mood. Read it with the energy you want, but don't shout: the copy comes out louder than the original.
 
 ## 9. When something goes wrong
 

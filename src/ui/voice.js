@@ -16,7 +16,6 @@ import { fileURLToPath } from 'node:url';
 const LOCAL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'local');
 export const VOICE_PREP = path.join(LOCAL, 'voice_prep.py');
 export const TTS_CLONE = path.join(LOCAL, 'tts_clone.py');
-export const DEFAULT_TTS_MODEL = 'mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit';
 const NAME = /^[A-Za-z0-9_-]{1,48}$/;
 const MAX_UPLOAD = 60 * 1024 * 1024;
 
@@ -25,7 +24,7 @@ const PARAGRAPHS = {
   en: 'Pull up a chair, because this one is a good story. I grew up with music playing on the porch from early morning. And here is the thing: behind every song there is a real story, a love, a fight, a journey. That is what makes it worth telling!',
 };
 const TESTS = {
-  es: '¡Ajá, compadre, póngale cuidado a esta! Casi todo el mundo cree que esa canción la compuso Omar Geles. Pues no, señor. Esa canción tiene otro dueño, y una historia que duele.',
+  es: 'Ajá, compadre, póngale cuidado a esta. Casi todo el mundo cree que esa canción la compuso Omar Geles. Pues no, señor. Esa canción tiene otro dueño, y una historia que duele.',
   en: 'Here is a story almost nobody tells. Everyone thinks they know who wrote this song. They are wrong, and the real story is better.',
 };
 
@@ -202,7 +201,9 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       const task = app.tasks.start({ action: 'voice', label: `Prepare voice ${name}` }, async (append, t) => {
         append(`Got ${(body.length / 1024 / 1024).toFixed(1)} MB (${type}), saved as voice/originales/${name}.${ext}`);
         const out = path.join(d, `${name}.wav`);
-        const [r] = await runPython(app, python, [VOICE_PREP, original, out, '--lang', lang], { append, task: t, cwd: cfg.paths.root });
+        // VoxCPM2 continues the recording and does better with a longer one.
+        const max = cfg.render.clone?.engine === 'voxcpm2' ? '20' : '14';
+        const [r] = await runPython(app, python, [VOICE_PREP, original, out, '--lang', lang, '--max-seconds', max], { append, task: t, cwd: cfg.paths.root });
         if (!r?.text) throw new Error('voice_prep.py gave no transcript');
         fs.writeFileSync(path.join(d, `${name}.txt`), `${r.text}\n`);
         fs.writeFileSync(path.join(d, `${name}.json`), `${JSON.stringify({ source, original: `originales/${name}.${ext}`, full_text: r.full_text, start: r.start, end: r.end, createdAt: new Date().toISOString() }, null, 2)}\n`);
@@ -230,14 +231,16 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       const d = dir();
       fs.mkdirSync(path.join(d, 'pruebas'), { recursive: true });
       const job = {
-        model: cfg.render.clone?.model ?? DEFAULT_TTS_MODEL,
+        engine: cfg.render.clone?.engine ?? 'qwen3',
+        model: cfg.render.clone?.model ?? null,
+        takes: cfg.render.clone?.takes ?? 1,
         ref_audio: wav,
         ref_text: fs.readFileSync(path.join(d, `${name}.txt`), 'utf8').trim(),
         lang: voiceLang(cfg),
         items: [{ text: say, out: path.join(d, 'pruebas', `${name}.wav`) }],
       };
       const task = app.tasks.start({ action: 'voice', label: `Test voice ${name}` }, async (append, t) => {
-        append('Loading Qwen3-TTS and speaking the test sentence (about a minute the first time)...');
+        append(`Loading ${job.engine === 'voxcpm2' ? 'VoxCPM2' : 'Qwen3-TTS'} and speaking the test sentence (about a minute the first time)...`);
         const [r] = await runPython(app, python, [TTS_CLONE], { stdin: JSON.stringify(job), append, task: t, cwd: cfg.paths.root });
         const metaFile = path.join(d, `${name}.json`);
         const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};

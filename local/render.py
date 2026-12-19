@@ -8,7 +8,8 @@ Steps, each saved under output/<id>/local/ so a re-run skips finished work:
      The narration is used word for word; the model never rewrites it.
   2. Ollama writes one drawing description per scene.
   3. Ollama's Phonon voice reads each scene (scene_NN.wav), or with --tts clone,
-     Qwen3-TTS reads it in the voice of a short recording (local/tts_clone.py).
+     a cloned voice (VoxCPM2 or Qwen3-TTS) reads it in the voice of a short
+     recording (local/tts_clone.py).
   4. Z-Image Turbo (mflux, MLX) draws each scene (scene_NN.png).
   5. Each drawing is checked: a pixel test for a white background, then the
      Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
@@ -287,12 +288,13 @@ def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
         raise SystemExit("--tts clone needs --ref-text: what --ref-audio says, word for word")
     ref_text = Path(a.ref_text).read_text().strip() if a.ref_text.endswith(".txt") and Path(a.ref_text).exists() else a.ref_text
     job = {
-        "model": a.tts_model, "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
+        "engine": getattr(a, "tts_engine", "qwen3"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
+        "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
         "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
     }
     names = {str(wav.resolve()): n for n, _, wav in items}
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
-    print(f"Narrating {len(items)} scenes in the cloned voice ({a.tts_model})...")
+    print(f"Narrating {len(items)} scenes in the cloned voice ({getattr(a, 'tts_engine', 'qwen3')}, {a.tts_model or 'default model'})...")
     proc = subprocess.Popen([str(python), str(CLONE_HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     proc.stdin.write(json.dumps(job))
     proc.stdin.close()
@@ -320,8 +322,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--voice", default=None, help="a voice from `ollama show phonon`, e.g. Hugh; default: the model's own")
     ap.add_argument("--tts", default="phonon", choices=["phonon", "clone"], help="clone: speak in the voice of --ref-audio (Qwen3-TTS, any language)")
     ap.add_argument("--tts-python", default="~/wbp-tts/bin/python", help="--tts clone: the Python that has mlx-audio")
-    ap.add_argument("--tts-model", default="mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit")
-    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-15 s of clean speech in the voice to use")
+    ap.add_argument("--tts-engine", default="qwen3", choices=["qwen3", "voxcpm2"], help="--tts clone: voxcpm2 keeps more of the speaker's accent")
+    ap.add_argument("--tts-model", default=None, help="--tts clone: model repo; default depends on --tts-engine")
+    ap.add_argument("--tts-takes", type=int, default=1, help="--tts clone: takes per scene; the one Whisper understands best is kept")
+    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-20 s of clean speech in the voice to use")
     ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
     ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")
     ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")

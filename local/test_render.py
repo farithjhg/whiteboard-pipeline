@@ -189,6 +189,25 @@ class VoiceWindow(unittest.TestCase):
         self.assertEqual(voice_prep.pick_window([]), (0, 0))
 
 
+class CloneText(unittest.TestCase):
+    """tts_clone: what the voice is given to read, and how a take is scored."""
+
+    def test_exclamations_are_spoken_plainly(self):
+        import tts_clone
+
+        self.assertEqual(tts_clone.calm("¡Ajá, compadre, póngale cuidado a esta! Pues no."), "Ajá, compadre, póngale cuidado a esta. Pues no.")
+        self.assertEqual(tts_clone.calm("¡Qué vaina!!"), "Qué vaina.")
+
+    def test_the_right_name_scores_higher(self):
+        import tts_clone
+
+        text = "Casi todo el mundo cree que la compuso Omar Geles."
+        good = tts_clone.match("casi todo el mundo cree que la compuso Omar Geles", text)
+        bad = tts_clone.match("casi todo el mundo cree que la compuso Omar Rielles", text)
+        self.assertGreater(good, 0.97)
+        self.assertLess(bad, good)
+
+
 class CloneTrim(unittest.TestCase):
     """tts_clone.find_start: where the new text begins after a repeated reference tail."""
 
@@ -239,7 +258,7 @@ class CloneVoices(unittest.TestCase):
             ref = tmp / "ref.wav"
             ref.write_bytes(b"RIFF")
             (tmp / "ref.txt").write_text("Soy de Pivijay.\n")
-            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es")
+            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", tts_engine="voxcpm2", tts_takes=2, ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es")
             real = render.CLONE_HELPER
             render.CLONE_HELPER = fake
             try:
@@ -250,6 +269,8 @@ class CloneVoices(unittest.TestCase):
             self.assertEqual([i["text"] for i in job["items"]], ["Hola.", "Adiós."])
             self.assertEqual(job["ref_text"], "Soy de Pivijay.")
             self.assertEqual(job["lang"], "es")
+            self.assertEqual(job["engine"], "voxcpm2")
+            self.assertEqual(job["takes"], 2)
             self.assertTrue((tmp / "scene_02.wav").exists())
 
     def test_missing_reference_is_explained(self):
