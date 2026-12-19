@@ -1358,3 +1358,10 @@ label.button { cursor: pointer; }
 .opening-field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
 @media (max-width: 860px) { .opening-grid { grid-template-columns: 1fr; } }
 .opening-preview audio { width: 100%; max-width: 520px; }
+
+/* ---- your own files ---- */
+.pick { display: inline-flex; }
+.own-voice { display: grid; gap: 8px; border-top: 1px dashed var(--line-strong); padding-top: 12px; margin-top: 4px; }
+.own-voice audio, .music-box audio { width: 100%; max-width: 520px; }
+.scene-tools { gap: 6px; }
+button.small { padding: 4px 10px; font-size: var(--step--1); }

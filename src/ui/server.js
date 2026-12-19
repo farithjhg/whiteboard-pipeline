@@ -13,6 +13,7 @@ import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../
 import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
+import { mediaRoutes } from './media.js';
 import { voiceRoutes, runPython, ttsPython, voiceLang, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
@@ -21,7 +22,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
 export const RENDER_PY = path.join(HERE, '..', '..', 'local', 'render.py');
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -237,12 +238,14 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
   };
 
   const voice = voiceRoutes({ app, HttpError, send, serveFile, inside, readJson });
+  const media = mediaRoutes({ app, HttpError, send, jobDetail });
 
   async function route(req, res, url) {
     const { pathname } = url;
     const m = (re) => re.exec(pathname);
     let g;
     if (await voice(req, res, pathname, url)) return;
+    if (await media(req, res, pathname, url)) return;
 
     if (req.method === 'GET' && pathname === '/api/state') {
       const store = app.ctx().store;

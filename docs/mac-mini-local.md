@@ -318,6 +318,12 @@ Composer: Wilfran Castillo
 
 The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
 
+**Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
+
+- **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.
+- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library.
+- **Replace image:** a picture of your own for one scene, set on a white 1280x720 board. Line drawings animate best; a photo is "drawn" all at once. "Draw it instead" brings back the generated drawing.
+
 **A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural. The reference also sets the mood. Read it with the energy you want, but don't shout: the copy comes out louder than the original.
 
 ## 9. When something goes wrong

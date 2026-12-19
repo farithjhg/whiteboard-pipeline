@@ -28,6 +28,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -122,6 +123,32 @@ def parse_opening(text: str) -> dict | None:
     if not o["song"] or not o["composer"]:
         raise SystemExit('## Opening needs "Song:" and "Composer:" so the quote is credited')
     return o
+
+
+def wav_seconds(path: Path) -> float:
+    with wave.open(str(path)) as w:
+        return w.getnframes() / w.getframerate()
+
+
+def mix_music(video: Path, music: Path, out: Path, volume: float = 0.25) -> None:
+    """Lay music under the video's voice: looped, faded in and out, and pushed
+    down (sidechain compression) whenever the voice speaks."""
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                           capture_output=True, text=True, env=env)
+    length = float(probe.stdout.strip() or 0)
+    fade_out = max(0.0, length - 3)
+    graph = (
+        f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={fade_out:.2f}:d=3[m];"
+        "[0:a]asplit=2[v][key];"
+        "[m][key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck];"
+        "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]"
+    )
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-stream_loop", "-1", "-i", str(music),
+                        "-filter_complex", graph, "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        raise SystemExit(f"Mixing the music failed: {r.stderr.strip()[-400:]}")
 
 
 def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
@@ -426,6 +453,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a), 0-1; it dips further while someone speaks")
     a = ap.parse_args(argv)
 
     md = a.job_dir / "script.md"
@@ -472,7 +500,14 @@ def main(argv: list[str] | None = None) -> None:
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     save()
 
-    # 3. Narration.
+    # 3. Narration. A recording of your own for the opening (wbp ui, Opening
+    # box) is used as it is.
+    own = work / "opening_voice.wav"
+    for sc in manifest["scenes"]:
+        wav = work / f"scene_{sc['n']:02d}.wav"
+        if sc.get("opening") and own.exists() and not wav.exists():
+            shutil.copyfile(own, wav)
+            print(f"  voice {sc['n']:02d}: your recording ({wav_seconds(wav):.1f} s)")
     missing = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.wav").exists()]
     if a.tts == "clone":
         if missing:
@@ -520,12 +555,17 @@ def main(argv: list[str] | None = None) -> None:
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
+    music = work / "music.m4a"
+    voice_only = work / "video_voice.mp4" if music.exists() else out
     print("Animating...")
     render_video(
         [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
-        str(out),
+        str(voice_only),
         quality=a.quality,
     )
+    if music.exists():
+        print("Mixing in the background music...")
+        mix_music(voice_only, music, out, a.music_volume)
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:

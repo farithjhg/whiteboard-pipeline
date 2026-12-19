@@ -613,7 +613,19 @@ function renderSection(d, { canAttach }) {
     }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
-      const verdict = !c ? '' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const editable = job.stage === 'approved' && !running;
+      const imageTools = editable && h('div', { class: 'row scene-tools' },
+        pickButton('Replace image', 'image/*', async (f) => {
+          await sendMedia(job.id, 'scene-image', f, s.n);
+          toast(`Scene ${s.n} uses your image. Render again to use it.`);
+          route();
+        }, 'small'),
+        c?.source === 'upload' && h('button', { class: 'quiet small', onclick: async () => {
+          await dropMedia(job.id, 'scene-image', s.n);
+          toast(`Scene ${s.n} will be drawn again on the next render`);
+          route();
+        } }, 'Draw it instead'));
       const imgUrl = s.image ? `/files/${job.id}/${s.image}?v=${Date.now()}` : null;
       return h('figure', { class: 'scene' },
         imgUrl
@@ -630,6 +642,7 @@ function renderSection(d, { canAttach }) {
             verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }),
           ),
           h('p', { class: 'said', text: `“${s.narration}”` }),
+          imageTools,
         ),
       );
     })));
@@ -679,6 +692,7 @@ async function jobView(id) {
       break;
     case 'approved':
       if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
+      body.push(musicBox(d));
       body.push(renderSection(d, { canAttach: true }));
       body.push(
         h('details', { style: 'margin-top:28px' },
@@ -882,6 +896,69 @@ function assistantView() {
   );
 }
 
+// ---------- your own files: opening recording, music, scene images ----------
+
+async function sendMedia(jobId, kind, file, n) {
+  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+  const q = new URLSearchParams({ kind, ext, ...(n ? { n: String(n) } : {}) });
+  const res = await fetch(`/api/jobs/${jobId}/media?${q}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+async function dropMedia(jobId, kind, n) {
+  const q = new URLSearchParams({ kind, ...(n ? { n: String(n) } : {}) });
+  return api('DELETE', `/api/jobs/${jobId}/media?${q}`);
+}
+
+// A button that opens a file picker and uploads the file.
+function pickButton(label, accept, onFile, cls = '') {
+  const input = h('input', { type: 'file', accept, class: 'file', tabindex: '-1', 'aria-hidden': 'true' });
+  const btn = h('button', { type: 'button', class: cls, onclick: () => input.click() }, label);
+  input.addEventListener('change', async () => {
+    const f = input.files[0];
+    input.value = '';
+    if (!f) return;
+    btn.disabled = true;
+    const was = btn.textContent;
+    btn.textContent = 'Uploading…';
+    try {
+      await onFile(f);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = was;
+    }
+  });
+  return h('span', { class: 'pick' }, btn, input);
+}
+
+const AUDIO_TYPES = 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp';
+
+function musicBox(d) {
+  const m = d.media?.music;
+  return h('section', { class: 'opening-box music-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Background music' }),
+      m ? h('span', { class: 'chip uploaded', text: 'Under the whole video' }) : h('span', { class: 'chip', text: 'None' })),
+    h('p', { class: 'meta', text: 'An mp3 or similar, played softly under the narration and dipping when the voice speaks. Use music you may monetize: your own, or a track from the YouTube Audio Library. Never the song itself.' }),
+    m && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${m}?v=${Date.now()}` }),
+    h('div', { class: 'row' },
+      pickButton(m ? 'Replace music' : 'Add music', AUDIO_TYPES, async (f) => {
+        await sendMedia(d.job.id, 'music', f);
+        toast('Music added. Render again to hear it in the video.');
+        route();
+      }, m ? '' : 'primary'),
+      m && h('button', { class: 'quiet danger', onclick: async () => {
+        await dropMedia(d.job.id, 'music');
+        toast('Music removed');
+        route();
+      } }, 'Remove')),
+  );
+}
+
 // ---------- opening quote (after approval) ----------
 
 // The song's first lines, recited at the start of the video. Editable until
@@ -950,6 +1027,21 @@ function openingBox(d) {
     h('div', { class: 'opening-grid' }, songField, composerField, l1Field, l2Field),
     h('div', { class: 'row' }, save, hear, words),
     status, player,
+    h('div', { class: 'own-voice' },
+      h('p', { class: 'label', text: d.media?.openingVoice ? 'The opening uses your recording' : 'Or use your own recording, sung or spoken' }),
+      d.media?.openingVoice && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${d.media.openingVoice}?v=${Date.now()}` }),
+      h('div', { class: 'row' },
+        pickButton(d.media?.openingVoice ? 'Replace recording' : 'Upload recording', AUDIO_TYPES, async (f) => {
+          await sendMedia(d.job.id, 'opening-voice', f);
+          toast('Your recording will open the video. Render again to use it.');
+          route();
+        }),
+        d.media?.openingVoice && h('button', { class: 'quiet danger', onclick: async () => {
+          await dropMedia(d.job.id, 'opening-voice');
+          toast('Back to the cloned voice for the opening');
+          route();
+        } }, 'Use the cloned voice')),
+      h('p', { class: 'meta', text: 'Record the lines on your phone (Voice Memos), AirDrop it here, and upload. Keep it to the two lines above. Sung, the melody is the composer\'s too: check the private upload in YouTube Studio before publishing.' })),
   );
 }
 

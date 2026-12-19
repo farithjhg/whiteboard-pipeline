@@ -375,3 +375,69 @@ test('the opening can be heard in the cloned voice before rendering', async () =
     await s.close();
   }
 });
+
+// ffmpeg stand-in: writes its output file (the last argument).
+function fakeFfmpeg(calls) {
+  return (cmd, args) => {
+    calls.push({ cmd, args });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    setImmediate(() => {
+      fs.writeFileSync(args.at(-1), 'converted');
+      child.emit('close', 0);
+    });
+    return child;
+  };
+}
+
+test('your own files: opening recording, music and a scene image, and taking them back', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeFfmpeg(calls) });
+  const base = `http://127.0.0.1:${s.port}`;
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  const scenes = { title: 't', scenes: [{ n: 1, narration: 'Verso.', drawing: 'accordion', opening: { song: 'A', composer: 'B' }, check: null }, { n: 2, narration: 'Hola.', drawing: 'x', check: { passed: false } }] };
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify(scenes));
+  fs.writeFileSync(path.join(local, 'scene_01.wav'), 'tts');
+  const up = (q, type, size = 2000) => fetch(`${base}/api/jobs/${s.job.id}/media?${q}`, { method: 'POST', headers: { 'Content-Type': type }, body: Buffer.alloc(size, 1) });
+  try {
+    let res = await up('kind=opening-voice&ext=m4a', 'audio/x-m4a');
+    assert.equal(res.status, 200);
+    let d = await res.json();
+    assert.equal(d.media.openingVoice, 'local/opening_voice.wav');
+    assert.ok(!fs.existsSync(path.join(local, 'scene_01.wav')), 'the cloned opening is dropped so the render uses yours');
+    assert.ok(fs.existsSync(path.join(local, 'uploads', 'opening-voice.m4a')));
+    assert.ok(calls[0].args.includes('-ar') && calls[0].args.at(-1).endsWith('opening_voice.wav'));
+
+    res = await up('kind=music&ext=mp3', 'audio/mpeg');
+    d = await res.json();
+    assert.equal(d.media.music, 'local/music.m4a');
+    assert.equal((await s.call('GET', `/files/${s.job.id}/local/music.m4a`)).headers.get('content-type'), 'audio/mp4');
+
+    res = await up('kind=scene-image&n=2&ext=jpg', 'image/jpeg');
+    d = await res.json();
+    assert.deepEqual(d.local.scenes[1].check, { passed: true, source: 'upload', attempts: 0 });
+    assert.ok(fs.existsSync(path.join(local, 'scene_02.png')));
+
+    assert.equal((await up('kind=scene-image&n=9&ext=jpg', 'image/jpeg')).status, 400, 'no such scene');
+    assert.equal((await up('kind=music&ext=mp3', 'image/png')).status, 415, 'music must be audio');
+    assert.equal((await up('kind=evil', 'audio/mpeg')).status, 400);
+    assert.equal((await up('kind=music&ext=mp3', 'audio/mpeg', 10)).status, 400, 'empty file');
+    res = await fetch(`${base}/api/jobs/${s.job.id}/media?kind=music&ext=mp3`, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg', Origin: 'https://evil.example' }, body: Buffer.alloc(2000) });
+    assert.equal(res.status, 403);
+
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=scene-image&n=2`)).json;
+    assert.equal(d.local.scenes[1].check, null);
+    assert.ok(!fs.existsSync(path.join(local, 'scene_02.png')));
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=music`)).json;
+    assert.equal(d.media.music, null);
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=opening-voice`)).json;
+    assert.equal(d.media.openingVoice, null);
+
+    s.store.update(s.job.id, { stage: 'rendered' });
+    assert.equal((await up('kind=music&ext=mp3', 'audio/mpeg')).status, 409, 'not after the video is chosen');
+  } finally {
+    await s.close();
+  }
+});

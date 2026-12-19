@@ -230,6 +230,24 @@ class Opening(unittest.TestCase):
             self.assertTrue(render.pixel_check(png)[0])
 
 
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class MusicMix(unittest.TestCase):
+    def test_music_goes_under_the_voice_for_the_whole_video(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+            run("-f", "lavfi", "-i", "color=white:s=320x180:d=6", "-f", "lavfi", "-i", "sine=f=220:d=6", "-shortest",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(t / "voice.mp4"))
+            run("-f", "lavfi", "-i", "sine=f=660:d=2", "-c:a", "aac", str(t / "music.m4a"))  # shorter: it loops
+            render.mix_music(t / "voice.mp4", t / "music.m4a", t / "out.mp4")
+            probe = subprocess.run([ff.replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries", "stream=codec_type:format=duration",
+                                    "-of", "json", str(t / "out.mp4")], capture_output=True, text=True)
+            info = json.loads(probe.stdout)
+            self.assertAlmostEqual(float(info["format"]["duration"]), 6.0, delta=0.3)
+            self.assertEqual(sorted(x["codec_type"] for x in info["streams"]), ["audio", "video"])
+
+
 class ReuseScenes(unittest.TestCase):
     def test_kept_scenes_move_to_their_new_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:
