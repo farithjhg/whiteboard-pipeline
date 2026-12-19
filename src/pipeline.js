@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas } from './research.js';
 import { writeScript } from './scriptwriter.js';
-import { toMarkdown, fromMarkdown } from './review.js';
+import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { buildPayload, estimateCredits, GolpoError, pickTiming, estimateMinutes } from './golpo.js';
 import { cleanMetadata, videoResource } from './youtube.js';
 
@@ -91,6 +91,8 @@ export function approve(ctx, id, { force = false } = {}) {
       `${parsed.unchecked.length} claim(s) in ${path.relative(cfg.paths.root, file)} are not ticked:\n${parsed.unchecked.map((c) => `  - ${c}`).join('\n')}\nCheck them and mark "- [x]", or pass --force.`,
     );
   }
+  const opening = openingProblems(parsed.opening);
+  if (opening.length) throw new Error(`${path.relative(cfg.paths.root, file)}: ${opening.join('; ')}.`);
   // Fails here, not after paying for a render, when an edit made it too long.
   const minutes = estimateMinutes(parsed.script, cfg.script.wordsPerMinute);
   const local = cfg.render?.engine === 'local';

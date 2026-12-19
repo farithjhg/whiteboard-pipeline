@@ -306,6 +306,18 @@ The first run downloads the voice model (about 2 to 3 GB) and Whisper (about 1.6
 
 On an M5 Pro, VoxCPM2 narrates a 12-second scene in about 5 seconds.
 
+**Opening with the song.** A script about a song can start with its first lines, recited, not sung. Fill in the `## Opening` section (research's "untold" mode adds it with the song's name):
+
+```
+## Opening
+Song: Una hoja en blanco
+Composer: Wilfran Castillo
+> first line, exactly as sung
+> second line
+```
+
+The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
+
 **A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural. The reference also sets the mood. Read it with the energy you want, but don't shout: the copy comes out louder than the original.
 
 ## 9. When something goes wrong

@@ -189,6 +189,47 @@ class VoiceWindow(unittest.TestCase):
         self.assertEqual(voice_prep.pick_window([]), (0, 0))
 
 
+class Opening(unittest.TestCase):
+    """"## Opening": a short quote of the song, recited first and credited on the board."""
+
+    MD = "# T\n\n## Opening\n<!-- help -->\nSong: Una hoja en blanco\nComposer: Wilfran Castillo\n> primera línea\n> segunda línea\n\n## Script\nHola.\n"
+
+    def test_read_with_the_script(self):
+        o = render.read_script_md(self.MD)["opening"]
+        self.assertEqual(o, {"song": "Una hoja en blanco", "composer": "Wilfran Castillo", "verse": ["primera línea", "segunda línea"]})
+        self.assertEqual(render.opening_narration(o, "es"), "primera línea, segunda línea. Una hoja en blanco, de Wilfran Castillo.")
+        self.assertEqual(render.opening_narration(o, "en"), "primera línea, segunda línea. Una hoja en blanco, by Wilfran Castillo.")
+
+    def test_empty_template_means_no_opening(self):
+        md = self.MD.replace("> primera línea\n> segunda línea\n", "> \n").replace("Wilfran Castillo", "")
+        self.assertIsNone(render.read_script_md(md)["opening"])
+        self.assertIsNone(render.read_script_md("# T\n## Script\nHola.")["opening"])
+
+    def test_long_or_uncredited_quotes_stop_the_render(self):
+        with self.assertRaises(SystemExit):
+            render.read_script_md(self.MD.replace("> segunda línea\n", "> segunda línea\n> tercera\n"))
+        with self.assertRaises(SystemExit):
+            render.read_script_md(self.MD.replace("Composer: Wilfran Castillo", "Composer:"))
+
+    def test_caption_writes_in_the_empty_bottom_third(self):
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "scene_01.png"
+            img = np.full((720, 1280, 3), 255, np.uint8)
+            img[100:400, 400:800] = 0  # the accordion
+            img[600:640, 100:200] = 0  # a stray mark in the bottom third
+            Image.fromarray(img).save(png)
+            render.caption(png, "Una hoja en blanco", "Wilfran Castillo")
+            out = np.asarray(Image.open(png).convert("L"))
+            self.assertTrue((out[100:400, 400:800] == 0).all(), "the drawing above is kept")
+            bottom = out[int(720 * 0.70):]
+            self.assertTrue(0.005 < (bottom < 128).mean() < 0.3, "letters were written")
+            self.assertTrue((out[600:640, 100:200] > 128).mean() > 0.9, "the stray mark is wiped")
+            self.assertTrue(render.pixel_check(png)[0])
+
+
 class CloneText(unittest.TestCase):
     """tts_clone: what the voice is given to read, and how a take is scored."""
 

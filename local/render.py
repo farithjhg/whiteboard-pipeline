@@ -5,7 +5,8 @@
 
 Steps, each saved under output/<id>/local/ so a re-run skips finished work:
   1. Split the "## Script" narration of script.md into scenes of a few sentences.
-     The narration is used word for word; the model never rewrites it.
+     The narration is used word for word; the model never rewrites it. An
+     optional "## Opening" quote of the song comes first, credited on the board.
   2. Ollama writes one drawing description per scene.
   3. Ollama's Phonon voice reads each scene (scene_NN.wav), or with --tts clone,
      a cloned voice (VoxCPM2 or Qwen3-TTS) reads it in the voice of a short
@@ -91,7 +92,72 @@ def read_script_md(text: str) -> dict:
     if "Script" not in sections:
         raise SystemExit('script.md has no "## Script" section')
     get = lambda k: "\n".join(sections.get(k, [])).strip()
-    return {"title": title, "script": get("Script"), "visual": get("Visual instructions")}
+    return {"title": title, "script": get("Script"), "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+
+
+# ---------- "## Opening": the song's first lines, recited ----------
+
+OPENING_MAX_LINES, OPENING_MAX_WORDS = 2, 30  # a quote, not a performance (src/review.js)
+OPENING_DRAWING = (
+    "A diatonic button accordion (round buttons on both ends, folded bellows, no piano keys) resting beside "
+    "an open songbook, with a few musical notes floating up. Keep everything in the upper two thirds of the "
+    "picture; the bottom third is completely empty white."
+)
+HAND_FONTS = [
+    "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
+    "/System/Library/Fonts/MarkerFelt.ttc",
+    "/System/Library/Fonts/Noteworthy.ttc",
+]
+
+
+def parse_opening(text: str) -> dict | None:
+    """{"song", "composer", "verse": [lines]} from the Opening section; None without verse lines."""
+    field = lambda k: (re.search(rf"^[ \t]*{k}:[ \t]*(.*)$", text, re.M | re.I) or [None, ""])[1].strip()
+    verse = [m.group(1).strip() for m in re.finditer(r"^\s*>\s?(.*)$", text, re.M) if m.group(1).strip()]
+    if not verse:
+        return None
+    o = {"song": field("Song"), "composer": field("Composer"), "verse": verse}
+    if len(verse) > OPENING_MAX_LINES or len(" ".join(verse).split()) > OPENING_MAX_WORDS:
+        raise SystemExit(f"## Opening quotes too much of the song: keep it to {OPENING_MAX_LINES} lines and {OPENING_MAX_WORDS} words")
+    if not o["song"] or not o["composer"]:
+        raise SystemExit('## Opening needs "Song:" and "Composer:" so the quote is credited')
+    return o
+
+
+def opening_narration(o: dict, lang: str) -> str:
+    """The lines as one recited passage, then the credit."""
+    lines = [l if l[-1] in ".,;:?!…" else l + ("," if i < len(o["verse"]) - 1 else ".") for i, l in enumerate(o["verse"])]
+    credit = f"{o['song']}, by {o['composer']}." if lang == "en" else f"{o['song']}, de {o['composer']}."
+    return " ".join(lines) + " " + credit
+
+
+def caption(png: Path, song: str, composer: str) -> None:
+    """Write the song and composer by hand in the bottom third of the drawing.
+
+    Done after the vision check, which rejects text in generated drawings.
+    whiteboard-animator then draws these letters like the rest.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.open(png).convert("RGB")
+    w, h = img.size
+    d = ImageDraw.Draw(img)
+    font_path = next((f for f in HAND_FONTS if Path(f).exists()), None)
+
+    def fit(text: str, size: int):
+        while True:
+            f = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size)
+            if d.textlength(text, font=f) <= w * 0.88 or size <= 12:
+                return f
+            size -= 2
+
+    top = int(h * 0.70)
+    d.rectangle([0, top, w, h], fill="white")  # the drawing was asked to leave this empty
+    title = fit(f"“{song}”", int(h * 0.085))
+    by = fit(composer, int(h * 0.05))
+    d.text((w / 2, top + h * 0.035), f"“{song}”", font=title, fill=(22, 27, 34), anchor="mt")
+    d.text((w / 2, top + h * 0.035 + title.size * 1.25), composer, font=by, fill=(31, 75, 184), anchor="mt")
+    img.save(png)
 
 
 def split_scenes(narration: str, target_words: int = 30, max_chars: int = 1500) -> list[str]:
@@ -353,14 +419,22 @@ def main(argv: list[str] | None = None) -> None:
 
     # 1-2. Scenes and drawing prompts (kept if the narration has not changed).
     scenes = split_scenes(script["script"], a.scene_words)
+    opening = script["opening"]
+    if opening:
+        scenes = [opening_narration(opening, a.lang)] + scenes
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
     if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
-        print(f"Writing drawing prompts for {len(scenes)} scenes with {a.model}...")
-        drawings = write_drawings(ol, a.model, script["title"], script["visual"], scenes)
+        body = scenes[1:] if opening else scenes
+        print(f"Writing drawing prompts for {len(body)} scenes with {a.model}...")
+        drawings = write_drawings(ol, a.model, script["title"], script["visual"], body)
+        if opening:
+            drawings = [OPENING_DRAWING] + drawings
         manifest = {"title": script["title"], "scenes": [
             {"n": i + 1, "narration": s, "drawing": d, "seed": a.seed + i * 100, "check": None}
             for i, (s, d) in enumerate(zip(scenes, drawings))
         ]}
+        if opening:
+            manifest["scenes"][0]["opening"] = {"song": opening["song"], "composer": opening["composer"]}
         for f in work.glob("scene_*.*"):
             f.unlink()
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -393,7 +467,9 @@ def main(argv: list[str] | None = None) -> None:
                 if ok and not a.no_vision_check:
                     v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"])
                     verdict["vision"] = v
-                    ok = v["white_background"] and v.get("line_art", True) and v["matches_scene"] and not v["has_text"]
+                    # The opening's drawing illustrates the song, not the verse's words.
+                    fits = v["matches_scene"] or bool(sc.get("opening"))
+                    ok = v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
                     why = v.get("problems") or why
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
                 save()
@@ -402,6 +478,9 @@ def main(argv: list[str] | None = None) -> None:
                     break
             else:
                 print(f"  scene {sc['n']:02d}: kept the last try; look at {png} before uploading")
+            if sc.get("opening"):
+                caption(png, sc["opening"]["song"], sc["opening"]["composer"])
+                print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
 
     # 6. Animate and join.
     try:

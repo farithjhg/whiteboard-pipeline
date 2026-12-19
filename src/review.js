@@ -4,6 +4,49 @@
 
 const SECTIONS = ['Angle', 'Description', 'Tags', 'Visual instructions', 'Script', 'Claims to verify'];
 
+// "## Opening" (optional): a song's first lines, recited at the start of the
+// video with the song and its composer written on the board. A quote, not a
+// performance: at most two lines, always credited.
+export const OPENING_MAX_LINES = 2;
+export const OPENING_MAX_WORDS = 30;
+
+export function parseOpening(text = '') {
+  const field = (k) => (new RegExp(`^[ \\t]*${k}:[ \\t]*(.*)$`, 'im').exec(text)?.[1] ?? '').trim();
+  const verse = text.split('\n').map((l) => /^\s*>\s?(.*)$/.exec(l)?.[1].trim()).filter(Boolean);
+  return { song: field('Song'), composer: field('Composer'), verse };
+}
+
+// Problems that stop an opening from being approved; [] when it's fine or empty.
+export function openingProblems(o) {
+  if (!o?.verse?.length) return [];
+  const out = [];
+  if (o.verse.length > OPENING_MAX_LINES) out.push(`the opening quotes ${o.verse.length} lines; keep it to ${OPENING_MAX_LINES}`);
+  const words = o.verse.join(' ').split(/\s+/).filter(Boolean).length;
+  if (words > OPENING_MAX_WORDS) out.push(`the opening quotes ${words} words; keep it under ${OPENING_MAX_WORDS}`);
+  if (!o.song) out.push('the opening needs "Song:" (the song\'s name, shown and said)');
+  if (!o.composer) out.push('the opening needs "Composer:" (who wrote it, shown and said)');
+  return out;
+}
+
+// The song's name in an upload title: "Song, Artist - Channel" or "Artist - Song (Video)".
+function songFromTitle(title = '') {
+  const clean = title.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').trim();
+  if (clean.includes(',')) return clean.split(',')[0].trim();
+  const dash = clean.split(/\s[-|–]\s/);
+  return (dash.length > 1 ? dash[1] : dash[0]).trim();
+}
+
+function openingTemplate(job) {
+  return [
+    '## Opening',
+    '<!-- Optional. Up to 2 lines of the song, recited at the start; the song and composer are said and written on the board. Write the lines yourself, exactly as sung, each after "> ". Leave them out for no opening. -->',
+    `Song: ${songFromTitle(job.source?.title)}`,
+    'Composer: ',
+    '> ',
+    '',
+  ];
+}
+
 export function toMarkdown(job) {
   const s = job.script;
   return [
@@ -24,6 +67,7 @@ export function toMarkdown(job) {
     '## Visual instructions',
     s.visual_instructions,
     '',
+    ...(job.research?.mode === 'untold' ? openingTemplate(job) : []),
     '## Script',
     s.script,
     '',
@@ -58,6 +102,7 @@ export function fromMarkdown(md) {
     tags: text('Tags').split(',').map((t) => t.trim()).filter(Boolean),
     visual_instructions: text('Visual instructions'),
     script: text('Script'),
+    ...('Opening' in parts ? { opening: parseOpening(parts['Opening'].join('\n')) } : {}),
     claims_to_verify: claims.map((m) => m[2]),
     unchecked: claims.filter((m) => m[1] === ' ').map((m) => m[2]),
   };
