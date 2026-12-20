@@ -157,6 +157,7 @@ function buildPaletteItems(query) {
   const q = query.trim().toLowerCase();
   const base = [
     { label: 'Go to Board', meta: 'View', run: () => (location.hash = '#/board') },
+    { label: 'Go to Voice', meta: 'View', run: () => (location.hash = '#/voice') },
     { label: 'Go to Assistant', meta: 'View', run: () => (location.hash = '#/assistant') },
     { label: 'Go to Activity', meta: 'View', run: () => (location.hash = '#/activity') },
   ];
@@ -612,7 +613,19 @@ function renderSection(d, { canAttach }) {
     }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
-      const verdict = !c ? '' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const editable = job.stage === 'approved' && !running;
+      const imageTools = editable && h('div', { class: 'row scene-tools' },
+        pickButton('Replace image', 'image/*', async (f) => {
+          await sendMedia(job.id, 'scene-image', f, s.n);
+          toast(`Scene ${s.n} uses your image. Render again to use it.`);
+          route();
+        }, 'small'),
+        c?.source === 'upload' && h('button', { class: 'quiet small', onclick: async () => {
+          await dropMedia(job.id, 'scene-image', s.n);
+          toast(`Scene ${s.n} will be drawn again on the next render`);
+          route();
+        } }, 'Draw it instead'));
       const imgUrl = s.image ? `/files/${job.id}/${s.image}?v=${Date.now()}` : null;
       return h('figure', { class: 'scene' },
         imgUrl
@@ -629,6 +642,14 @@ function renderSection(d, { canAttach }) {
             verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }),
           ),
           h('p', { class: 'said', text: `“${s.narration}”` }),
+          imageTools,
+          s.clip && h('div', { class: 'row scene-tools' },
+            h('span', { class: 'chip uploaded', text: `♪ Clip ${s.clip.start.toFixed(1)}–${s.clip.end.toFixed(1)} s` }),
+            editable && h('button', { class: 'quiet small', onclick: async () => {
+              await api('DELETE', `/api/jobs/${job.id}/clips?n=${s.n}`);
+              toast(`Clip removed from scene ${s.n}`);
+              route();
+            } }, 'Remove clip')),
         ),
       );
     })));
@@ -677,6 +698,9 @@ async function jobView(id) {
       body.push(scriptEditor(d));
       break;
     case 'approved':
+      if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
+      body.push(musicBox(d));
+      body.push(clipBox(d));
       body.push(renderSection(d, { canAttach: true }));
       body.push(
         h('details', { style: 'margin-top:28px' },
@@ -880,10 +904,493 @@ function assistantView() {
   );
 }
 
+// ---------- your own files: opening recording, music, scene images ----------
+
+async function sendMedia(jobId, kind, file, n) {
+  const ext = (file.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+  const q = new URLSearchParams({ kind, ext, ...(n ? { n: String(n) } : {}) });
+  const res = await fetch(`/api/jobs/${jobId}/media?${q}`, { method: 'POST', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+async function dropMedia(jobId, kind, n) {
+  const q = new URLSearchParams({ kind, ...(n ? { n: String(n) } : {}) });
+  return api('DELETE', `/api/jobs/${jobId}/media?${q}`);
+}
+
+// A button that opens a file picker and uploads the file.
+function pickButton(label, accept, onFile, cls = '') {
+  const input = h('input', { type: 'file', accept, class: 'file', tabindex: '-1', 'aria-hidden': 'true' });
+  const btn = h('button', { type: 'button', class: cls, onclick: () => input.click() }, label);
+  input.addEventListener('change', async () => {
+    const f = input.files[0];
+    input.value = '';
+    if (!f) return;
+    btn.disabled = true;
+    const was = btn.textContent;
+    btn.textContent = 'Uploading…';
+    try {
+      await onFile(f);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = was;
+    }
+  });
+  return h('span', { class: 'pick' }, btn, input);
+}
+
+const AUDIO_TYPES = 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp';
+
+function musicBox(d) {
+  const m = d.media?.music;
+  return h('section', { class: 'opening-box music-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Background music' }),
+      m ? h('span', { class: 'chip uploaded', text: 'Under the whole video' }) : h('span', { class: 'chip', text: 'None' })),
+    h('p', { class: 'meta', text: 'An mp3 or similar, played softly under the narration and dipping when the voice speaks. Use music you may monetize: your own, or a track from the YouTube Audio Library. Never the song itself.' }),
+    m && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${m}?v=${Date.now()}` }),
+    h('div', { class: 'row' },
+      pickButton(m ? 'Replace music' : 'Add music', AUDIO_TYPES, async (f) => {
+        await sendMedia(d.job.id, 'music', f);
+        toast('Music added. Render again to hear it in the video.');
+        route();
+      }, m ? '' : 'primary'),
+      m && h('button', { class: 'quiet danger', onclick: async () => {
+        await dropMedia(d.job.id, 'music');
+        toast('Music removed');
+        route();
+      } }, 'Remove')),
+  );
+}
+
+// Cut a piece out of audio you may use, for the whole video or one scene.
+function clipBox(d) {
+  const id = d.job.id;
+  const sources = d.media?.sources ?? [];
+  const scenes = d.local?.scenes ?? [];
+  const upload = pickButton(sources.length ? 'Upload another' : 'Upload audio to clip from', AUDIO_TYPES, async (f) => {
+    const name = f.name.replace(/\.[^.]+$/, '');
+    const ext = (f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'bin';
+    const res = await fetch(`/api/jobs/${id}/media?${new URLSearchParams({ kind: 'clip-source', ext, name })}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    toast('Uploaded. Pick the start and end.');
+    route();
+  }, sources.length ? '' : 'primary');
+  const parts = [
+    h('h2', { text: 'Clip music' }),
+    h('p', { class: 'meta', text: 'Upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed song), then cut the piece you want.' }),
+  ];
+  if (!sources.length) return h('section', { class: 'opening-box clip-box' }, ...parts, h('div', { class: 'row' }, upload));
+
+  const pick = h('select', { 'aria-label': 'Audio to clip from' }, sources.map((x) => h('option', { value: x.id, text: x.name })));
+  const audio = h('audio', { controls: true, preload: 'metadata' });
+  const setSrc = () => { audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`; };
+  pick.addEventListener('change', setSrc);
+  setSrc();
+  const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+  const field = (label) => {
+    const input = h('input', { type: 'number', min: '0', step: '0.1', value: '0', 'aria-label': `${label} in seconds` });
+    const now = h('button', { type: 'button', class: 'quiet small', onclick: () => { input.value = audio.currentTime.toFixed(1); show(); } }, 'Set from player');
+    return { input, el: h('label', { class: 'clip-field' }, h('span', { text: `${label} (s)` }), input, now) };
+  };
+  const st = field('Start'), en = field('End');
+  const len = h('span', { class: 'meta' });
+  const show = () => {
+    const a = Number(st.input.value), b = Number(en.input.value);
+    len.textContent = b > a ? `${fmt(a)} to ${fmt(b)}, ${(b - a).toFixed(1)} s` : 'Set an end after the start';
+  };
+  st.input.addEventListener('input', show);
+  en.input.addEventListener('input', show);
+  audio.addEventListener('loadedmetadata', () => { if (Number(en.input.value) === 0) { en.input.value = Math.min(audio.duration, 15).toFixed(1); show(); } });
+  let stopAt = null;
+  audio.addEventListener('timeupdate', () => { if (stopAt != null && audio.currentTime >= stopAt) { audio.pause(); stopAt = null; } });
+  const play = h('button', { type: 'button', onclick: () => {
+    audio.currentTime = Number(st.input.value);
+    stopAt = Number(en.input.value);
+    audio.play();
+  } }, 'Play the cut');
+
+  const where = h('select', { 'aria-label': 'Where the clip goes' },
+    h('option', { value: 'music', text: 'Background music, whole video (loops)' }),
+    scenes.map((sc) => h('option', { value: String(sc.n), text: `Under scene ${sc.n}: ${sc.narration.slice(0, 50)}…` })));
+  const vol = h('input', { type: 'range', min: '0.1', max: '1', step: '0.05', value: '0.5', 'aria-label': 'Clip volume' });
+  const volRow = h('label', { class: 'clip-field' }, h('span', { text: 'Volume under the voice' }), vol);
+  const syncVol = () => { volRow.hidden = where.value === 'music'; };
+  where.addEventListener('change', syncVol);
+  syncVol();
+  const use = h('button', { class: 'primary', onclick: async () => {
+    use.disabled = true;
+    try {
+      const scene = where.value !== 'music';
+      await api('POST', `/api/jobs/${id}/clips`, {
+        source: pick.value, start: Number(st.input.value), end: Number(en.input.value),
+        target: scene ? 'scene' : 'music', n: scene ? Number(where.value) : undefined, volume: Number(vol.value),
+      });
+      toast(scene ? `Clip set under scene ${where.value}. Render again to hear it.` : 'Clip set as background music. Render again to hear it.');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      use.disabled = false;
+    }
+  } }, 'Use this clip');
+  show();
+  return h('section', { class: 'opening-box clip-box' }, ...parts,
+    h('div', { class: 'row' }, pick, upload),
+    audio,
+    h('div', { class: 'row' }, st.el, en.el),
+    h('div', { class: 'row' }, play, len),
+    h('div', { class: 'row' }, where, volRow),
+    h('div', { class: 'row' }, use),
+    scenes.length === 0 && h('p', { class: 'meta', text: 'Render once to put clips under single scenes.' }),
+  );
+}
+
+// ---------- opening quote (after approval) ----------
+
+// The song's first lines, recited at the start of the video. Editable until
+// the video is made; render.py reads them from script.md.
+function openingBox(d) {
+  const o = d.parsed.opening ?? { song: '', composer: '', verse: [] };
+  const field = (label, value, attrs = {}) => {
+    const input = h('input', { type: 'text', value: value ?? '', ...attrs });
+    return [input, h('label', { class: 'opening-field' }, h('span', { class: 'label', text: label }), input)];
+  };
+  const [song, songField] = field('Song', o.song);
+  const [composer, composerField] = field('Composer', o.composer);
+  const [l1, l1Field] = field('First line, exactly as sung', o.verse[0], { placeholder: 'Leave both lines empty for no opening' });
+  const [l2, l2Field] = field('Second line (optional)', o.verse[1]);
+  const words = h('span', { class: 'meta' });
+  const count = () => {
+    const n = `${l1.value} ${l2.value}`.split(/\s+/).filter(Boolean).length;
+    words.textContent = n ? `${n} of 30 words` : 'No opening: the video starts with the story';
+    words.classList.toggle('over', n > 30);
+  };
+  for (const i of [l1, l2]) i.addEventListener('input', count);
+  count();
+  const save = h('button', { class: 'primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      await api('PUT', `/api/jobs/${d.job.id}/opening`, { song: song.value, composer: composer.value, verse: [l1.value, l2.value] });
+      toast(l1.value.trim() || l2.value.trim() ? 'Opening saved. The next render starts with it.' : 'Opening removed');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  } }, 'Save opening');
+  const player = h('div', { class: 'opening-preview' });
+  const status = h('span', { class: 'meta', 'aria-live': 'polite' });
+  const hear = h('button', { onclick: async () => {
+    if (!l1.value.trim() && !l2.value.trim()) {
+      toast('Type the song\'s first line in "First line, exactly as sung", then press Hear the opening.', true);
+      l1.focus();
+      return;
+    }
+    hear.disabled = true;
+    try {
+      // Save what's typed first, so the preview is what the render will say.
+      await api('PUT', `/api/jobs/${d.job.id}/opening`, { song: song.value, composer: composer.value, verse: [l1.value, l2.value] });
+      const t = await api('POST', `/api/jobs/${d.job.id}/opening/preview`, {});
+      status.textContent = 'Speaking in your voice…';
+      stream(t.id, (line) => (status.textContent = line.slice(0, 90)), (st, err) => {
+        hear.disabled = false;
+        if (st !== 'done') { status.textContent = err; return toast(err, true); }
+        status.textContent = 'Saved. This is how the video will start:';
+        const audio = h('audio', { controls: true, autoplay: true, src: `${t.url}?v=${Date.now()}` });
+        player.replaceChildren(audio);
+      });
+    } catch (err) {
+      hear.disabled = false;
+      toast(err.message, true);
+    }
+  } }, 'Hear the opening');
+  return h('section', { class: 'opening-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Opening' }),
+      o.verse.length ? h('span', { class: 'chip uploaded', text: 'Recited first' }) : h('span', { class: 'chip', text: 'Empty' })),
+    h('p', { class: 'meta', text: 'Up to two lines of the song, recited (not sung) in your voice before the story, then the song and its composer are said and written on the board. A short credited quote; type the lines yourself.' }),
+    h('div', { class: 'opening-grid' }, songField, composerField, l1Field, l2Field),
+    h('div', { class: 'row' }, save, hear, words),
+    status, player,
+    h('div', { class: 'own-voice' },
+      h('p', { class: 'label', text: d.media?.openingVoice ? 'The opening uses your recording' : 'Or use your own recording, sung or spoken' }),
+      d.media?.openingVoice && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${d.media.openingVoice}?v=${Date.now()}` }),
+      h('div', { class: 'row' },
+        pickButton(d.media?.openingVoice ? 'Replace recording' : 'Upload recording', AUDIO_TYPES, async (f) => {
+          await sendMedia(d.job.id, 'opening-voice', f);
+          toast('Your recording will open the video. Render again to use it.');
+          route();
+        }),
+        d.media?.openingVoice && h('button', { class: 'quiet danger', onclick: async () => {
+          await dropMedia(d.job.id, 'opening-voice');
+          toast('Back to the cloned voice for the opening');
+          route();
+        } }, 'Use the cloned voice')),
+      h('p', { class: 'meta', text: 'Record the lines on your phone (Voice Memos), AirDrop it here, and upload. Keep it to the two lines above. Sung, the melody is the composer\'s too: check the private upload in YouTube Studio before publishing.' })),
+  );
+}
+
+// ---------- voice ----------
+
+// Follow a task's log; onEnd gets "done" or "failed" and the error.
+function stream(taskId, onLine, onEnd) {
+  const es = new EventSource(`/api/tasks/${taskId}/stream`);
+  es.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'log') onLine(ev.line);
+    if (ev.type === 'end') {
+      es.close();
+      onEnd(ev.status, ev.error);
+    }
+  };
+  es.onerror = () => es.close();
+}
+
+const MAX_RECORD = 45;
+const recorder = { rec: null, stream: null, ctx: null, chunks: [], blob: null, type: '', timer: null, started: 0 };
+
+function stopMic() {
+  recorder.stream?.getTracks().forEach((t) => t.stop());
+  recorder.ctx?.close().catch(() => {});
+  clearInterval(recorder.timer);
+  Object.assign(recorder, { rec: null, stream: null, ctx: null, timer: null });
+}
+
+async function voiceView() {
+  const v = await api('GET', '/api/voice');
+  const progress = h('pre', { class: 'log voice-log', hidden: true, 'aria-live': 'polite' });
+
+  async function sendAudio(blob, ext, source) {
+    if (blob.size < 2000) return toast('That recording is empty. Check the microphone.', true);
+    progress.hidden = false;
+    progress.textContent = 'Sending the recording to this Mac…\n';
+    try {
+      const res = await fetch(`/api/voice/recordings?ext=${encodeURIComponent(ext)}&source=${source}`, { method: 'POST', headers: { 'Content-Type': blob.type || 'application/octet-stream' }, body: blob });
+      const t = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(t.error || `${res.status} ${res.statusText}`);
+      stream(t.id, (line) => { progress.textContent += `${line}\n`; progress.scrollTop = progress.scrollHeight; }, async (status, error) => {
+        await refresh();
+        if (status === 'done') {
+          toast(`Voice ${t.voice} is ready. Check its words, then hear a test.`);
+          recorder.blob = null;
+          route();
+        } else {
+          progress.textContent += `\n${error}\n`;
+          toast(`Could not prepare the voice: ${error}`, true);
+        }
+      });
+    } catch (err) {
+      progress.textContent += `${err.message}\n`;
+      toast(err.message, true);
+    }
+  }
+
+  // ---- record in the browser ----
+  const clock = h('span', { class: 'clock', text: '0:00' });
+  const level = h('span', { class: 'level' }, h('span', { class: 'fill' }));
+  const recBtn = h('button', { class: 'primary rec' }, 'Start recording');
+  const playback = h('div', { class: 'take', hidden: true });
+
+  function showTake() {
+    if (!recorder.blob) return void (playback.hidden = true);
+    const url = URL.createObjectURL(recorder.blob);
+    const secs = Math.round((recorder.duration ?? 0));
+    playback.hidden = false;
+    playback.replaceChildren(
+      h('audio', { controls: true, src: url }),
+      h('div', { class: 'row' },
+        h('button', { class: 'go', onclick: (e) => { e.target.disabled = true; sendAudio(recorder.blob, recorder.type.includes('mp4') ? 'm4a' : 'webm', 'browser'); } }, 'Make a voice from this take'),
+        h('button', { class: 'quiet', onclick: () => { recorder.blob = null; showTake(); } }, 'Discard'),
+        h('span', { class: 'meta', text: `${secs} s recorded` })),
+    );
+  }
+
+  async function start() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('This browser cannot record. Upload a file instead.', true);
+    try {
+      // No browser clean-up: noise suppression and auto gain make a cloned voice sound processed.
+      recorder.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    } catch (err) {
+      return toast(`No microphone: ${err.message}. Allow the microphone for this page, or upload a file.`, true);
+    }
+    const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+    recorder.rec = new MediaRecorder(recorder.stream, type ? { mimeType: type } : {});
+    recorder.type = recorder.rec.mimeType || type;
+    recorder.chunks = [];
+    recorder.rec.ondataavailable = (e) => e.data.size && recorder.chunks.push(e.data);
+    recorder.rec.onstop = () => {
+      recorder.duration = (Date.now() - recorder.started) / 1000;
+      recorder.blob = new Blob(recorder.chunks, { type: recorder.type.split(';')[0] || 'audio/webm' });
+      stopMic();
+      recBtn.textContent = 'Record again';
+      recBtn.classList.remove('live');
+      level.firstChild.style.width = '0';
+      showTake();
+    };
+    recorder.ctx = new AudioContext();
+    const an = recorder.ctx.createAnalyser();
+    an.fftSize = 1024;
+    recorder.ctx.createMediaStreamSource(recorder.stream).connect(an);
+    const buf = new Float32Array(an.fftSize);
+    const tick = () => {
+      if (!recorder.rec) return;
+      an.getFloatTimeDomainData(buf);
+      let peak = 0;
+      for (const x of buf) peak = Math.max(peak, Math.abs(x));
+      level.firstChild.style.width = `${Math.min(100, peak * 140)}%`;
+      level.classList.toggle('hot', peak > 0.95);
+      requestAnimationFrame(tick);
+    };
+    recorder.started = Date.now();
+    recorder.rec.start(250);
+    recBtn.textContent = 'Stop';
+    recBtn.classList.add('live');
+    playback.hidden = true;
+    recorder.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - recorder.started) / 1000);
+      clock.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+      if (s >= MAX_RECORD) recorder.rec?.stop();
+    }, 250);
+    tick();
+  }
+  recBtn.addEventListener('click', () => (recorder.rec ? recorder.rec.stop() : start()));
+  showTake();
+
+  // ---- upload a file ----
+  const file = h('input', { type: 'file', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp', id: 'voice-file', class: 'file', onchange: (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const ext = (f.name.split('.').pop() || 'audio').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5) || 'audio';
+    sendAudio(f, ext, 'upload');
+    e.target.value = '';
+  } });
+
+  // ---- how every narration is told: style, seed, names ----
+  const styleIn = h('input', { type: 'text', value: v.style ?? '', maxlength: '200', placeholder: 'Empty: as in your recording', 'aria-label': 'Delivery hint' });
+  const STYLES = ['con energía, alegre, contando una historia en una parranda', 'cálido y cercano, como contándole a un amigo', 'pausado y emotivo'];
+  const saveSettings = async (patch, msg) => {
+    try { await api('PUT', '/api/voice/settings', patch); toast(msg); route(); } catch (err) { toast(err.message, true); }
+  };
+  const rows = h('div', { class: 'say-rows' });
+  const addRow = (word = '', sayAs = '') => rows.append(h('div', { class: 'row say-row' },
+    h('input', { type: 'text', value: word, placeholder: 'Name as written', 'aria-label': 'Word' }),
+    h('input', { type: 'text', value: sayAs, placeholder: 'How to write it so it sounds right', 'aria-label': 'Say it as' }),
+    h('button', { type: 'button', class: 'quiet small', 'aria-label': 'Remove', onclick: (e) => e.currentTarget.parentElement.remove() }, '×')));
+  for (const [k, val] of Object.entries(v.pronunciations ?? {})) addRow(k, val);
+  if (!Object.keys(v.pronunciations ?? {}).length) addRow();
+  const settings = v.active && h('section', { class: 'voice-in narration-settings' },
+    h('h2', { text: 'How it is told' }),
+    v.engine === 'voxcpm2' && h('div', { class: 'grid-tight' },
+      h('label', { class: 'label', text: 'Delivery hint (VoxCPM2): tried with every test and render' }),
+      h('div', { class: 'row' }, styleIn,
+        h('button', { onclick: () => saveSettings({ style: styleIn.value }, styleIn.value.trim() ? 'Hint saved for new renders' : 'Hint removed') }, 'Save hint')),
+      h('div', { class: 'row' }, STYLES.map((t) => h('button', { type: 'button', class: 'quiet small', onclick: () => { styleIn.value = t; } }, t)))),
+    h('p', { class: 'meta', text: v.seed != null
+      ? `Seed ${v.seed} is kept: every scene starts from it, so the voice stays the same through the video.`
+      : 'No seed kept yet: each test draws a new one. When a test sounds right, keep its seed.' }),
+    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; tests draw new ones') }, 'Forget the seed')),
+    h('label', { class: 'label', text: 'How to say names: numbers and dates are already read out in words' }),
+    rows,
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'quiet small', onclick: () => addRow() }, 'Add a name'),
+      h('button', { onclick: async () => {
+        const words = [...rows.querySelectorAll('.say-row')].map((r) => { const [w, x] = r.querySelectorAll('input'); return { word: w.value, say: x.value }; });
+        try { await api('PUT', '/api/voice/pronunciations', { words }); toast('Names saved'); } catch (err) { toast(err.message, true); }
+      } }, 'Save names')),
+    h('p', { class: 'meta', text: 'Write a name the way it should sound, for example Wilfran as Uílfran. Test it with the name in the test sentence.' }),
+  );
+
+  // ---- the voices made so far ----
+  function voiceCard(x) {
+    const words = h('textarea', { rows: 4, 'aria-label': `What ${x.name} says` }, x.text);
+    const saveWords = h('button', { class: 'quiet', onclick: async () => {
+      try {
+        await api('PUT', `/api/voice/${x.name}/text`, { text: words.value });
+        toast('Words saved');
+      } catch (err) { toast(err.message, true); }
+    } }, 'Save words');
+    const say = h('textarea', { rows: 3, 'aria-label': 'Test sentence' }, x.test?.text ?? v.testText);
+    const testLog = h('p', { class: 'meta', 'aria-live': 'polite' });
+    const runTest = (newSeed) => async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        if (words.value.trim() !== x.text) await api('PUT', `/api/voice/${x.name}/text`, { text: words.value });
+        const t = await api('POST', `/api/voice/${x.name}/test`, { text: say.value, newSeed, ...(x.active ? { style: styleIn.value } : {}) });
+        testLog.textContent = 'Starting…';
+        stream(t.id, (line) => (testLog.textContent = line), async (status, error) => {
+          btn.disabled = false;
+          if (status === 'done') { toast('Test ready. Press play.'); route(); }
+          else { testLog.textContent = error; toast(error, true); }
+        });
+      } catch (err) { btn.disabled = false; toast(err.message, true); }
+    };
+    const testBtn = h('button', { class: 'primary', onclick: runTest(false) }, x.test ? 'Hear it again' : 'Hear a test');
+    const newSeedBtn = x.active && h('button', { onclick: runTest(true), title: 'Same words, a different take of your voice' }, 'Try a new seed');
+    const keep = x.active && x.test?.seed != null && x.test.seed !== v.seed && h('button', { class: 'go small', onclick: () => saveSettings({ seed: x.test.seed }, `Seed ${x.test.seed} kept: renders will sound like this test`) }, `Keep this take (seed ${x.test.seed})`);
+    const useBtn = h('button', { class: 'go', onclick: async () => {
+      if (!(await confirmBox(`Narrate with ${x.name}?`, 'New renders on this channel will speak in this voice. Videos already rendered keep theirs.', 'Use this voice'))) return;
+      try {
+        await api('POST', `/api/voice/${x.name}/use`, {});
+        await refresh();
+        toast(`New renders will use ${x.name}`);
+        route();
+      } catch (err) { toast(err.message, true); }
+    } }, 'Use for narration');
+
+    return h('article', { class: `voice-card${x.active ? ' active' : ''}` },
+      h('div', { class: 'row between' },
+        h('h3', { text: x.name }),
+        x.active ? h('span', { class: 'chip uploaded', text: 'Narrating new videos' }) : useBtn),
+      h('p', { class: 'meta', text: `${x.seconds ?? '?'} s kept${x.source ? `, ${x.source === 'upload' ? 'uploaded file' : 'recorded here'}` : ''}, ${ago(x.createdAt)}` }),
+      h('div', { class: 'pair' },
+        h('div', {}, h('p', { class: 'label', text: 'Reference' }), h('audio', { controls: true, preload: 'none', src: `/voice-files/${x.name}.wav` })),
+        h('div', {}, h('p', { class: 'label', text: 'Test' }), x.test ? h('audio', { controls: true, preload: 'none', src: x.test.url }) : h('p', { class: 'meta', text: 'No test yet' }),
+          x.test?.seed != null && h('p', { class: 'meta', text: `Seed ${x.test.seed}${x.test.style ? `, hint "${x.test.style}"` : ''}${x.test.seed === v.seed ? ', kept' : ''}` }), keep)),
+      h('label', { class: 'label', text: 'What the reference says, word for word' }), words,
+      h('div', { class: 'row' }, saveWords, x.fullText && x.fullText !== x.text && h('span', { class: 'meta', text: 'Only the first sentences were kept: 6 to 14 seconds clone best.' })),
+      h('label', { class: 'label', text: 'Test sentence' }), say,
+      h('div', { class: 'row' }, testBtn, newSeedBtn, testLog),
+    );
+  }
+
+  return h('div', { class: 'voice view-enter' },
+    h('h1', { text: 'Voice' }),
+    h('p', { class: 'lede', text: `The narration voice for ${state.channel}. Record yourself here or upload a recording from your phone. This Mac keeps 6 to 14 seconds of clear speech, writes down the words, and learns the voice from them. Nothing leaves this Mac.` }),
+    !v.ready && h('p', { class: 'error', text: `The voice tools are not installed: no Python at ${v.python}. Set them up with docs/mac-mini-local.md, "A voice in another language", then reload.` }),
+    h('div', { class: 'voice-grid' },
+      h('section', { class: 'voice-in' },
+        h('h2', { text: 'Record here' }),
+        h('p', { class: 'meta', text: 'Read this out loud, with the energy you would use telling it to a friend. Or tell a story of your own; the words are written down for you.' }),
+        h('blockquote', { class: 'read-aloud', text: v.paragraph }),
+        h('div', { class: 'row' }, recBtn, clock, level),
+        h('p', { class: 'meta', text: `Quiet room, mouth a hand's width from the mic. Stops by itself after ${MAX_RECORD} s.` }),
+        playback),
+      h('section', { class: 'voice-in' },
+        h('h2', { text: 'Upload from your phone' }),
+        h('p', { class: 'meta', text: 'Record with the phone\'s voice recorder (Voice Memos on iPhone), send it to this Mac with AirDrop, WhatsApp or email, then pick the file. Any common format works: m4a, mp3, wav, ogg, opus.' }),
+        h('div', { class: 'row' }, file, h('label', { class: 'button', for: 'voice-file', text: 'Choose a recording' })))),
+    progress,
+    settings,
+    h('h2', { class: 'voices-head', text: v.voices.length ? 'Voices' : 'No voices yet' }),
+    v.voices.length ? h('div', { class: 'voices' }, v.voices.map(voiceCard)) : h('p', { class: 'empty', text: 'Make one above. It shows up here with a test you can listen to before using it.' }),
+  );
+}
+
 // ---------- routing ----------
 
 async function route() {
   window.onbeforeunload = null;
+  if (!location.hash.startsWith('#/voice') && recorder.rec) {
+    recorder.rec.stop();
+    stopMic();
+  }
   const [, page, arg] = location.hash.split('/');
   const active = page === 'job' ? 'board' : page || 'board';
   for (const a of document.querySelectorAll('[data-nav]')) {
@@ -895,6 +1402,7 @@ async function route() {
     let node;
     if (page === 'job' && arg) node = await jobView(arg);
     else if (page === 'assistant') node = assistantView();
+    else if (page === 'voice') node = await voiceView();
     else if (page === 'activity') node = activityView(arg);
     else node = boardView();
     view.replaceChildren(node);
@@ -918,6 +1426,6 @@ route();
 setInterval(() => {
   if (document.hidden || document.activeElement?.tagName === 'TEXTAREA' || document.activeElement?.classList.contains('filter-input')) return;
   refresh().then(() => {
-    if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity')) route();
+    if (!location.hash.startsWith('#/job/') && !location.hash.startsWith('#/assistant') && !location.hash.startsWith('#/activity') && !location.hash.startsWith('#/voice')) route();
   }).catch(() => {});
 }, 15000);

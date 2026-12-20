@@ -7,6 +7,7 @@ The end-to-end test also needs whiteboard-animator and ffmpeg; it is skipped
 without them.
 """
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -148,6 +149,282 @@ class FakeDrawer:
         d.ellipse((260, 60, 380, 180), outline="black", width=6)
         d.line((320, 180, 320, 290), fill="black", width=6)
         im.save(out)
+
+
+class VoiceWindow(unittest.TestCase):
+    """voice_prep.pick_window: which stretch of a recording becomes the reference."""
+
+    def words(self, text, step=0.5):
+        return [{"word": w, "start": i * step, "end": i * step + 0.4} for i, w in enumerate(text.split())]
+
+    def test_ends_at_a_sentence_inside_the_limit(self):
+        import voice_prep
+
+        w = self.words("Ajá compadre siéntese que le voy a echar el cuento. Yo me crie oyendo vallenato en la terraza de mi casa con la radio prendida desde temprano y", step=0.7)
+        i, j = voice_prep.pick_window(w, max_s=14)
+        self.assertEqual((i, j), (0, 10))
+        self.assertTrue(w[j - 1]["word"].endswith("."))
+
+    def test_without_punctuation_it_cuts_at_the_longest_pause(self):
+        import voice_prep
+
+        w = self.words(" ".join(f"w{k}" for k in range(40)))
+        for later in w[16:]:  # a breath after word 15 (6.4 s in)
+            later["start"] += 0.6
+            later["end"] += 0.6
+        self.assertEqual(voice_prep.pick_window(w, max_s=14), (0, 16))
+
+    def test_with_no_pause_it_keeps_what_fits(self):
+        import voice_prep
+
+        w = self.words(" ".join(f"w{k}" for k in range(60)))
+        i, j = voice_prep.pick_window(w, max_s=14)
+        self.assertLessEqual(w[j - 1]["end"] - w[0]["start"], 14)
+        self.assertEqual(j, 28)
+
+    def test_short_recordings_are_kept_whole(self):
+        import voice_prep
+
+        w = self.words("Hola, soy de Pivijay.")
+        self.assertEqual(voice_prep.pick_window(w), (0, 4))
+        self.assertEqual(voice_prep.pick_window([]), (0, 0))
+
+
+class Opening(unittest.TestCase):
+    """"## Opening": a short quote of the song, recited first and credited on the board."""
+
+    MD = "# T\n\n## Opening\n<!-- help -->\nSong: Una hoja en blanco\nComposer: Wilfran Castillo\n> primera línea\n> segunda línea\n\n## Script\nHola.\n"
+
+    def test_read_with_the_script(self):
+        o = render.read_script_md(self.MD)["opening"]
+        self.assertEqual(o, {"song": "Una hoja en blanco", "composer": "Wilfran Castillo", "verse": ["primera línea", "segunda línea"]})
+        self.assertEqual(render.opening_narration(o, "es"), "primera línea, segunda línea. Una hoja en blanco, de Wilfran Castillo.")
+        self.assertEqual(render.opening_narration(o, "en"), "primera línea, segunda línea. Una hoja en blanco, by Wilfran Castillo.")
+
+    def test_empty_template_means_no_opening(self):
+        md = self.MD.replace("> primera línea\n> segunda línea\n", "> \n").replace("Wilfran Castillo", "")
+        self.assertIsNone(render.read_script_md(md)["opening"])
+        self.assertIsNone(render.read_script_md("# T\n## Script\nHola.")["opening"])
+
+    def test_long_or_uncredited_quotes_stop_the_render(self):
+        with self.assertRaises(SystemExit):
+            render.read_script_md(self.MD.replace("> segunda línea\n", "> segunda línea\n> tercera\n"))
+        with self.assertRaises(SystemExit):
+            render.read_script_md(self.MD.replace("Composer: Wilfran Castillo", "Composer:"))
+
+    def test_caption_writes_in_the_empty_bottom_third(self):
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "scene_01.png"
+            img = np.full((720, 1280, 3), 255, np.uint8)
+            img[100:400, 400:800] = 0  # the accordion
+            img[600:640, 100:200] = 0  # a stray mark in the bottom third
+            Image.fromarray(img).save(png)
+            render.caption(png, "Una hoja en blanco", "Wilfran Castillo")
+            out = np.asarray(Image.open(png).convert("L"))
+            self.assertTrue((out[100:400, 400:800] == 0).all(), "the drawing above is kept")
+            bottom = out[int(720 * 0.70):]
+            self.assertTrue(0.005 < (bottom < 128).mean() < 0.3, "letters were written")
+            self.assertTrue((out[600:640, 100:200] > 128).mean() > 0.9, "the stray mark is wiped")
+            self.assertTrue(render.pixel_check(png)[0])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class MusicMix(unittest.TestCase):
+    def test_music_goes_under_the_voice_for_the_whole_video(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+            run("-f", "lavfi", "-i", "color=white:s=320x180:d=6", "-f", "lavfi", "-i", "sine=f=220:d=6", "-shortest",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(t / "voice.mp4"))
+            run("-f", "lavfi", "-i", "sine=f=660:d=2", "-c:a", "aac", str(t / "music.m4a"))  # shorter: it loops
+            render.mix_music(t / "voice.mp4", t / "music.m4a", t / "out.mp4")
+            probe = subprocess.run([ff.replace("ffmpeg", "ffprobe"), "-v", "error", "-show_entries", "stream=codec_type:format=duration",
+                                    "-of", "json", str(t / "out.mp4")], capture_output=True, text=True)
+            info = json.loads(probe.stdout)
+            self.assertAlmostEqual(float(info["format"]["duration"]), 6.0, delta=0.3)
+            self.assertEqual(sorted(x["codec_type"] for x in info["streams"]), ["audio", "video"])
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class SceneClips(unittest.TestCase):
+    def test_a_clip_plays_from_its_scene_start_and_stops_at_its_end(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+            # 6 s of silence as the "voice", so only the clip makes sound
+            run("-f", "lavfi", "-i", "color=white:s=320x180:d=6", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo", "-t", "6",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(t / "voice.mp4"))
+            (t / "clips").mkdir()
+            run("-f", "lavfi", "-i", "sine=f=660:d=10", "-c:a", "aac", str(t / "clips" / "a.m4a"))
+            scenes = [{"n": 1}, {"n": 2, "clip": {"file": "clips/a.m4a", "volume": 1}}, {"n": 3}]
+            clips = render.scene_clips(t, scenes, [2.0, 2.0, 2.0])
+            self.assertEqual([(c[1], c[2]) for c in clips], [(2.0, 2.0)])
+            render.mix_music(t / "voice.mp4", None, t / "out.mp4", clips=clips)
+            def loud(ss):
+                r = subprocess.run([ff, "-hide_banner", "-ss", str(ss), "-t", "1", "-i", str(t / "out.mp4"), "-af", "volumedetect", "-f", "null", "-"],
+                                   capture_output=True, text=True)
+                return float(re.search(r"mean_volume: (-?[\d.]+|-inf)", r.stderr).group(1).replace("-inf", "-200"))
+            self.assertLess(loud(0.5), -60, "scene 1 is quiet")
+            self.assertGreater(loud(2.5), -40, "scene 2 has the clip")
+            self.assertLess(loud(4.8), -60, "scene 3 is quiet again")
+
+
+class SpokenSpanish(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).parent))
+        import tts_clone
+        self.t = tts_clone
+
+    def test_numbers_and_dates_in_words(self):
+        say = self.t.spoken_es
+        self.assertEqual(say("en 1997"), "en mil novecientos noventa y siete")
+        self.assertEqual(say("el 21 de mayo de 2024"), "el veintiuno de mayo de dos mil veinticuatro")
+        self.assertEqual(say("21 años y 1 canción"), "veintiún años y una canción")
+        self.assertEqual(say("1 día"), "un día")
+        self.assertEqual(say("el 45%"), "el cuarenta y cinco por ciento")
+        self.assertEqual(say("1.000.000 de copias"), "un millón de copias")
+        self.assertEqual(say("2,5 minutos"), "dos coma cinco minutos")
+        self.assertEqual(say("el 1º de mayo"), "el primero de mayo")
+        self.assertEqual(say("100 y 101"), "cien y ciento uno")
+
+    def test_names_and_abbreviations(self):
+        say = self.t.spoken_es
+        self.assertEqual(say("El Dr. Pérez y Wilfran", {"wilfran": "Uílfran"}), "El doctor Pérez y Uílfran")
+        self.assertEqual(say("Pues No. Esa canción"), "Pues No. Esa canción", "a plain No. is not an abbreviation")
+        self.assertEqual(say("Wilfrancito", {"Wilfran": "Uílfran"}), "Wilfrancito", "whole words only")
+
+    def test_whisper_digits_match_words(self):
+        self.assertEqual(self.t.match(self.t.spoken_es("grabada en 1997"), self.t.spoken_es("grabada en mil novecientos noventa y siete")), 1.0)
+
+    def test_names_file_next_to_the_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pronunciation.json").write_text(json.dumps({"Oñate": "Oñáte"}))
+            self.assertEqual(self.t.load_say({"ref_audio": str(Path(tmp) / "v.wav")}), {"Oñate": "Oñáte"})
+            self.assertEqual(self.t.load_say({"ref_audio": str(Path(tmp) / "v.wav"), "say": {"a": "b"}}), {"a": "b"})
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_mastering_chain_runs_and_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "in.wav", Path(tmp) / "out.wav"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=3,volume=0.05", str(src)], check=True)
+            self.t.level(src, out, -23)
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True)
+            lufs = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)[-1])
+            self.assertAlmostEqual(lufs, -23, delta=1.5)
+            with wave.open(str(out)) as w:
+                self.assertEqual((w.getframerate(), w.getnchannels()), (24000, 1))
+
+
+class ReuseScenes(unittest.TestCase):
+    def test_kept_scenes_move_to_their_new_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            for n in (1, 2, 3):
+                (work / f"scene_{n:02d}.png").write_text(f"png{n}")
+                (work / f"scene_{n:02d}.wav").write_text(f"wav{n}")
+            # an opening is added first; old scene 2 was edited, 1 and 3 are kept
+            scenes = [{"n": 1, "was": None}, {"n": 2, "was": 1}, {"n": 3, "was": None}, {"n": 4, "was": 3}]
+            render.reuse_scene_files(work, scenes)
+            self.assertEqual(sorted(f.name for f in work.iterdir()), ["scene_02.png", "scene_02.wav", "scene_04.png", "scene_04.wav"])
+            self.assertEqual((work / "scene_02.png").read_text(), "png1")
+            self.assertEqual((work / "scene_04.wav").read_text(), "wav3")
+            self.assertTrue(all("was" not in sc for sc in scenes))
+
+
+class CloneText(unittest.TestCase):
+    """tts_clone: what the voice is given to read, and how a take is scored."""
+
+    def test_exclamations_are_spoken_plainly(self):
+        import tts_clone
+
+        self.assertEqual(tts_clone.calm("¡Ajá, compadre, póngale cuidado a esta! Pues no."), "Ajá, compadre, póngale cuidado a esta. Pues no.")
+        self.assertEqual(tts_clone.calm("¡Qué vaina!!"), "Qué vaina.")
+
+    def test_the_right_name_scores_higher(self):
+        import tts_clone
+
+        text = "Casi todo el mundo cree que la compuso Omar Geles."
+        good = tts_clone.match("casi todo el mundo cree que la compuso Omar Geles", text)
+        bad = tts_clone.match("casi todo el mundo cree que la compuso Omar Rielles", text)
+        self.assertGreater(good, 0.97)
+        self.assertLess(bad, good)
+
+
+class CloneTrim(unittest.TestCase):
+    """tts_clone.find_start: where the new text begins after a repeated reference tail."""
+
+    def words(self, text, t0=0.0):
+        return [{"word": w, "start": t0 + i * 0.4, "end": t0 + i * 0.4 + 0.3} for i, w in enumerate(text.split())]
+
+    def test_cuts_repeated_reference_tail(self):
+        import tts_clone
+
+        heard = self.words("Un amigo que se fue. Bienvenidos a Vallenatos de mi Tierra.")
+        self.assertAlmostEqual(tts_clone.find_start(heard, "Bienvenidos a Vallenatos de mi Tierra."), 2.0)
+
+    def test_nothing_to_cut_when_it_starts_right(self):
+        import tts_clone
+
+        heard = self.words("La gota fría nació de una piqueria")
+        self.assertIsNone(tts_clone.find_start(heard, "La Gota Fría nació de una piqueria"))
+
+    def test_accents_and_case_do_not_matter(self):
+        import tts_clone
+
+        heard = self.words("compadres. Pero antes de contar quien gano")
+        self.assertAlmostEqual(tts_clone.find_start(heard, "Pero antes de contar quién ganó"), 0.4)
+
+    def test_no_cut_when_the_text_is_not_found(self):
+        import tts_clone
+
+        self.assertIsNone(tts_clone.find_start(self.words("algo totalmente distinto aquí"), "Bienvenidos a la parranda"))
+
+
+class CloneVoices(unittest.TestCase):
+    """render.clone_voices hands every scene to the helper in one call."""
+
+    def test_one_call_for_all_scenes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake = tmp / "fake_helper.py"
+            fake.write_text(
+                "import json, sys, wave\n"
+                "job = json.load(sys.stdin)\n"
+                "open(sys.argv[0] + '.job', 'w').write(json.dumps(job))\n"
+                "print('mlx-audio chatter')\n"
+                "for it in job['items']:\n"
+                "    with wave.open(it['out'], 'wb') as w:\n"
+                "        w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(b'\\0\\0' * 24000)\n"
+                "    print(json.dumps({'out': it['out'], 'seconds': 1.0, 'cut': 0.5, 'note': ', cut 0.5 s'}))\n"
+            )
+            ref = tmp / "ref.wav"
+            ref.write_bytes(b"RIFF")
+            (tmp / "ref.txt").write_text("Soy de Pivijay.\n")
+            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", tts_engine="voxcpm2", tts_takes=2, ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es")
+            real = render.CLONE_HELPER
+            render.CLONE_HELPER = fake
+            try:
+                render.clone_voices(a, [(1, "Hola.", tmp / "scene_01.wav"), (2, "Adiós.", tmp / "scene_02.wav")])
+            finally:
+                render.CLONE_HELPER = real
+            job = json.loads(Path(str(fake) + ".job").read_text())
+            self.assertEqual([i["text"] for i in job["items"]], ["Hola.", "Adiós."])
+            self.assertEqual(job["ref_text"], "Soy de Pivijay.")
+            self.assertEqual(job["lang"], "es")
+            self.assertEqual(job["engine"], "voxcpm2")
+            self.assertEqual(job["takes"], 2)
+            self.assertTrue((tmp / "scene_02.wav").exists())
+
+    def test_missing_reference_is_explained(self):
+        a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", ref_audio="/no/such.wav", ref_text="x", lang="es")
+        with self.assertRaises(SystemExit) as e:
+            render.clone_voices(a, [(1, "Hola.", Path("/tmp/x.wav"))])
+        self.assertIn("--ref-audio", str(e.exception))
 
 
 class DrawerSave(unittest.TestCase):

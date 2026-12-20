@@ -1305,3 +1305,72 @@ dialog.lightbox {
   .flow .draw { animation: none; stroke-dashoffset: 0; }
   .pulse, .magnet, .view-enter, .turn, .toast, .typing-dots i { animation: none; }
 }
+
+/* ---- voice ---- */
+.voice-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 22px; margin-top: 24px; }
+.voice-in {
+  display: grid; gap: 12px; align-content: start;
+  background: var(--board-tint); border: 1px solid var(--line); border-radius: var(--radius-card); padding: 20px;
+}
+.voice-in h2 { font-size: var(--step-1); }
+.read-aloud { margin: 4px 0; font: 520 var(--step-1)/1.6 var(--head); max-width: 52ch; border-left: 3px solid var(--blue); padding-left: 16px; color: var(--ink); }
+button.rec.live { background: var(--red); border-color: var(--red); color: #fff; }
+.clock { font: 600 var(--step-0) var(--mono); color: var(--ink-soft); min-width: 4ch; }
+.level { flex: 1; min-width: 120px; max-width: 260px; height: 8px; border-radius: 999px; background: var(--wall); overflow: hidden; }
+.level .fill { display: block; height: 100%; width: 0; background: var(--green); transition: width 60ms linear; }
+.level.hot .fill { background: var(--red); }
+.take { display: grid; gap: 10px; }
+.take audio, .voice-card audio { width: 100%; }
+.file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.file:focus-visible + .button { outline: 3px solid var(--blue); outline-offset: 2px; }
+label.button { cursor: pointer; }
+.voice-log { margin-top: 20px; max-height: 220px; min-height: 0; border-radius: var(--radius-card); }
+.voices-head { margin-top: 36px; font-size: var(--step-2); }
+.voices { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 18px; margin-top: 14px; }
+.voice-card {
+  display: grid; gap: 8px; align-content: start;
+  background: var(--board); border: 1px solid var(--line-strong); border-radius: var(--radius-card); padding: 18px;
+}
+.voice-card.active { border-color: var(--green); box-shadow: 0 0 0 3px var(--green-ring); }
+.voice-card h3 { font-size: var(--step-1); }
+.voice-card textarea {
+  font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px; resize: vertical; background: #fff; color: var(--ink);
+}
+.voice-card textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+.voice .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.voice .label { font-size: var(--step--1); font-weight: 650; color: var(--ink-soft); }
+.voice .meta { color: var(--ink-muted); font-size: var(--step--1); }
+@media (max-width: 860px) { .voice .pair { grid-template-columns: 1fr; } }
+
+/* ---- opening quote ---- */
+.opening-box {
+  display: grid; gap: 12px; margin-bottom: 24px; max-width: 900px;
+  background: var(--board-tint); border: 1px solid var(--line); border-left: 4px solid var(--blue);
+  border-radius: var(--radius-card); padding: 18px 20px;
+}
+.opening-box h2 { font-size: var(--step-1); }
+.opening-box .meta { color: var(--ink-muted); font-size: var(--step--1); }
+.opening-box .meta.over { color: var(--red); font-weight: 650; }
+.opening-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.opening-field { display: grid; gap: 4px; }
+.opening-field .label { font-size: var(--step--1); font-weight: 650; color: var(--ink-soft); }
+.opening-field input { font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 8px 10px; background: #fff; color: var(--ink); }
+.opening-field input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-ring); }
+@media (max-width: 860px) { .opening-grid { grid-template-columns: 1fr; } }
+.opening-preview audio { width: 100%; max-width: 520px; }
+
+/* ---- your own files ---- */
+.pick { display: inline-flex; }
+.own-voice { display: grid; gap: 8px; border-top: 1px dashed var(--line-strong); padding-top: 12px; margin-top: 4px; }
+.own-voice audio, .music-box audio { width: 100%; max-width: 520px; }
+.scene-tools { gap: 6px; }
+button.small { padding: 4px 10px; font-size: var(--step--1); }
+.clip-box audio { width: 100%; max-width: 620px; }
+.clip-field { display: inline-flex; align-items: center; gap: 8px; }
+.clip-field input[type=number] { width: 7em; }
+.clip-box select { max-width: 100%; }
+.narration-settings { display: grid; gap: 10px; margin-top: 18px; }
+.narration-settings input[type=text] { flex: 1 1 260px; min-width: 0; }
+.say-rows { display: grid; gap: 6px; }
+.say-row input { flex: 1 1 180px; }
+.grid-tight { display: grid; gap: 6px; }

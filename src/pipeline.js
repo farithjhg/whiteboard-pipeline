@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas } from './research.js';
 import { writeScript, estimateMinutes } from './scriptwriter.js';
-import { toMarkdown, fromMarkdown } from './review.js';
+import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { cleanMetadata, videoResource } from './youtube.js';
 
 function jobDir(cfg, id) {
@@ -25,7 +25,7 @@ export async function research(ctx, queries) {
   const created = ideas.map((v) =>
     store.create({
       source: { id: v.id, title: v.title, channelTitle: v.channelTitle, views: v.views, seconds: v.seconds, publishedAt: v.publishedAt, query: v.query },
-      research: { score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews },
+      research: { score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews, ...(v.mode ? { mode: v.mode, competitors: v.competitors } : {}) },
     }),
   );
   log(`${created.length} new ideas (${yt.searchCalls} of the 100 daily search.list calls used)`);
@@ -86,6 +86,8 @@ export function approve(ctx, id, { force = false } = {}) {
     );
   }
   if (!parsed.script) throw new Error(`The "## Script" section of ${path.relative(cfg.paths.root, file)} is empty`);
+  const opening = openingProblems(parsed.opening);
+  if (opening.length) throw new Error(`${path.relative(cfg.paths.root, file)}: ${opening.join('; ')}.`);
   const minutes = estimateMinutes(parsed.script, cfg.script.wordsPerMinute);
   const { unchecked, ...script } = parsed;
   const updated = store.update(id, { stage: 'approved', script, approvedBy: 'person', approvedAt: new Date(ctx.now()).toISOString() });

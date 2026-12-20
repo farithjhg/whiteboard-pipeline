@@ -5,9 +5,12 @@
 
 Steps, each saved under output/<id>/local/ so a re-run skips finished work:
   1. Split the "## Script" narration of script.md into scenes of a few sentences.
-     The narration is used word for word; the model never rewrites it.
+     The narration is used word for word; the model never rewrites it. An
+     optional "## Opening" quote of the song comes first, credited on the board.
   2. Ollama writes one drawing description per scene.
-  3. Ollama's Phonon voice reads each scene (scene_NN.wav).
+  3. Ollama's Phonon voice reads each scene (scene_NN.wav), or with --tts clone,
+     a cloned voice (VoxCPM2 or Qwen3-TTS) reads it in the voice of a short
+     recording (local/tts_clone.py).
   4. Z-Image Turbo (mflux, MLX) draws each scene (scene_NN.png).
   5. Each drawing is checked: a pixel test for a white background, then the
      Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
@@ -23,7 +26,10 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -37,6 +43,18 @@ STYLE = (
     "No shading, no gradients, no shadows, no paper texture, no frame or border, "
     "no photo realism. No text, letters, numbers or labels."
 )
+
+# --look color: an expressive editorial-marker look, ink outlines filled with
+# flat marker colour (the animator traces the lines, then brushes the colour in).
+COLOR_STYLE = (
+    "Expressive editorial marker illustration on a pure white background. Confident black ink outlines with "
+    "varied line weight, shapes filled with flat marker colors from a warm Caribbean palette: sunflower yellow, "
+    "coral red, turquoise, leaf green, warm tan and brown skin tones. Flat color fills with slight marker streaks, "
+    "a little cross-hatching for shadow, small accent strokes for motion and emphasis. Expressive characters with "
+    "big readable faces. One centered composition with generous empty white space around it. No background "
+    "scenery, no paper texture, no frame or border, no gradients, no photo realism. No text, letters or numbers."
+)
+LOOKS = {"sketch": STYLE, "color": COLOR_STYLE}
 
 DRAWINGS_SCHEMA = {
     "type": "object",
@@ -66,6 +84,7 @@ CHECK_SCHEMA = {
 }
 
 SAMPLE_RATE = 24_000  # Phonon: 16-bit mono PCM at 24 kHz
+CLONE_HELPER = Path(__file__).with_name("tts_clone.py")
 
 
 # ---------- script.md ----------
@@ -86,7 +105,152 @@ def read_script_md(text: str) -> dict:
     if "Script" not in sections:
         raise SystemExit('script.md has no "## Script" section')
     get = lambda k: "\n".join(sections.get(k, [])).strip()
-    return {"title": title, "script": get("Script"), "visual": get("Visual instructions")}
+    return {"title": title, "script": get("Script"), "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+
+
+# ---------- "## Opening": the song's first lines, recited ----------
+
+OPENING_MAX_LINES, OPENING_MAX_WORDS = 2, 30  # a quote, not a performance (src/review.js)
+OPENING_DRAWING = (
+    "A diatonic button accordion (round buttons on both ends, folded bellows, no piano keys) resting beside "
+    "an open songbook, with a few musical notes floating up. Keep everything in the upper two thirds of the "
+    "picture; the bottom third is completely empty white."
+)
+HAND_FONTS = [
+    "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
+    "/System/Library/Fonts/MarkerFelt.ttc",
+    "/System/Library/Fonts/Noteworthy.ttc",
+]
+
+
+def parse_opening(text: str) -> dict | None:
+    """{"song", "composer", "verse": [lines]} from the Opening section; None without verse lines."""
+    field = lambda k: (re.search(rf"^[ \t]*{k}:[ \t]*(.*)$", text, re.M | re.I) or [None, ""])[1].strip()
+    verse = [m.group(1).strip() for m in re.finditer(r"^\s*>\s?(.*)$", text, re.M) if m.group(1).strip()]
+    if not verse:
+        return None
+    o = {"song": field("Song"), "composer": field("Composer"), "verse": verse}
+    if len(verse) > OPENING_MAX_LINES or len(" ".join(verse).split()) > OPENING_MAX_WORDS:
+        raise SystemExit(f"## Opening quotes too much of the song: keep it to {OPENING_MAX_LINES} lines and {OPENING_MAX_WORDS} words")
+    if not o["song"] or not o["composer"]:
+        raise SystemExit('## Opening needs "Song:" and "Composer:" so the quote is credited')
+    return o
+
+
+def wav_seconds(path: Path) -> float:
+    with wave.open(str(path)) as w:
+        return w.getnframes() / w.getframerate()
+
+
+def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
+    """Lay music under the video's voice and write `out`.
+
+    `music` loops under the whole video, faded in and out. `clips` are
+    (file, start_seconds, length_seconds, volume): each plays from its scene's
+    start and is cut, with a short fade, when the scene ends. Everything is
+    pushed down (sidechain compression) while the voice speaks.
+    """
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                           capture_output=True, text=True, env=env)
+    length = float(probe.stdout.strip() or 0)
+    inputs, beds, parts = ["-i", str(video)], [], []
+    if music:
+        inputs += ["-stream_loop", "-1", "-i", str(music)]
+        parts.append(f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={max(0.0, length - 3):.2f}:d=3[m]")
+        beds.append("[m]")
+    for i, (f, at, dur, vol) in enumerate(clips or []):
+        k = len(inputs) // 2
+        inputs += ["-i", str(f)]
+        ms = int(at * 1000)
+        parts.append(f"[{k}:a]atrim=0:{dur:.2f},afade=t=out:st={max(0.0, dur - 0.6):.2f}:d=0.6,volume={vol},"
+                     f"aformat=channel_layouts=stereo,adelay={ms}|{ms}[c{i}]")
+        beds.append(f"[c{i}]")
+    if not beds:
+        shutil.copyfile(video, out)
+        return
+    bed = beds[0] if len(beds) == 1 else "[bed]"
+    if len(beds) > 1:
+        parts.append(f"{''.join(beds)}amix=inputs={len(beds)}:duration=longest:dropout_transition=0:normalize=0[bed]")
+    parts += [
+        "[0:a]asplit=2[v][key]",
+        f"{bed}[key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck]",
+        "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]",
+    ]
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
+                        "-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        raise SystemExit(f"Mixing the music failed: {r.stderr.strip()[-400:]}")
+
+
+def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
+    """(file, start, length, volume) for every scene with a music clip."""
+    out, at = [], 0.0
+    for sc, d in zip(scenes, durations):
+        c = sc.get("clip")
+        if c and (work / c["file"]).exists():
+            out.append((work / c["file"], at, d, float(c.get("volume", 0.5))))
+        at += d
+    return out
+
+
+def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
+    """Renumber kept scenes' files ("was" -> "n") and delete everything else.
+
+    Each scene's "was" is its old number, or None for a new scene.
+    """
+    staged = {}
+    for f in work.glob("scene_*.*"):
+        m = re.match(r"scene_(\d+)\.(png|wav)$", f.name)
+        tmp = f.with_name(f"_old_{f.name}")
+        f.rename(tmp)
+        if m:
+            staged[(int(m.group(1)), m.group(2))] = tmp
+    for sc in scenes:
+        was = sc.pop("was", None)
+        for ext in ("png", "wav"):
+            src = staged.pop((was, ext), None) if was else None
+            if src:
+                src.rename(work / f"scene_{sc['n']:02d}.{ext}")
+    for tmp in work.glob("_old_scene_*"):
+        tmp.unlink()
+
+
+def opening_narration(o: dict, lang: str) -> str:
+    """The lines as one recited passage, then the credit."""
+    lines = [l if l[-1] in ".,;:?!…" else l + ("," if i < len(o["verse"]) - 1 else ".") for i, l in enumerate(o["verse"])]
+    credit = f"{o['song']}, by {o['composer']}." if lang == "en" else f"{o['song']}, de {o['composer']}."
+    return " ".join(lines) + " " + credit
+
+
+def caption(png: Path, song: str, composer: str) -> None:
+    """Write the song and composer by hand in the bottom third of the drawing.
+
+    Done after the vision check, which rejects text in generated drawings.
+    whiteboard-animator then draws these letters like the rest.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    img = Image.open(png).convert("RGB")
+    w, h = img.size
+    d = ImageDraw.Draw(img)
+    font_path = next((f for f in HAND_FONTS if Path(f).exists()), None)
+
+    def fit(text: str, size: int):
+        while True:
+            f = ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size)
+            if d.textlength(text, font=f) <= w * 0.88 or size <= 12:
+                return f
+            size -= 2
+
+    top = int(h * 0.70)
+    d.rectangle([0, top, w, h], fill="white")  # the drawing was asked to leave this empty
+    title = fit(f"“{song}”", int(h * 0.085))
+    by = fit(composer, int(h * 0.05))
+    d.text((w / 2, top + h * 0.035), f"“{song}”", font=title, fill=(22, 27, 34), anchor="mt")
+    d.text((w / 2, top + h * 0.035 + title.size * 1.25), composer, font=by, fill=(31, 75, 184), anchor="mt")
+    img.save(png)
 
 
 def split_scenes(narration: str, target_words: int = 30, max_chars: int = 1500) -> list[str]:
@@ -210,16 +374,27 @@ class Ollama:
             pass
 
 
-def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str]) -> list[str]:
+def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
+                   look: str = "sketch", motifs: list[str] | None = None) -> list[str]:
     numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+    if look == "color":
+        how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
+               "a yellow shirt), so the scene reads at a glance. People are expressive cartoon characters with "
+               "clear emotions. ")
+    else:
+        how = "Do not describe colors. "
+    if motifs:
+        how += ("Whenever one of these appears, draw it exactly as described here:\n"
+                + "\n".join(f"- {m}" for m in motifs) + "\n")
     prompt = (
         f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
         "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
-        "scenes. No words, labels or numbers in the drawing. Do not describe style, colors of the "
-        f"background or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
+        f"scenes. Write every description in English, whatever the narration's language. {how}"
+        "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "
+        f"or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
     )
     for _ in range(2):
         out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA)
@@ -229,13 +404,15 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
 
 
-def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str) -> dict:
+def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str, look: str = "sketch") -> dict:
     img = base64.b64encode(png.read_bytes()).decode()
     q = (
         "This image is meant to be one scene of a whiteboard explainer video.\n"
         f"Narration during the scene: {narration}\nIntended drawing: {drawing}\n\n"
         "white_background: is the background plain pure white (no paper texture, gray, color or frame)?\n"
-        "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n"
+        + ("line_art: is everything drawn as a flat illustration, ink outlines with flat marker color fills, with no "
+           "photographic, metallic or 3D-rendered object? Color fills are fine.\n" if look == "color" else
+           "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n") +
         "matches_scene: would a viewer recognize the main subject of the intended drawing while hearing the "
         "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
         "or missing decoration, or a different arrangement is fine and still counts as true.\n"
@@ -269,6 +446,43 @@ class Drawer:
         image.save(str(out), overwrite=True)
 
 
+# ---------- cloned voice (mlx-audio, in its own Python) ----------
+
+def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
+    """Narrate (n, text, wav) items in the --ref-audio voice with local/tts_clone.py."""
+    python = Path(os.path.expanduser(a.tts_python))
+    if not python.exists():
+        raise SystemExit(f"No Python at {python}. Create it (docs/mac-mini-local.md, \"A voice in another language\") or pass --tts-python.")
+    if not a.ref_audio or not Path(a.ref_audio).exists():
+        raise SystemExit("--tts clone needs --ref-audio: a WAV of the voice to use")
+    if not a.ref_text:
+        raise SystemExit("--tts clone needs --ref-text: what --ref-audio says, word for word")
+    ref_text = Path(a.ref_text).read_text().strip() if a.ref_text.endswith(".txt") and Path(a.ref_text).exists() else a.ref_text
+    job = {
+        "engine": getattr(a, "tts_engine", "qwen3"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
+        "seed": getattr(a, "tts_seed", None), "style": getattr(a, "tts_style", None),
+        "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
+        "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
+    }
+    names = {str(wav.resolve()): n for n, _, wav in items}
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
+    print(f"Narrating {len(items)} scenes in the cloned voice ({getattr(a, 'tts_engine', 'qwen3')}, {a.tts_model or 'default model'})...")
+    proc = subprocess.Popen([str(python), str(CLONE_HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    proc.stdin.write(json.dumps(job))
+    proc.stdin.close()
+    for line in proc.stdout:
+        if not line.startswith("{"):
+            continue  # mlx-audio's own progress output
+        r = json.loads(line)
+        print(f"  voice {names.get(r['out'], 0):02d}: {r['seconds']:.1f} s{r.get('note', '')}")
+    err = proc.stderr.read()
+    if proc.wait() != 0:
+        for _, _, wav in items:  # a half-written clip would be reused next run
+            if wav.exists() and wav.stat().st_size < 1000:
+                wav.unlink()
+        raise SystemExit(f"tts_clone.py failed:\n{err[-1500:]}")
+
+
 # ---------- main ----------
 
 def main(argv: list[str] | None = None) -> None:
@@ -278,16 +492,29 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--model", default="gemma4:31b", help="Ollama model for drawing prompts and checks (needs image input)")
     ap.add_argument("--voice-model", default="phonon")
     ap.add_argument("--voice", default=None, help="a voice from `ollama show phonon`, e.g. Hugh; default: the model's own")
+    ap.add_argument("--tts", default="phonon", choices=["phonon", "clone"], help="clone: speak in the voice of --ref-audio (Qwen3-TTS, any language)")
+    ap.add_argument("--tts-python", default="~/wbp-tts/bin/python", help="--tts clone: the Python that has mlx-audio")
+    ap.add_argument("--tts-engine", default="qwen3", choices=["qwen3", "voxcpm2"], help="--tts clone: voxcpm2 keeps more of the speaker's accent")
+    ap.add_argument("--tts-model", default=None, help="--tts clone: model repo; default depends on --tts-engine")
+    ap.add_argument("--tts-takes", type=int, default=1, help="--tts clone: takes per scene; the one Whisper understands best is kept")
+    ap.add_argument("--tts-seed", type=int, default=None, help="--tts clone: the same seed for every scene keeps the voice steady (wbp ui, Voice page)")
+    ap.add_argument("--tts-style", default=None, help="--tts clone, voxcpm2: a delivery hint, such as \"con energía, contando una historia\"")
+    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-20 s of clean speech in the voice to use")
+    ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
+    ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")
     ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")
     ap.add_argument("--quantize", type=int, default=8, choices=[4, 8])
     ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
     ap.add_argument("--steps", type=int, default=9)
+    ap.add_argument("--look", default="sketch", choices=sorted(LOOKS), help="sketch: black marker line art; color: ink outlines with flat marker colour")
+    ap.add_argument("--motif", action="append", default=[], help="how to draw a recurring object, e.g. \"button accordion: round buttons, no piano keys\"; repeatable")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--tries", type=int, default=3, help="drawings per scene before keeping the last one")
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a), 0-1; it dips further while someone speaks")
     a = ap.parse_args(argv)
 
     md = a.job_dir / "script.md"
@@ -303,26 +530,54 @@ def main(argv: list[str] | None = None) -> None:
 
     # 1-2. Scenes and drawing prompts (kept if the narration has not changed).
     scenes = split_scenes(script["script"], a.scene_words)
+    opening = script["opening"]
+    if opening:
+        scenes = [opening_narration(opening, a.lang)] + scenes
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
     if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
-        print(f"Writing drawing prompts for {len(scenes)} scenes with {a.model}...")
-        drawings = write_drawings(ol, a.model, script["title"], script["visual"], scenes)
-        manifest = {"title": script["title"], "scenes": [
-            {"n": i + 1, "narration": s, "drawing": d, "seed": a.seed + i * 100, "check": None}
-            for i, (s, d) in enumerate(zip(scenes, drawings))
-        ]}
-        for f in work.glob("scene_*.*"):
-            f.unlink()
+        old = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
+        new_body = [s for i, s in enumerate(scenes) if s not in old and not (opening and i == 0)]
+        fresh = {}
+        if new_body:
+            print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
+            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif)))
+        manifest = {"title": script["title"], "scenes": []}
+        for i, s in enumerate(scenes):
+            if s in old:  # unchanged narration: keep its drawing, voice and check
+                sc = {k: v for k, v in old[s].items() if k != "opening"}
+            elif opening and i == 0:
+                sc = {"narration": s, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
+            else:
+                sc = {"narration": s, "drawing": fresh[s], "seed": a.seed + i * 100, "check": None}
+            sc["was"] = sc.get("n")
+            sc["n"] = i + 1
+            if opening and i == 0:
+                sc["opening"] = {"song": opening["song"], "composer": opening["composer"]}
+            manifest["scenes"].append(sc)
+        reuse_scene_files(work, manifest["scenes"])
+        kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
+        if kept:
+            print(f"Kept {kept} unchanged scenes; making {len(scenes) - kept} new ones")
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     save()
 
-    # 3. Narration.
+    # 3. Narration. A recording of your own for the opening (wbp ui, Opening
+    # box) is used as it is.
+    own = work / "opening_voice.wav"
     for sc in manifest["scenes"]:
         wav = work / f"scene_{sc['n']:02d}.wav"
-        if not wav.exists():
-            secs = write_wav(wav, ol.speak(a.voice_model, a.voice, sc["narration"]))
+        if sc.get("opening") and own.exists() and not wav.exists():
+            shutil.copyfile(own, wav)
+            print(f"  voice {sc['n']:02d}: your recording ({wav_seconds(wav):.1f} s)")
+    missing = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.wav").exists()]
+    if a.tts == "clone":
+        if missing:
+            clone_voices(a, [(sc["n"], sc["narration"], work / f"scene_{sc['n']:02d}.wav") for sc in missing])
+    else:
+        for sc in missing:
+            secs = write_wav(work / f"scene_{sc['n']:02d}.wav", ol.speak(a.voice_model, a.voice, sc["narration"]))
             print(f"  voice {sc['n']:02d}: {secs:.1f} s")
-    ol.unload(a.voice_model)
+        ol.unload(a.voice_model)
 
     # 4-5. Drawings, checked and redrawn.
     todo = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.png").exists()]
@@ -334,13 +589,15 @@ def main(argv: list[str] | None = None) -> None:
             png = work / f"scene_{sc['n']:02d}.png"
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + attempt - 1
-                drawer.draw(f"{sc['drawing']}\n\n{STYLE}", seed, png)
+                drawer.draw(f"{sc['drawing']}\n\n{LOOKS[a.look]}", seed, png)
                 ok, why = pixel_check(png)
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
-                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"])
+                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look)
                     verdict["vision"] = v
-                    ok = v["white_background"] and v.get("line_art", True) and v["matches_scene"] and not v["has_text"]
+                    # The opening's drawing illustrates the song, not the verse's words.
+                    fits = v["matches_scene"] or bool(sc.get("opening"))
+                    ok = v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
                     why = v.get("problems") or why
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
                 save()
@@ -349,6 +606,9 @@ def main(argv: list[str] | None = None) -> None:
                     break
             else:
                 print(f"  scene {sc['n']:02d}: kept the last try; look at {png} before uploading")
+            if sc.get("opening"):
+                caption(png, sc["opening"]["song"], sc["opening"]["composer"])
+                print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
 
     # 6. Animate and join.
     try:
@@ -356,12 +616,19 @@ def main(argv: list[str] | None = None) -> None:
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
+    music = work / "music.m4a"
+    extras = music.exists() or any(sc.get("clip") for sc in manifest["scenes"])
+    voice_only = work / "video_voice.mp4" if extras else out
     print("Animating...")
-    render_video(
+    durations = render_video(
         [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
-        str(out),
+        str(voice_only),
         quality=a.quality,
     )
+    if extras:
+        clips = scene_clips(work, manifest["scenes"], durations or [])
+        print(f"Mixing in the music{f' and {len(clips)} scene clip(s)' if clips else ''}...")
+        mix_music(voice_only, music if music.exists() else None, out, a.music_volume, clips)
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:

@@ -9,10 +9,12 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { context } from '../context.js';
-import { fromMarkdown } from '../review.js';
+import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
+import { mediaRoutes } from './media.js';
+import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
@@ -20,7 +22,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
 export const RENDER_PY = path.join(HERE, '..', '..', 'local', 'render.py');
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -86,7 +88,12 @@ export class Tasks {
 export function renderCommand(cfg, id) {
   const r = cfg.render;
   const python = expandHome(r.python);
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...(r.voice ? ['--voice', r.voice] : []), ...(r.extraArgs ?? [])];
+  const c = r.clone;
+  const voice = c
+    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
+    : r.voice ? ['--voice', r.voice] : [];
+  const look = [...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m])];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
@@ -98,7 +105,7 @@ function runRender(cfg, id, append, task, spawnImpl = spawn) {
   const env = { ...process.env, PYTHONUNBUFFERED: '1' };
   // ffmpeg from Homebrew, even when the UI was started from a bare shell.
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
-  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
+  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.clone ? ` --tts clone --ref-audio ${cfg.render.clone.refAudio}` : cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
   return new Promise((resolve, reject) => {
     const child = spawnImpl(cmd, args, { cwd: cfg.paths.root, env });
     task.kill = () => child.kill('SIGINT');
@@ -230,10 +237,15 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     },
   };
 
+  const voice = voiceRoutes({ app, HttpError, send, serveFile, inside, readJson });
+  const media = mediaRoutes({ app, HttpError, send, jobDetail, readJson });
+
   async function route(req, res, url) {
     const { pathname } = url;
     const m = (re) => re.exec(pathname);
     let g;
+    if (await voice(req, res, pathname, url)) return;
+    if (await media(req, res, pathname, url)) return;
 
     if (req.method === 'GET' && pathname === '/api/state') {
       const store = app.ctx().store;
@@ -241,7 +253,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
         channel: path.basename(cfg.paths.root),
         config: {
           scriptModel: cfg.script.ollamaModel,
-          voice: cfg.render.voice,
+          voice: cfg.render.clone ? `cloned from ${path.basename(cfg.render.clone.refAudio)}` : cfg.render.voice,
           reviewRequired: cfg.review.required,
           privacy: cfg.youtube.privacyStatus,
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),
@@ -267,6 +279,60 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fromMarkdown(markdown); // refuse a file approve could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
       return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // The opening quote can still be written after approval: it's a short,
+    // separate part, and render.py reads script.md when it runs.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/opening$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const store = app.ctx().store;
+      const job = store.get(g[1]);
+      if (!['scripted', 'approved'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; the opening can only change before the video is made`);
+      const busy = app.tasks.running('render');
+      if (busy?.jobId === job.id) throw new HttpError(409, 'A render of this video is running; stop it first');
+      const body = await readJson(req);
+      const clean = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
+      const o = { song: clean(body.song), composer: clean(body.composer), verse: (Array.isArray(body.verse) ? body.verse : []).map(clean).filter(Boolean) };
+      const problems = openingProblems(o);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      const file = path.join(cfg.paths.output, job.id, 'script.md');
+      fs.writeFileSync(file, setOpening(fs.readFileSync(file, 'utf8'), o));
+      if (job.stage === 'approved') store.update(job.id, { script: { ...job.script, opening: o } });
+      return send(res, 200, jobDetail(cfg, store.get(job.id)));
+    }
+
+    // Hear the opening in the channel's cloned voice before rendering.
+    if (req.method === 'POST' && (g = m(/^\/api\/jobs\/([^/]+)\/opening\/preview$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      await readJson(req);
+      const job = app.ctx().store.get(g[1]);
+      const c = cfg.render.clone;
+      if (!c) throw new HttpError(400, 'Previews use the cloned voice; set one on the Voice page');
+      const file = path.join(cfg.paths.output, job.id, 'script.md');
+      const o = fromMarkdown(fs.readFileSync(file, 'utf8')).opening;
+      if (!o?.verse.length) throw new HttpError(400, 'The opening has no lines yet. Type them and save first.');
+      const problems = openingProblems(o);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      const busy = app.tasks.running('voice');
+      if (busy) throw new HttpError(409, `${busy.label} is still running`);
+      const python = ttsPython(cfg);
+      if (!fs.existsSync(python)) throw new HttpError(400, `No Python at ${python}`);
+      const root = cfg.paths.root;
+      const out = path.join(cfg.paths.output, job.id, 'local', 'opening_preview.wav');
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      const text = openingNarration(o, voiceLang(cfg));
+      const spec = {
+        ...cloneSettings(cfg),
+        ref_audio: path.resolve(root, c.refAudio),
+        ref_text: fs.readFileSync(path.resolve(root, c.refText), 'utf8').trim(),
+        items: [{ text, out }],
+      };
+      const task = app.tasks.start({ action: 'voice', jobId: job.id, label: `Opening preview ${job.id}` }, async (append, t) => {
+        append(`Speaking: ${text}`);
+        await runPython(app, python, [TTS_CLONE], { stdin: JSON.stringify(spec), append, task: t, cwd: root });
+        append('Preview ready');
+      });
+      return send(res, 202, { ...app.tasks.summary(task), url: `/files/${job.id}/local/opening_preview.wav` });
     }
 
     if (req.method === 'POST' && pathname === '/api/run') {

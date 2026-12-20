@@ -3,13 +3,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fromMarkdown } from '../review.js';
+import { mediaInfo } from './media.js';
 
 // ---- what the page shows for one job ----
 
 export function jobDetail(cfg, job) {
   const dir = path.join(cfg.paths.output, job.id);
   const md = path.join(dir, 'script.md');
-  const out = { job, scriptMd: null, parsed: null, parseError: null, local: null };
+  const out = { job, scriptMd: null, parsed: null, parseError: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
   if (fs.existsSync(md)) {
     out.scriptMd = fs.readFileSync(md, 'utf8');
     try {
@@ -26,7 +27,7 @@ export function jobDetail(cfg, job) {
         video: fs.existsSync(path.join(dir, 'local', 'video.mp4')) ? `local/video.mp4` : null,
         scenes: m.scenes.map((s) => {
           const png = `local/scene_${String(s.n).padStart(2, '0')}.png`;
-          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check };
+          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null };
         }),
       };
     } catch {}
