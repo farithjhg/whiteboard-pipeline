@@ -221,7 +221,7 @@ What `local/render.py` does, and what it leaves in `output/<id>/local/`:
 2. `gemma4:31b` describes one drawing per scene. These go into `scenes.json`.
 3. Phonon reads each scene into `scene_NN.wav`.
 4. Z-Image Turbo draws `scene_NN.png` in black marker on white.
-5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end.
+5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end. If no try of a scene even passes the pixel test (gray, textured or photo-like every time), the render stops before animating and names the scene: rewrite its `"drawing"` in `scenes.json` and run again. Voices and the other drawings are kept.
 6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
 
 **Fixing one scene:** open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, everything is redone.
@@ -232,7 +232,7 @@ Useful options (`python local/render.py --help` lists them all):
 |---|---|---|
 | `--voice Hugh` | the model's own voice | any name from `ollama show phonon` |
 | `--scene-words 30` | 30 | lower means more, shorter scenes |
-| `--tries 3` | 3 | drawings per scene before keeping the last |
+| `--tries 3` | 3 | drawings per scene; if none passes every check, the last one that passed the pixel test is kept |
 | `--quantize 4` | 8 | less memory, a bit rougher drawings |
 | `--image-model-path filipstrand/Z-Image-Turbo-mflux-4bit` | none | a pre-quantized 4-bit download, smaller than the full weights |
 | `--no-vision-check` | off | skip the model's check (faster, more bad drawings) |

@@ -514,6 +514,21 @@ class ScenePrompt(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class FittedSchedule(unittest.TestCase):
+    def test_hundreds_of_specks_still_finish_in_the_draw_time(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        comps = [{"area": 4, "is_fill": False} for _ in range(400)] + [{"area": 40_000, "is_fill": False}]
+        s = render.fitted_animator()._schedule_components(comps, 4.0)
+        self.assertEqual(len(s), len(comps))
+        self.assertAlmostEqual(max(t + d for _, t, d in s), 4.0, places=6)
+        self.assertTrue(all(b[1] >= a[1] for a, b in zip(s, s[1:])), "order is kept")
+        few = render.fitted_animator()._schedule_components(comps[-3:], 4.0)
+        self.assertLessEqual(max(t + d for _, t, d in few), 4.0 + 1e-9, "a schedule that fits is left alone")
+
+
 class SplitVoices(unittest.TestCase):
     def test_a_long_scene_is_cut_at_the_pause_between_its_sentences(self):
         ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
@@ -673,7 +688,9 @@ class DrawerSave(unittest.TestCase):
 class EndToEnd(unittest.TestCase):
     def setUp(self):
         FakeDrawer.seeds.clear()
+        FakeDrawer.prompts.clear()
         FakeOllama.calls.clear()
+        FakeOllama.reject_first_drawing = True
 
     def test_render_then_rerun_skips_finished_work(self):
         try:
@@ -720,14 +737,9 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only the deleted scene is redrawn")
                 self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
 
-                # the cast: described once, attached to the scenes it is in
-                self.assertEqual(manifest["cast"][0]["name"], "the composer")
-                self.assertEqual(manifest["scenes"][0]["cast"], ["the composer"])
-                self.assertEqual(manifest["scenes"][1]["cast"], ["the composer"], "named in the text counts")
-                self.assertEqual(manifest["scenes"][2]["cast"], [])
-                with_look = [p for p in FakeDrawer.prompts if "missing button" in p]
-                self.assertTrue(with_look and all("composer (a thin man" in p or "The composer: a thin man" in p for p in with_look))
-                self.assertFalse(any("missing button" in p for p in FakeDrawer.prompts if "scene 3" in p))
+                # An explainer (no beats) gets no invented cast.
+                self.assertEqual(manifest["cast"], [])
+                self.assertFalse(any("missing button" in p for p in FakeDrawer.prompts))
 
                 # --redraw-prompts: new cast and drawings for every scene, same voice
                 FakeOllama.calls.clear()
@@ -739,12 +751,12 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual((work / "scene_01.wav").read_bytes(), wav1)
                 self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
                 chats = [c[2]["messages"][-1]["content"] for c in FakeOllama.calls if c[1] == "/api/chat" and "images" not in c[2]["messages"][-1]]
-                self.assertTrue(chats[0].startswith("CAST LIST") and "the Colombian Caribbean coast" in chats[0])
-                self.assertIn("lived-in details of the Colombian Caribbean coast", chats[1])
-                self.assertIn("caught in the middle of an action", chats[1])
-                self.assertIn("- the composer", chats[1])
-                self.assertIn("never describe their clothes", chats[1])
-                self.assertIn("Do not draw maps", chats[1])
+                self.assertFalse(any(c.startswith("CAST LIST") for c in chats), "still no cast for an explainer")
+                self.assertIn("lived-in details of the Colombian Caribbean coast", chats[0])
+                self.assertIn("caught in the middle of an action", chats[0])
+                self.assertIn("Nobody in the scene draws", chats[0])
+                self.assertNotIn("- the composer", chats[0])
+                self.assertIn("Do not draw maps", chats[0])
         finally:
             render.Drawer = real
             server.shutdown()
@@ -780,6 +792,15 @@ class EndToEnd(unittest.TestCase):
                 prompts = [c for c in FakeOllama.calls if c[1] == "/api/chat" and "For every scene" in json.dumps(c[2])]
                 self.assertIn("the script's picture for this scene: a man at a table", json.dumps(prompts[0][2]))
                 self.assertTrue((work / "video.mp4").exists())
+                # A story has a cast: described once, attached to the scenes it is in.
+                manifest = json.loads((work / "scenes.json").read_text())
+                self.assertEqual(manifest["cast"][0]["name"], "the composer")
+                self.assertEqual(scenes[0]["cast"], ["the composer"])
+                self.assertEqual(scenes[2]["cast"], ["the composer"], "named in the text counts")
+                self.assertIn("- the composer", json.dumps(prompts[0][2]))
+                self.assertIn("never describe their clothes", json.dumps(prompts[0][2]))
+                with_look = [p for p in FakeDrawer.prompts if "missing button" in p]
+                self.assertTrue(with_look and all("composer (a thin man" in p or "The composer: a thin man" in p for p in with_look))
 
                 FakeOllama.calls.clear()
                 drawn = len(FakeDrawer.seeds)
@@ -791,6 +812,62 @@ class EndToEnd(unittest.TestCase):
             render.Drawer = real
             server.shutdown()
 
+
+    def _render_with(self, drawer, extra=()):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        real = render.Drawer
+        render.Drawer = drawer
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(setattr, render, "Drawer", real)
+        job = Path(d.name) / "v20261220-fail01"
+        job.mkdir()
+        (job / "script.md").write_text(SCRIPT_MD)
+        return job, [str(job), "--ollama", f"http://127.0.0.1:{server.server_address[1]}", "--scene-words", "25",
+                     "--quality", "low", *extra]
+
+    def test_a_scene_that_never_passes_the_pixel_test_stops_before_animating(self):
+        class GrayFirstScene(FakeDrawer):
+            def draw(self, prompt, seed, out):
+                super().draw(prompt, seed, out)
+                if seed < 1100:  # every try of scene 1: a gray photo-like frame
+                    from PIL import Image
+                    Image.new("RGB", (640, 360), (150, 150, 150)).save(out)
+
+        job, args = self._render_with(GrayFirstScene, ["--no-vision-check"])
+        with self.assertRaises(SystemExit) as stop:
+            render.main(args)
+        self.assertIn("[1]", str(stop.exception))
+        work = job / "local"
+        self.assertTrue((work / "scene_01.rejected.png").exists())
+        self.assertFalse((work / "scene_01.png").exists(), "the next run draws it again")
+        self.assertTrue((work / "scene_02.png").exists() and (work / "scene_02.wav").exists(), "the rest is kept")
+        self.assertFalse((work / "video.mp4").exists())
+        self.assertFalse(list(work.glob("*.usable.png")))
+
+    def test_when_no_try_passes_every_check_the_one_that_passed_the_pixels_is_kept(self):
+        class GoodThenGray(FakeDrawer):
+            def draw(self, prompt, seed, out):
+                super().draw(prompt, seed, out)
+                if seed in (1001, 1002):  # scene 1: tries 2 and 3 are gray
+                    from PIL import Image
+                    Image.new("RGB", (640, 360), (150, 150, 150)).save(out)
+
+        FakeOllama.reject_first_drawing = True  # the vision check turns down try 1
+        job, args = self._render_with(GoodThenGray)
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        render.main(args)
+        work = job / "local"
+        ok, _ = render.pixel_check(work / "scene_01.png")
+        self.assertTrue(ok, "try 1 is kept, not the gray try 3")
+        self.assertFalse(json.loads((work / "scenes.json").read_text())["scenes"][0]["check"]["passed"])
+        self.assertTrue((work / "video.mp4").exists())
+        self.assertFalse(list(work.glob("*.usable.png")))
 
     def test_a_cue_sheet_adds_an_interlude_and_writes_the_ledger(self):
         try:
