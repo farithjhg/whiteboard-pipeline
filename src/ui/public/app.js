@@ -581,6 +581,32 @@ function scriptEditor(d, kind = 'script') {
   );
 }
 
+// Who recurs in the drawings and how they look, described once.
+function castBox(d, editable) {
+  const L = d.local;
+  const inScenes = (name) => L.scenes.filter((s) => (s.cast ?? []).includes(name)).map((s) => s.n);
+  const fields = L.cast.map((c) => {
+    const look = h('textarea', { rows: 2, 'aria-label': `How ${c.name} looks`, disabled: !editable }, c.look);
+    const where = inScenes(c.name);
+    return { name: c.name, look, el: h('div', { class: 'cast-row' },
+      h('strong', { text: c.name }),
+      h('span', { class: 'meta', text: where.length ? `Scenes ${where.join(', ')}` : 'In no scene' }),
+      look) };
+  });
+  const save = editable && h('button', { onclick: async () => {
+    try {
+      const r = await api('PUT', `/api/jobs/${d.job.id}/cast`, { cast: fields.map((f) => ({ name: f.name, look: f.look.value })) });
+      toast(r.redrawn ? `Saved. ${r.redrawn} scene(s) will be drawn again on the next render.` : 'Saved');
+      route();
+    } catch (err) { toast(err.message, true); }
+  } }, 'Save characters');
+  return h('section', { class: 'opening-box cast-box' },
+    h('h3', { text: 'Characters' }),
+    h('p', { class: 'meta', text: 'Each one is described once and drawn the same way in every scene. Change a description and the scenes they are in are drawn again.' }),
+    fields.map((f) => f.el),
+    save && h('div', { class: 'row' }, save));
+}
+
 function renderSection(d, { canAttach }) {
   const job = d.job;
   const running = state.tasks.find((t) => t.status === 'running' && t.action === 'render');
@@ -630,6 +656,18 @@ function renderSection(d, { canAttach }) {
       onclick: (e) => act('render', { id: job.id }, e.currentTarget),
     }, L?.video ? 'Render again' : 'Render video'));
   }
+  if (state.config.engine === 'local' && job.stage === 'approved' && !mine && L?.scenes?.length) {
+    actions.append(h('button', {
+      class: 'quiet',
+      disabled: Boolean(running),
+      title: 'Write a new cast and new drawing descriptions, then redraw every scene. The narration is kept.',
+      onclick: async (e) => {
+        if (await confirmBox('New characters and drawings?', 'Every scene gets a new description and is drawn again (about half a minute each). The narration is kept.', 'Redraw everything')) {
+          act('render', { id: job.id, redraw: true }, e.currentTarget);
+        }
+      },
+    }, 'New characters and drawings'));
+  }
   if (canAttach && L?.video && !mine) {
     actions.append(h('button', {
       class: 'go',
@@ -642,6 +680,7 @@ function renderSection(d, { canAttach }) {
   }
   if (actions.childNodes.length) bits.push(actions);
 
+  if (L?.cast?.length) bits.push(castBox(d, !mine && job.stage === 'approved'));
   if (L?.scenes?.length) {
     bits.push(
       h('div', { class: 'scenes-head' },

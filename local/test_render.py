@@ -128,9 +128,13 @@ class FakeOllama(BaseHTTPRequestHandler):
             ok = not FakeOllama.reject_first_drawing
             FakeOllama.reject_first_drawing = False
             out = {"white_background": True, "line_art": True, "matches_scene": ok, "has_text": False, "problems": "" if ok else "no thermometer"}
+        elif msg["content"].startswith("CAST LIST"):
+            out = {"characters": [{"name": "the composer", "look": "a thin man of about 30, faded yellow shirt with a missing button"}]}
         else:
             n = msg["content"].count("\n") and int(msg["content"].split("split into ")[1].split(" ")[0])
-            out = {"scenes": [{"index": i + 1, "drawing": f"a stick figure, scene {i + 1}"} for i in range(n)]}
+            # scene 1 lists him, scene 2 only names him in the text, the rest have nobody
+            out = {"scenes": [{"index": i + 1, "drawing": ("the composer scratches out a line" if i == 1 else f"a stick figure, scene {i + 1}"),
+                               "cast": ["The Composer"] if i == 0 else []} for i in range(n)]}
         self._send(json.dumps({"message": {"content": json.dumps(out)}, "done_reason": "stop"}).encode())
 
 
@@ -140,10 +144,13 @@ class FakeDrawer:
     def __init__(self, *a, **k):
         pass
 
+    prompts: list = []
+
     def draw(self, prompt, seed, out):
         from PIL import Image, ImageDraw
 
         FakeDrawer.seeds.append(seed)
+        FakeDrawer.prompts.append(prompt)
         im = Image.new("RGB", (640, 360), "white")
         d = ImageDraw.Draw(im)
         d.ellipse((260, 60, 380, 180), outline="black", width=6)
@@ -240,7 +247,7 @@ class Beats(unittest.TestCase):
                 return {"scenes": [{"index": 1, "drawing": "d1"}, {"index": 2, "drawing": "d2"}]}
 
         out = render.write_drawings(Recorder(), "m", "T", "", ["uno", "dos"], pictures=["a hat", ""])
-        self.assertEqual(out, ["d1", "d2"])
+        self.assertEqual([d["drawing"] for d in out], ["d1", "d2"])
         self.assertIn("1. uno\n   (the script's picture for this scene: a hat)", Recorder.prompt)
         self.assertIn("2. dos\n", Recorder.prompt)
 
@@ -478,6 +485,55 @@ class SpokenSpanish(unittest.TestCase):
                 self.assertEqual((w.getframerate(), w.getnchannels()), (24000, 1))
 
 
+class ScenePrompt(unittest.TestCase):
+    def test_only_the_characters_in_the_scene_are_described(self):
+        cast = [{"name": "the composer", "look": "thin, yellow shirt"}, {"name": "the singer", "look": "red dress"}]
+        p = render.scene_prompt({"drawing": "The composer writes while the singer watches", "cast": ["the composer", "the singer"]}, cast, "STYLE")
+        self.assertEqual(p, "The composer (thin, yellow shirt) writes while the singer (red dress) watches\n\nSTYLE")
+        p = render.scene_prompt({"drawing": "a man writes", "cast": ["the composer"]}, cast, "STYLE")
+        self.assertEqual(p, "a man writes\nThe composer: thin, yellow shirt\n\nSTYLE", "not named in the text: added after")
+        self.assertEqual(render.scene_prompt({"drawing": "a river"}, cast, "STYLE"), "a river\n\nSTYLE")
+
+    def test_motif_names_match_plurals(self):
+        p = render.motif_pattern("sombrero vueltiao")
+        for t in ("a sombrero vueltiao", "people in sombreros vueltiaos", "Sombreros Vueltiaos"):
+            self.assertTrue(re.search(p, t, re.IGNORECASE), t)
+        self.assertFalse(re.search(p, "a sombrero", re.IGNORECASE))
+        self.assertTrue(re.search(render.motif_pattern("vallenato accordion"), render.OPENING_DRAWING, re.IGNORECASE),
+                        "the opening drawing gets the accordion motif")
+
+    def test_a_look_written_by_the_model_is_replaced_not_doubled(self):
+        cast = [{"name": "the young man", "look": "grey t-shirt"}]
+        p = render.scene_prompt({"drawing": "The young man (brown skin, orange shirt) packs a suitcase.", "cast": ["the young man"]}, cast, "S")
+        self.assertEqual(p, "The young man (grey t-shirt) packs a suitcase.\n\nS")
+
+    def test_motifs_are_spelled_out_when_mentioned(self):
+        motifs = ["vallenato accordion: a diatonic button accordion with round pearl buttons; never piano keys", "caja vallenata: a small drum"]
+        p = render.scene_prompt({"drawing": "He holds a red vallenato accordion."}, [], "STYLE", motifs)
+        self.assertEqual(p, "He holds a red vallenato accordion.\nThe vallenato accordion is a diatonic button accordion with round pearl buttons; never piano keys.\n\nSTYLE")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class SplitVoices(unittest.TestCase):
+    def test_a_long_scene_is_cut_at_the_pause_between_its_sentences(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            # 3 s of "speech", 0.5 s pause, 2 s of speech: the pause is at 3.0-3.5 s
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=200:d=3", "-f", "lavfi", "-i",
+                            "anullsrc=r=24000:cl=mono", "-f", "lavfi", "-i", "sine=f=200:d=2", "-filter_complex",
+                            "[1]atrim=0:0.5[p];[0][p][2]concat=n=3:v=0:a=1,aresample=24000", "-ac", "1", "-c:a", "pcm_s16le",
+                            str(work / "scene_03.wav")], check=True)
+            old = {"Una dos tres cuatro cinco seis. Siete ocho nueve diez.": {"n": 3, "narration": "Una dos tres cuatro cinco seis. Siete ocho nueve diez."}}
+            new = [{"n": 4, "narration": "Una dos tres cuatro cinco seis.", "was": None},
+                   {"n": 5, "narration": "Siete ocho nueve diez.", "was": None}]
+            got = render.split_old_voices(work, old, new)
+            self.assertEqual(sorted(got), [4, 5])
+            first, second = render.wav_seconds(got[4]), render.wav_seconds(got[5])
+            self.assertAlmostEqual(first, 3.25, delta=0.15, msg="cut in the middle of the pause, not at 3.0 by word count")
+            self.assertAlmostEqual(first + second, 5.5, delta=0.1)
+
+
 class ReuseScenes(unittest.TestCase):
     def test_kept_scenes_move_to_their_new_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -663,6 +719,32 @@ class EndToEnd(unittest.TestCase):
                 render.main(args)
                 self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only the deleted scene is redrawn")
                 self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
+
+                # the cast: described once, attached to the scenes it is in
+                self.assertEqual(manifest["cast"][0]["name"], "the composer")
+                self.assertEqual(manifest["scenes"][0]["cast"], ["the composer"])
+                self.assertEqual(manifest["scenes"][1]["cast"], ["the composer"], "named in the text counts")
+                self.assertEqual(manifest["scenes"][2]["cast"], [])
+                with_look = [p for p in FakeDrawer.prompts if "missing button" in p]
+                self.assertTrue(with_look and all("composer (a thin man" in p or "The composer: a thin man" in p for p in with_look))
+                self.assertFalse(any("missing button" in p for p in FakeDrawer.prompts if "scene 3" in p))
+
+                # --redraw-prompts: new cast and drawings for every scene, same voice
+                FakeOllama.calls.clear()
+                FakeOllama.reject_first_drawing = False
+                drawn = len(FakeDrawer.seeds)
+                wav1 = (work / "scene_01.wav").read_bytes()
+                render.main(args + ["--redraw-prompts", "--setting", "the Colombian Caribbean coast"])
+                self.assertEqual(len(FakeDrawer.seeds), drawn + n, "every scene is drawn again")
+                self.assertEqual((work / "scene_01.wav").read_bytes(), wav1)
+                self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
+                chats = [c[2]["messages"][-1]["content"] for c in FakeOllama.calls if c[1] == "/api/chat" and "images" not in c[2]["messages"][-1]]
+                self.assertTrue(chats[0].startswith("CAST LIST") and "the Colombian Caribbean coast" in chats[0])
+                self.assertIn("lived-in details of the Colombian Caribbean coast", chats[1])
+                self.assertIn("caught in the middle of an action", chats[1])
+                self.assertIn("- the composer", chats[1])
+                self.assertIn("never describe their clothes", chats[1])
+                self.assertIn("Do not draw maps", chats[1])
         finally:
             render.Drawer = real
             server.shutdown()
@@ -694,7 +776,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual([sc.get("beat") for sc in scenes], [1, None, 2])
                 self.assertIn("opening", scenes[1])
                 self.assertEqual(scenes[2]["picture"], "a town by a river")
-                prompts = [c for c in FakeOllama.calls if c[1] == "/api/chat"]
+                # The first chat is the cast list; then the drawing descriptions.
+                prompts = [c for c in FakeOllama.calls if c[1] == "/api/chat" and "For every scene" in json.dumps(c[2])]
                 self.assertIn("the script's picture for this scene: a man at a table", json.dumps(prompts[0][2]))
                 self.assertTrue((work / "video.mp4").exists())
 

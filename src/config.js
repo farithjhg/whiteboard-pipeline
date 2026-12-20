@@ -118,6 +118,12 @@ export const DEFAULTS = {
     // How to draw recurring objects, so the image model gets them right, e.g.
     // "sombrero vueltiao: cream woven hat with black stripe bands".
     motifs: [],
+    // Where the stories happen, for small lived-in details in the drawings,
+    // e.g. "the Colombian Caribbean coast".
+    setting: null,
+    // Narration words per scene, local engine (30 is about 12 s per drawing;
+    // 15 changes the picture about every 5 s).
+    sceneWords: null,
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {

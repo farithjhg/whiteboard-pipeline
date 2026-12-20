@@ -316,6 +316,8 @@ Composer: Wilfran Castillo
 
 The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
 
+**Pace.** Each drawing is traced over 55% of its scene, at most 4 s (`--draw-fraction`, `--draw-max`), then stays on screen while the narration goes on. For more pictures, set `render.sceneWords` lower: 15 changes the picture about every 5 s, against 12 s at the default 30. Changing it on a rendered video does not narrate again: each new, shorter scene is cut out of the old recording at the pause between sentences. Only a scene that straddles two old scenes is spoken again.
+
 **Colour drawings.** Set `"render": {"look": "color"}` for an expressive editorial-marker look: black ink outlines filled with flat marker colour from a warm palette, like the AI whiteboard services. The animator traces the outlines and then brushes the colour in. The drawing descriptions then name each object's colour, and the drawing check accepts colour fills. List recurring objects in `render.motifs` so the image model draws them right. Without it, Z-Image draws a Mexican sombrero and a piano accordion:
 
 ```json
@@ -324,6 +326,10 @@ The first scene recites the lines, then says the song and its composer while the
   "vallenato accordion: a small diatonic button accordion with round pearl buttons on both ends; never piano keys"
 ]
 ```
+
+**Characters, moments, lived-in details.** Before the drawings, gemma4 writes a cast: the people who come back in several scenes, each described once like an ordinary person (age, build, skin, hair, a mark or two, one slightly worn outfit; never "handsome"). Each scene lists who is in it, and the image model gets that description right after the person's name, so the same face and clothes come back and each person keeps their role. Drawings show a moment in the middle of an action rather than a pose, with one or two small lived-in details of `render.setting` (for example `"the Colombian Caribbean coast (Valledupar, La Guajira, Barranquilla)"`). Any `render.motifs` object mentioned in a drawing is spelled out the same way.
+
+On the video page, **Characters** shows the cast: change a description and the scenes that person is in are drawn again on the next render. **New characters and drawings** writes a new cast and new descriptions for every scene and redraws them, keeping the narration (`render.py --redraw-prompts`).
 
 **Steady voice, names and numbers, polish.** On the Voice page:
 
