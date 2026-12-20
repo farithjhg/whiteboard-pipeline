@@ -344,6 +344,11 @@ class ScenePrompt(unittest.TestCase):
         self.assertTrue(re.search(render.motif_pattern("vallenato accordion"), render.OPENING_DRAWING, re.IGNORECASE),
                         "the opening drawing gets the accordion motif")
 
+    def test_a_look_written_by_the_model_is_replaced_not_doubled(self):
+        cast = [{"name": "the young man", "look": "grey t-shirt"}]
+        p = render.scene_prompt({"drawing": "The young man (brown skin, orange shirt) packs a suitcase.", "cast": ["the young man"]}, cast, "S")
+        self.assertEqual(p, "The young man (grey t-shirt) packs a suitcase.\n\nS")
+
     def test_motifs_are_spelled_out_when_mentioned(self):
         motifs = ["vallenato accordion: a diatonic button accordion with round pearl buttons; never piano keys", "caja vallenata: a small drum"]
         p = render.scene_prompt({"drawing": "He holds a red vallenato accordion."}, [], "STYLE", motifs)

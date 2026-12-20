@@ -579,6 +579,9 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
     for c in cast:
         if c["name"] not in (sc.get("cast") or []):
             continue
+        # gemma4 sometimes adds its own "(brown skin, orange shirt)": that
+        # second description makes the image model draw a second person.
+        text = re.sub(rf"({re.escape(c['name'])})\s*\([^)]*\)", r"\1", text, flags=re.IGNORECASE)
         hit = re.search(re.escape(c["name"]), text, re.IGNORECASE)
         if hit:
             text = f"{text[:hit.end()]} ({c['look'].rstrip('.')}){text[hit.end():]}"
