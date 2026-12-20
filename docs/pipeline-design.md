@@ -224,12 +224,25 @@ Existing jobs keep working: a `script.md` job is treated as a story with one bea
 | | G. The model brainstorms subjects | prompt upkeep | demand unproven; the design already said it must be measured anyway | not built |
 | | H. People and events pulled from YouTube titles by the model | prompt upkeep | names misread from titles | not built; a "composers" niche in revive mode covers much of it |
 | Story potential and facts | I. None: the brief comes from the model's memory | – | a local model knows little about specific vallenato songs; every fact must be checked from scratch | today |
-| | J. Your own sources: text you paste or files you drop (`output/<id>/sources/`) are given to the brief, and each fact says which source it came from | none, no new service | as good as the sources you choose | **proposed, needs your yes** |
-| | K. Wikipedia (es): look up the subject at idea time; "has an article" ranks story potential, and the article's text goes to the brief with its link as the source | a second outside service (free, no key, stable API) | objective signal; coverage of specific vallenato songs is patchy, better for composers | **proposed, needs your yes** |
+| | J. Your own sources: text you paste or files you drop (`output/<id>/sources/`) are given to the brief, and each fact says which source it came from | none, no new service | as good as the sources you choose | **built** |
+| | K. Wikipedia (es): look up the subject at idea time; "has an article" ranks story potential, and the article's text goes to the brief with its link as the source | a second outside service (free, no key, stable API) | objective signal; coverage of specific vallenato songs is patchy, better for composers | **built, opt-in; shown, not scored** |
 | Quota | L. Daily quota bookkeeping in a file | a moving part | exact | not built |
 | | M. Print the searches a run used, and cap explore runs | none | estimate | **built** |
 
-**Why J and K are the open decision.** They are the biggest accuracy gain in the whole pipeline. They change the brief from "what the model remembers" to "what a source says", and they would rank ideas by whether a story can be told at all. They touch phase 1's brief, and K adds a service. J is the safer first step: K's text would arrive through the same mechanism later.
+**Why J and K.** They are the biggest accuracy gain in the whole pipeline: the brief goes from "what the model remembers" to "what a source says". You chose to build them, J first.
+
+**How J and K were built, and the choices inside them:**
+
+| Choice | Options | Taken, and why |
+|---|---|---|
+| How a source gets in | fetch any link you give; or paste the text | **paste.** A fetched page brings menus, ads and paywalls, and a scraper breaks with every site. You know which passage matters. Wikipedia is the one exception: its API returns plain text. |
+| Where facts say they came from | free text; or the source's id | **its id (S1, S2…), or "memory".** The answer's schema only allows the ids given, so the model cannot cite a source that doesn't exist; an id that slips through is turned into "memory". brief.md shows the source's name next to the id, and lists every source with its file. |
+| Long sources | send them whole; or fit them | **fit them** into `script.ollamaNumCtx`, short ones whole first; a cut one is marked "[…]" and the run says so. A source silently cut by the model's context would read as "not in the source". |
+| A source added after the brief | let it be; or write the brief again | **`wbp brief <id> --again`.** The old brief, with your ticks, is kept as `brief.prev.md`. Merging ticks into a new brief would guess which new fact is which old one. |
+| Wikipedia on or off | always on; or opt-in | **opt-in**: `"wikipedia": true` in channel.json (its `languageCode`) or `sources.wikipedia: "es"`. A second outside service should be a choice. When it can't be reached, research keeps its ideas and says so. |
+| The wrong article | take the top search result; or check it | **check it.** Song titles are often common phrases, shared with a film, a novel or another song. An article is taken only when its title is a part of the idea's title and its text names another part (the artist) or a word of the niche's searches ("vallenato"). Otherwise nothing is taken, and you can name the article: `wbp source <id> --wikipedia "<exact title>"`. |
+| Ranking by "has an article" | add it to the score; or show it | **show it** ("documented" on the card). Coverage of vallenato songs is patchy, so a score bonus would push composers and famous songs over the untold ones the channel is for. Revisit with phase 4's results. |
+| Source text in the job store | in `state.json`; or files | **files** (`output/<id>/sources/S1.md`), readable and editable like brief.md, with a small head (Source, URL, Kind, Added). |
 
 **What phase 3 left out on purpose:** brainstormed ideas, people and events taken from titles, a quota file, and weighting niches by results (phase 4).
 

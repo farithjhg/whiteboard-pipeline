@@ -578,6 +578,41 @@ test('story format: the brief action, its page data and saving brief.md', async 
   }
 });
 
+test('sources: paste one, list it, write the brief again from it, remove it', async () => {
+  const brief = { subject: 'S', summary: 's', open_questions: [], facts: [{ text: 'Un hecho', confidence: 'high', disputed: false, source: 'S1' }] };
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(brief) }, done_reason: 'stop' }) };
+  };
+  const s = await setup({ fetchImpl, stage: 'idea' });
+  s.cfg.script.format = 'story';
+  const text = 'Un pasaje inventado para la prueba, lo bastante largo para contar como fuente.';
+  try {
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/sources`, { label: 'Entrevista inventada', url: 'https://example.org/x', text });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.sources.map((x) => [x.id, x.label, x.chars]), [['S1', 'Entrevista inventada', text.length]]);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/sources`, { label: 'x', text: 'corto' })).status, 400);
+
+    let t = await s.waitTask((await s.call('POST', '/api/run', { action: 'brief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.match(bodies[0].messages.at(-1).content, /\[S1\] Entrevista inventada/);
+    assert.match((await s.call('GET', `/api/jobs/${s.job.id}`)).json.briefMd, /source: S1 · Entrevista inventada/);
+
+    t = await s.waitTask((await s.call('POST', '/api/run', { action: 'brief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'failed', 'a second brief needs rebrief');
+    t = await s.waitTask((await s.call('POST', '/api/run', { action: 'rebrief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.ok(fs.existsSync(path.join(s.cfg.paths.output, s.job.id, 'brief.prev.md')));
+
+    r = await s.call('DELETE', `/api/jobs/${s.job.id}/sources/S1`);
+    assert.deepEqual(r.json.sources, []);
+    assert.equal((await s.call('DELETE', `/api/jobs/${s.job.id}/sources/S1`)).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
 test('sound: plan the cue sheet, edit it by ear, listen to library tracks, give uploads a licence', async () => {
   const plan = { bed: 'music/fondo.m4a', opening_bed: true, beats: [{ beat: 1, bed: true, cue: 'music/motivo.m4a', at: 'after' }, { beat: 2, bed: false, cue: 'none', at: 'under' }] };
   const fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(plan) }, done_reason: 'stop' }) });

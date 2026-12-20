@@ -7,6 +7,7 @@ import { briefFromMarkdown, briefProblems } from '../brief.js';
 import { mediaInfo } from './media.js';
 import { readRights, rightsProblems } from '../music.js';
 import { readSound, availableTracks, soundProblems } from '../sound.js';
+import { listSources } from '../sources.js';
 
 // ---- what the page shows for one job ----
 
@@ -45,6 +46,11 @@ export function jobDetail(cfg, job) {
       };
     } catch {}
   }
+  // Sources the brief is drawn from: shown before and while it is checked.
+  if (['idea', 'briefed'].includes(job.stage)) {
+    out.sources = listSources(cfg, job.id).map(({ text, ...x }) => ({ ...x, chars: text.length, preview: text.slice(0, 280) }));
+    out.wikipedia = cfg.sources?.wikipedia ?? null;
+  }
   out.rights = readRights(cfg, job.id);
   if (out.parsed?.beats && ['approved', 'rendered', 'uploaded'].includes(job.stage)) {
     try {
@@ -64,6 +70,8 @@ export function jobDetail(cfg, job) {
 export const ACTIONS = {
   research: { label: 'Find topics', needsId: false },
   brief: { label: 'Write fact brief', needsId: true },
+  rebrief: { label: 'Write the brief again', needsId: true },
+  wikipedia: { label: 'Look it up on Wikipedia', needsId: true },
   draft: { label: 'Write script', needsId: true },
   approve: { label: 'Approve script', needsId: true },
   reject: { label: 'Reject', needsId: true },

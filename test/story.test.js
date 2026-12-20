@@ -154,6 +154,7 @@ test('channel.json maps onto the settings it names', () => {
     story: { defaultArc: 'person' },
     render: { look: 'color', motifs: ['m'] },
     youtube: { defaultLanguage: 'es' },
+    sources: {},
   });
   assert.equal(DEFAULTS.script.format, 'explainer', 'existing channels keep the explainer flow');
 });

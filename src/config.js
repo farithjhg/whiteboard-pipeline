@@ -84,6 +84,12 @@ export const DEFAULTS = {
     // Ask for a source on every ticked fact before a story is written.
     requireSources: false,
   },
+  sources: {
+    // Look up each new idea on Wikipedia in this language ("es"), keep the
+    // article as its first source, and draw the brief from it. null: off.
+    // channel.json: "wikipedia": true uses its languageCode.
+    wikipedia: null,
+  },
   sound: {
     // The music the channel may use, each with its licence: music/library.json
     // ("wbp music add"). "wbp sound <id>" plans which of it plays under each
@@ -178,9 +184,10 @@ export function loadConfig(dir = process.cwd()) {
 // fields win over the same settings in wbp.config.json.
 //   name, language ("Spanish"), languageCode ("es"), region ("CO"), audience,
 //   voice (how the narration sounds), format ("story" | "explainer"),
-//   arc (default story arc), arcs (more or replaced arcs), look, motifs
+//   arc (default story arc), arcs (more or replaced arcs), look, motifs,
+//   wikipedia (true: look ideas up in languageCode's Wikipedia; or "es")
 export function channelSettings(c) {
-  const out = { niche: {}, script: {}, story: {}, render: {}, youtube: {} };
+  const out = { niche: {}, script: {}, story: {}, render: {}, youtube: {}, sources: {} };
   if (c.language) out.script.language = c.language;
   if (c.languageCode) {
     out.niche.relevanceLanguage = c.languageCode;
@@ -192,6 +199,7 @@ export function channelSettings(c) {
   if (c.format) out.script.format = c.format;
   if (c.arc) out.story.defaultArc = c.arc;
   if (c.arcs) out.story.arcs = c.arcs;
+  if (c.wikipedia) out.sources.wikipedia = c.wikipedia === true ? c.languageCode ?? 'en' : String(c.wikipedia);
   if (c.look) out.render.look = c.look;
   if (c.motifs) out.render.motifs = c.motifs;
   return out;

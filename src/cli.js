@@ -10,6 +10,7 @@ import * as P from './pipeline.js';
 import { loadLibrary, trackProblems, addTrack, setTrackRights, setRights, rightsOf, hasLicence } from './music.js';
 import { nicheReport, exploreNiches, adoptNiche } from './niches.js';
 import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
+import { listSources, addSource, removeSource } from './sources.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
@@ -21,7 +22,15 @@ const HELP = `wbp: whiteboard video pipeline
   wbp research [--niche "<name>"] [--query "..."]
                                    find ideas in every niche (or one)
   wbp ideas [--niche "<name>"]     list ideas by score
-  wbp brief [ids...] [--top N]     story format: list the facts to check for an idea (brief.md)
+  wbp source <id>                  the sources a story's brief is drawn from
+  wbp source <id> --file f.txt --label "…" [--url u]
+                                   add a passage you trust (or pipe it in: … | wbp source <id> --label "…")
+  wbp source <id> --wikipedia ["Exact title"]
+                                   add the Wikipedia article about the idea (or that article)
+  wbp source <id> --remove S2      drop a source
+  wbp brief [ids...] [--top N] [--again]
+                                   story format: list the facts to check for an idea (brief.md);
+                                   --again writes a briefed job's brief once more (old one: brief.prev.md)
   wbp draft [ids...] [--top N]     write scripts (stories: from checked briefs) with the local model
   wbp review                       list briefs and scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
@@ -78,6 +87,11 @@ async function main(argv) {
       mood: { type: 'string', multiple: true },
       credit: { type: 'string' },
       'no-open': { type: 'boolean' },
+      file: { type: 'string' },
+      label: { type: 'string' },
+      url: { type: 'string' },
+      wikipedia: { type: 'string' },
+      remove: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -142,7 +156,32 @@ async function main(argv) {
       }
       return;
     case 'brief':
-      return table(await P.brief(ctx, { ids: args, top: num(o.top) ?? 1 }));
+      return table(await P.brief(ctx, { ids: args, top: num(o.top) ?? 1, again: o.again }));
+    case 'source': {
+      const id = need(args[0], 'job id', 'wbp source <id>');
+      const job = store.get(id);
+      if (!job) throw new Error(`No job ${id}`);
+      if (o.remove) {
+        removeSource(cfg, id, o.remove);
+        return console.log(`${id}: removed ${o.remove}`);
+      }
+      if (o.wikipedia !== undefined) {
+        const r = await P.wikipediaSource(ctx, job, { title: o.wikipedia || undefined, niche: job.research?.niche });
+        if (!r) return console.log(`${id}: no Wikipedia article clearly about "${job.source?.title}". If there is one, name it: wbp source ${id} --wikipedia "<exact title>"`);
+        return console.log(`${id}: ${r.source.id} ${r.source.label} (${r.source.text.length.toLocaleString()} characters) ${r.source.url}`);
+      }
+      if (o.file || o.label) {
+        const text = o.file ? fs.readFileSync(o.file, 'utf8') : process.stdin.isTTY ? '' : fs.readFileSync(0, 'utf8');
+        const src = addSource(cfg, id, { label: o.label ?? path.basename(o.file), url: o.url, text, now: ctx.now() });
+        console.log(`${id}: ${src.id} ${src.label} (${src.text.length.toLocaleString()} characters)`);
+        if (job.stage === 'briefed') console.log(`The brief was written before this source; write it again from the sources: wbp brief ${id} --again`);
+        return;
+      }
+      const list = listSources(cfg, id);
+      if (!list.length) return console.log(`${id} has no sources; its brief would come from the model's memory. Add one: wbp source ${id} --file passage.txt --label "…"`);
+      for (const s of list) console.log(`${s.id}  ${s.kind.padEnd(9)}  ${s.text.length.toLocaleString().padStart(7)} chars  ${s.label}${s.url ? `  ${s.url}` : ''}`);
+      return;
+    }
     case 'draft':
       return table(await P.draft(ctx, { ids: args, top: num(o.top) ?? 1 }));
     case 'review':

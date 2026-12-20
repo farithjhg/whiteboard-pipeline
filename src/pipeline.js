@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas, subjectKey } from './research.js';
 import { pickNiche, nicheList } from './niches.js';
+import { listSources, addSource } from './sources.js';
+import { findArticle, getArticle } from './wikipedia.js';
 import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
 import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
@@ -45,7 +47,47 @@ export async function research(ctx, queries, { niche } = {}) {
     }
   }
   log(`${created.length} new ideas (${yt.searchCalls} searches, about ${yt.searchCalls * 100} of the 10,000 daily quota units)`);
+  if (cfg.sources.wikipedia && created.length) {
+    let found = 0;
+    for (let i = 0; i < created.length; i++) {
+      const job = created[i];
+      try {
+        const doc = await wikipediaSource(ctx, job, { niche: niches.find((n) => n.name === job.research.niche) });
+        if (doc) {
+          created[i] = doc.job;
+          found++;
+        }
+      } catch (err) {
+        log(`  Wikipedia: ${err.message}; the ideas are kept without it`);
+        break;
+      }
+    }
+    log(`Wikipedia (${cfg.sources.wikipedia}): an article for ${found} of ${created.length} new ideas`);
+  }
   return created;
+}
+
+// Keep a Wikipedia article as one of the idea's sources: the one research
+// finds for it, or the one a person names by its exact title.
+export async function wikipediaSource(ctx, job, { title, niche } = {}) {
+  const { cfg, store } = ctx;
+  const lang = cfg.sources.wikipedia ?? cfg.niche.relevanceLanguage ?? 'en';
+  const fetchImpl = ctx.deps.wikiFetch?.() ?? globalThis.fetch;
+  // The niche says what world the idea is in ("vallenato"): a name is looked up.
+  if (typeof niche === 'string' || niche === undefined) {
+    const name = niche ?? job.research?.niche;
+    niche = nicheList(cfg).find((n) => n.name === name) ?? cfg.niche;
+  }
+  const article = title
+    ? await getArticle({ fetchImpl, lang, title })
+    : await findArticle({ fetchImpl, lang, title: job.source?.title ?? '', mode: job.research?.mode, niche });
+  if (!article) {
+    if (title) throw new Error(`No article "${title}" on ${lang}.wikipedia.org`);
+    return null;
+  }
+  const src = addSource(cfg, job.id, { label: `Wikipedia (${lang}): ${article.title}`, url: article.url, text: article.text, kind: 'wikipedia', now: ctx.now() });
+  const updated = store.update(job.id, { research: { ...job.research, documented: { source: src.id, title: article.title, url: article.url, chars: article.text.length } } });
+  return { job: updated, source: src };
 }
 
 // ---- scripts ----
@@ -62,26 +104,34 @@ export function readBrief(cfg, id) {
 
 const byScore = (a, b) => (b.research?.score ?? 0) - (a.research?.score ?? 0);
 
-export async function brief(ctx, { ids, top = 1 } = {}) {
+export async function brief(ctx, { ids, top = 1, again = false } = {}) {
   const { cfg, store, log } = ctx;
   const ideas = ids?.length ? ids.map((id) => store.get(id)) : store.inStage('idea').sort(byScore).slice(0, top);
   const done = [];
   for (const idea of ideas) {
-    if (idea.stage !== 'idea') throw new Error(`${idea.id} is ${idea.stage}, not an idea`);
-    log(`Writing the fact brief for ${idea.id}: "${idea.idea?.subject ?? idea.source?.title}"`);
+    if (!idea) throw new Error(`No job ${ids[done.length]}`);
+    // A brief can be written again, say after adding sources; the old one,
+    // with your ticks, is kept as brief.prev.md.
+    if (idea.stage === 'briefed' && !again) throw new Error(`${idea.id} has a brief already. Write it again (your ticks are kept in brief.prev.md): wbp brief ${idea.id} --again`);
+    if (!['idea', 'briefed'].includes(idea.stage)) throw new Error(`${idea.id} is ${idea.stage}, not an idea`);
+    const sources = listSources(cfg, idea.id);
+    log(`Writing the fact brief for ${idea.id}: "${idea.idea?.subject ?? idea.source?.title}"${sources.length ? ` from ${sources.length} source(s) and the model's memory` : ' from the model\'s memory (no sources: wbp source)'}`);
     let res;
     try {
-      res = await writeBrief({ idea, cfg, fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch });
+      res = await writeBrief({ idea, cfg, sources, fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch });
     } catch (err) {
-      store.fail(idea.id, 'brief', err);
+      if (idea.stage === 'idea') store.fail(idea.id, 'brief', err);
       log(`  failed: ${err.message}`);
       continue;
     }
     const file = briefFile(cfg, idea.id);
     jobDir(cfg, idea.id);
-    fs.writeFileSync(file, briefToMarkdown(idea, res.brief));
-    const job = store.update(idea.id, { stage: 'briefed', briefMeta: { facts: res.brief.facts.length, model: res.model, usage: res.usage } });
-    log(`  ${res.brief.facts.length} facts to check -> ${path.relative(cfg.paths.root, file)}`);
+    if (fs.existsSync(file)) fs.copyFileSync(file, file.replace(/\.md$/, '.prev.md'));
+    fs.writeFileSync(file, briefToMarkdown(idea, res.brief, sources));
+    const fromSources = res.brief.facts.filter((f) => f.source && f.source !== 'memory').length;
+    const job = store.update(idea.id, { stage: 'briefed', briefMeta: { facts: res.brief.facts.length, fromSources, model: res.model, usage: res.usage } });
+    log(`  ${res.brief.facts.length} facts to check${sources.length ? `, ${fromSources} from your sources` : ''} -> ${path.relative(cfg.paths.root, file)}`);
+    if (res.cut.length) log(`  ${res.cut.join(', ')} shortened to fit the model's context (script.ollamaNumCtx = ${cfg.script.ollamaNumCtx}); paste only the part about this story`);
     done.push(job);
   }
   return done;

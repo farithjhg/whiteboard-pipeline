@@ -272,6 +272,7 @@ function magnet(j, idx = 0) {
     h('span', { class: 'open-arrow', 'aria-hidden': 'true', text: '→' }),
     h('span', { class: 't', text: j.title || j.id }),
     j.niche && j.niche !== 'default' && ['idea', 'briefed'].includes(j.stage) && h('span', { class: 'm niche', text: j.niche }),
+    j.documented && ['idea', 'briefed'].includes(j.stage) && h('span', { class: 'm niche', title: 'Research found a Wikipedia article about it; it is the first source of the brief', text: 'documented' }),
     h('span', { class: 'm-row' },
       badge && h('span', { class: 'badge', text: badge }),
       sub && h('span', { class: 'm', text: sub }),
@@ -736,10 +737,12 @@ async function jobView(id) {
           ),
         ),
       );
+      if (state.config.format === 'story') body.push(sourcesBox(d));
       break;
     case 'briefed':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `brief.md can't be read: ${d.parseError}` }));
       else body.push(scriptEditor(d, 'brief'));
+      body.push(sourcesBox(d));
       break;
     case 'scripted':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `script.md can't be read: ${d.parseError}` }));
@@ -1129,6 +1132,61 @@ function pickButton(label, accept, onFile, cls = '') {
 }
 
 const AUDIO_TYPES = 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp';
+
+// What the fact brief is drawn from: passages a person trusts, and the
+// Wikipedia article if there is one. Without any, the brief comes from the
+// model's memory and every fact needs a source found for it.
+function sourcesBox(d) {
+  const id = d.job.id;
+  const list = d.sources ?? [];
+  const briefed = d.job.stage === 'briefed';
+  const label = h('input', { type: 'text', placeholder: 'What it is, e.g. \u201cInterview with the composer, 1998\u201d', 'aria-label': 'Source' });
+  const url = h('input', { type: 'url', placeholder: 'https://\u2026 (optional)', 'aria-label': 'Link' });
+  const text = h('textarea', { rows: 6, placeholder: 'Paste the passage about this story', 'aria-label': 'Text' });
+  const wikiTitle = h('input', { type: 'text', placeholder: 'Exact article title (optional)', 'aria-label': 'Wikipedia article' });
+  const add = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api('POST', `/api/jobs/${id}/sources`, { label: label.value, url: url.value, text: text.value });
+      toast(briefed ? 'Source added. Write the brief again to use it.' : 'Source added');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  return h('section', { class: 'opening-box sources-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Sources' }),
+      h('span', { class: list.length ? 'chip uploaded' : 'chip', text: list.length ? `${list.length} source${list.length > 1 ? 's' : ''}` : 'Model\u2019s memory only' })),
+    h('p', { class: 'meta', text: 'The brief takes its facts from these first and says which one each fact came from, so you check it there. Paste the passage itself: an interview, a book page, liner notes.' }),
+    list.length > 0 && h('ul', { class: 'source-list' }, list.map((x) => h('li', {},
+      h('div', { class: 'row between' },
+        h('strong', { text: `${x.id} \u00b7 ${x.label}` }),
+        h('button', { class: 'quiet danger', onclick: async () => {
+          try {
+            await api('DELETE', `/api/jobs/${id}/sources/${x.id}`);
+            toast(`${x.id} removed`);
+            route();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        } }, 'Remove')),
+      h('p', { class: 'meta' }, `${x.kind} \u00b7 ${x.chars.toLocaleString()} characters`, x.url && ' \u00b7 ', x.url && h('a', { href: x.url, target: '_blank', rel: 'noopener', text: 'open' })),
+      h('p', { class: 'readonly', text: `${x.preview}${x.chars > x.preview.length ? '\u2026' : ''}` }),
+    ))),
+    h('details', {},
+      h('summary', { style: 'cursor:pointer;font-weight:600', text: 'Paste a source' }),
+      h('div', { class: 'stack', style: 'margin-top:10px;display:grid;gap:8px' }, label, url, text,
+        h('div', { class: 'row' }, h('button', { onclick: add }, 'Add source')))),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      wikiTitle,
+      h('button', { title: 'Finds the article about this song; with a title, takes that article', onclick: (e) => act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget) }, 'Look it up on Wikipedia'),
+      briefed && h('button', { class: 'primary', title: 'Your current brief, with its ticks, is kept as brief.prev.md', onclick: (e) => act('rebrief', { id }, e.currentTarget) }, 'Write the brief again')),
+  );
+}
 
 function musicBox(d) {
   const m = d.media?.music;

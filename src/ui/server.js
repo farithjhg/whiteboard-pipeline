@@ -13,6 +13,7 @@ import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../
 import { ACTIONS, jobDetail } from './shared.js';
 import { briefFromMarkdown } from '../brief.js';
 import * as P from '../pipeline.js';
+import { addSource, removeSource } from '../sources.js';
 import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
 import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSound } from '../sound.js';
@@ -146,6 +147,14 @@ function startAction(app, body) {
       }
       case 'brief':
         return void (await P.brief(ctx, { ids: [id] }));
+      case 'rebrief':
+        return void (await P.brief(ctx, { ids: [id], again: true }));
+      case 'wikipedia': {
+        const job = ctx.store.get(id);
+        const r = await P.wikipediaSource(ctx, job, { title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined });
+        if (!r) throw new Error(`No Wikipedia article is clearly about "${job.source?.title}". If there is one, type its exact title.`);
+        return append(`${id}: ${r.source.id} ${r.source.label} (${r.source.text.length.toLocaleString()} characters)`);
+      }
       case 'draft':
         return void (await P.draft(ctx, { ids: [id] }));
       case 'approve':
@@ -276,7 +285,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),
           youtubeUpload: Boolean(cfg.env.youtubeClientId && cfg.env.youtubeClientSecret),
         },
-        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, niche: j.research?.niche ?? null, words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
+        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, niche: j.research?.niche ?? null, documented: Boolean(j.research?.documented), words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
         tasks: app.tasks.list(),
         actions: ACTIONS,
       });
@@ -295,6 +304,22 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
       briefFromMarkdown(markdown); // refuse a file draft could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'brief.md'), markdown);
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    if (req.method === 'POST' && (g = m(/^\/api\/jobs\/([^/]+)\/sources$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (!['idea', 'briefed'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; sources feed the brief, before the script`);
+      const { label, url, text } = await readJson(req);
+      addSource(cfg, job.id, { label, url, text, now: Date.now() });
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    if (req.method === 'DELETE' && (g = m(/^\/api\/jobs\/([^/]+)\/sources\/(S\d+)$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      removeSource(cfg, job.id, g[2]);
       return send(res, 200, jobDetail(cfg, job));
     }
 

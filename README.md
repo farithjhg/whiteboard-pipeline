@@ -87,6 +87,20 @@ wbp draft <id>               # refuses while a fact is unticked; tells the story
 wbp approve <id>             # also refuses a beat that names a fact brief.md doesn't have ticked
 ```
 
+**Sources.** Without any, the brief comes from what the model remembers, and every fact needs checking from scratch. Give it text you trust first (an interview, a book page, liner notes), and it takes its facts from that and names the source of each (`— source: S1 · Interview, 1998`); a fact it adds from memory says so.
+
+```bash
+wbp source <id> --file entrevista.txt --label "Interview with the composer, 1998" [--url https://…]
+pbpaste | wbp source <id> --label "Liner notes"     # or pipe it in
+wbp source <id>                                     # list them (output/<id>/sources/S1.md…)
+wbp source <id> --remove S2
+wbp brief <id> --again                              # after adding a source to a briefed job; old brief kept as brief.prev.md
+```
+
+Paste the passage, not a link: pages are not fetched. Long sources are cut to fit the model's context (`script.ollamaNumCtx`), and the run says which.
+
+**Wikipedia** (optional): set `"wikipedia": true` in `channel.json` and research looks each new idea up in the channel language's Wikipedia. When an article clearly about it is found (its title is the song or person, and its text names the artist or a word of the niche, like "vallenato"), it becomes the idea's first source and the card says "documented". It does not change the score. If the lookup finds nothing, or the wrong thing, name the article yourself: `wbp source <id> --wikipedia "Exact title"`. In `wbp ui`, the Sources box on an idea or brief does all of this.
+
 The story follows an **arc**, one beat per step. Song ideas (`niche.mode: "untold"`) use the `song` arc: hook, setting, people, conflict, turn, the song's life, legacy, close. Other ideas use `story.defaultArc`. Arcs live in `story.arcs` (see `src/config.js`), and `channel.json` can add or replace them.
 
 In `script.md` each beat looks like this, and only the lines under it are spoken:

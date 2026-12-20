@@ -43,7 +43,8 @@ function systemPrompt(cfg, focusJob) {
 
 The pipeline, in order:
 1. research: find old popular videos in each of the channel's niches (channel.json "niches"; YouTube API) -> ideas, one per subject, tagged with their niche
-${cfg.script.format === 'story' ? `2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
+${cfg.script.format === 'story' ? `1b. sources: passages the person pastes (Sources box on the idea page) and, if on, the Wikipedia article research found (or the wikipedia action) -> output/<id>/sources/S1.md... The brief takes facts from them first and names the source of each; facts "from the model's memory" still need one found. After adding a source to a briefed job, rebrief writes the brief again (the old one, with its ticks, stays as brief.prev.md).
+2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
 3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
 3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)`}
 4. approve: refuses while any claim is unticked -> "approved"
