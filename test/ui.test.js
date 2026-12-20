@@ -133,6 +133,30 @@ test('render runs local/render.py with the configured voice and streams its log'
   }
 });
 
+test('a cloned voice in config becomes render.py --tts clone arguments', async () => {
+  const { renderCommand } = await import('../src/ui/server.js');
+  const cfg = makeCfg('/ch', { render: { engine: 'local', python: '/py', voice: 'Hugh', clone: { refAudio: 'voice/mi_voz_ref.wav', refText: 'voice/mi_voz_ref.txt', lang: 'es' } } });
+  const [cmd, args] = renderCommand(cfg, 'v1');
+  const all = [cmd, ...args];
+  const i = all.indexOf('--tts');
+  assert.deepEqual(all.slice(i, i + 8), ['--tts', 'clone', '--ref-audio', 'voice/mi_voz_ref.wav', '--ref-text', 'voice/mi_voz_ref.txt', '--lang', 'es']);
+  assert.ok(!all.includes('--voice'), 'the clone replaces the Phonon voice');
+  assert.ok(!all.includes('--tts-engine'), 'no engine set: render.py keeps its default');
+  cfg.render.clone = { ...cfg.render.clone, engine: 'voxcpm2', takes: 2 };
+  const withEngine = renderCommand(cfg, 'v1')[1];
+  const j = withEngine.indexOf('--tts-engine');
+  assert.deepEqual(withEngine.slice(j, j + 4), ['--tts-engine', 'voxcpm2', '--tts-takes', '2']);
+  cfg.render.clone = { ...cfg.render.clone, seed: 77, style: 'con energía' };
+  const kept = renderCommand(cfg, 'v1')[1];
+  const k = kept.indexOf('--tts-seed');
+  assert.deepEqual(kept.slice(k, k + 4), ['--tts-seed', '77', '--tts-style', 'con energía']);
+  cfg.render.look = 'color';
+  cfg.render.motifs = ['button accordion: round buttons'];
+  const looks = renderCommand(cfg, 'v1')[1];
+  const l = looks.indexOf('--look');
+  assert.deepEqual(looks.slice(l, l + 4), ['--look', 'color', '--motif', 'button accordion: round buttons']);
+});
+
 test('render needs an approved script; upload needs confirm', async () => {
   const s = await setup();
   try {
@@ -194,6 +218,324 @@ test('the assistant reads jobs through tools and only proposes actions', async (
     assert.match(requests[0].messages[0].content, new RegExp(`looking at job ${s.job.id}`));
     const toolMsg = requests[1].messages.find((m) => m.role === 'tool');
     assert.equal(JSON.parse(toolMsg.content)[0].id, s.job.id);
+  } finally {
+    await s.close();
+  }
+});
+
+// A fake TTS Python: voice_prep.py writes the reference and prints its JSON
+// line; tts_clone.py reads its job on stdin and writes the test clip.
+function fakeVoicePython(calls) {
+  return (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    let stdin = '';
+    child.stdin = { end: (s) => (stdin = s) };
+    calls.push({ cmd, args, opts, stdin: () => stdin });
+    setImmediate(() => {
+      const wav = Buffer.alloc(44 + 48000); // 1 s of 24 kHz 16-bit mono
+      wav.write('RIFF', 0); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt16LE(16, 34);
+      if (args[0].endsWith('voice_prep.py')) {
+        fs.writeFileSync(args[2], wav);
+        child.stdout.emit('data', Buffer.from('Listening with Whisper...\n{"out": "x", "seconds": 1.0, "text": "Ajá, compadre.", "full_text": "Ajá, compadre. Y otra cosa", "start": 0.1, "end": 1.2}\n'));
+      } else {
+        const job = JSON.parse(stdin);
+        fs.writeFileSync(job.items[0].out, wav);
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ out: job.items[0].out, seconds: 1, cut: 0, note: '', seed: job.seed ?? 4242 })}\n`));
+      }
+      child.emit('close', 0, null);
+    });
+    return child;
+  };
+}
+
+test('voice: an uploaded recording becomes a reference, a test, and the narration voice', async () => {
+  const calls = [];
+  const s = await setup({ spawnImpl: fakeVoicePython(calls) });
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/old.wav', refText: 'voice/old.txt', engine: 'voxcpm2', takes: 2 };
+  s.cfg.paths.configFile = path.join(s.cfg.paths.root, 'wbp.config.json');
+  fs.writeFileSync(s.cfg.paths.configFile, JSON.stringify({ niche: { mode: 'untold' }, render: { engine: 'local', clone: s.cfg.render.clone } }));
+  const base = `http://127.0.0.1:${s.port}`;
+  try {
+    let r = await s.call('GET', '/api/voice');
+    assert.equal(r.json.lang, 'es');
+    assert.equal(r.json.voices.length, 0);
+    assert.match(r.json.paragraph, /compadre/);
+
+    const audio = Buffer.alloc(5000, 1);
+    let res = await fetch(`${base}/api/voice/recordings?ext=m4a&source=upload&name=Mi%20Voz`, { method: 'POST', headers: { 'Content-Type': 'audio/x-m4a' }, body: audio });
+    assert.equal(res.status, 202);
+    const up = await res.json();
+    assert.equal(up.voice, 'mi-voz');
+    let t = await s.waitTask(up.id);
+    assert.equal(t.status, 'done', t.error);
+    const voiceDir = path.join(s.cfg.paths.root, 'voice');
+    assert.equal(fs.readFileSync(path.join(voiceDir, 'originales', 'mi-voz.m4a')).length, 5000);
+    assert.deepEqual(calls[0].args.slice(1), [path.join(voiceDir, 'originales', 'mi-voz.m4a'), path.join(voiceDir, 'mi-voz.wav'), '--lang', 'es', '--max-seconds', '20']);
+    assert.equal(calls[0].cmd, process.execPath);
+    assert.equal(fs.readFileSync(path.join(voiceDir, 'mi-voz.txt'), 'utf8'), 'Ajá, compadre.\n');
+
+    r = await s.call('GET', '/api/voice');
+    assert.equal(r.json.voices[0].name, 'mi-voz');
+    assert.equal(r.json.voices[0].seconds, 1);
+    assert.equal(r.json.voices[0].source, 'upload');
+    assert.equal(r.json.voices[0].fullText, 'Ajá, compadre. Y otra cosa');
+
+    r = await s.call('PUT', '/api/voice/mi-voz/text', { text: 'Ajá, compadre!' });
+    assert.equal(r.status, 200);
+
+    r = await s.call('POST', '/api/voice/mi-voz/test', { text: 'Una prueba.' });
+    assert.equal(r.status, 202);
+    t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    const job = JSON.parse(calls[1].stdin());
+    assert.equal(job.ref_text, 'Ajá, compadre!');
+    assert.equal(job.ref_audio, path.join(voiceDir, 'mi-voz.wav'));
+    assert.equal(job.items[0].text, 'Una prueba.');
+    assert.equal(job.engine, 'voxcpm2');
+    assert.equal(job.takes, 2);
+    r = await s.call('GET', '/api/voice');
+    assert.match(r.json.voices[0].test.url, /^\/voice-files\/pruebas\/mi-voz\.wav/);
+    const clip = await s.call('GET', '/voice-files/pruebas/mi-voz.wav');
+    assert.equal(clip.status, 200);
+
+    r = await s.call('POST', '/api/voice/mi-voz/use', {});
+    assert.equal(r.status, 200);
+    assert.equal(r.json.active, 'mi-voz');
+    const saved = JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8'));
+    assert.deepEqual(saved.niche, { mode: 'untold' }, 'other settings are kept');
+    assert.equal(saved.render.engine, 'local');
+    assert.deepEqual(saved.render.clone, { python: process.execPath, lang: 'es', refAudio: 'voice/mi-voz.wav', refText: 'voice/mi-voz.txt', engine: 'voxcpm2', takes: 2 }, 'engine and takes are kept');
+    assert.match((await s.call('GET', '/api/state')).json.config.voice, /mi-voz\.wav/);
+  } finally {
+    await s.close();
+  }
+});
+
+test('voice: refuses non-audio posts, other sites, bad names and paths out of voice/', async () => {
+  const s = await setup({ spawnImpl: fakeVoicePython([]) });
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/a.wav', refText: 'voice/a.txt' };
+  const base = `http://127.0.0.1:${s.port}`;
+  try {
+    let res = await fetch(`${base}/api/voice/recordings`, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: 'x'.repeat(5000) });
+    assert.equal(res.status, 415);
+    res = await fetch(`${base}/api/voice/recordings`, { method: 'POST', headers: { 'Content-Type': 'audio/webm', Origin: 'https://evil.example' }, body: Buffer.alloc(5000) });
+    assert.equal(res.status, 403);
+    res = await fetch(`${base}/api/voice/recordings`, { method: 'POST', headers: { 'Content-Type': 'audio/webm' }, body: Buffer.alloc(10) });
+    assert.equal(res.status, 400);
+    assert.equal((await s.call('POST', '/api/voice/..%2Fx/use', {})).status, 404);
+    assert.equal((await s.call('POST', '/api/voice/nobody/test', {})).status, 404);
+    fs.writeFileSync(path.join(s.cfg.paths.root, 'secret.wav'), 'x');
+    assert.equal((await s.call('GET', '/voice-files/..%2Fsecret.wav')).status, 404);
+    assert.equal((await s.call('GET', '/voice-files/..%2Fwbp.config.json')).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the opening quote can be written after approval, and is checked', async () => {
+  const s = await setup({ stage: 'approved' });
+  try {
+    const file = path.join(s.cfg.paths.output, s.job.id, 'script.md');
+    const before = fs.readFileSync(file, 'utf8');
+    let r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: '', verse: ['una línea'] });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /Composer/);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['a', 'b', 'c'] });
+    assert.match(r.json.error, /3 lines/);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['  primera   línea ', '', 'segunda línea'] });
+    assert.equal(r.status, 200, r.json?.error);
+    assert.deepEqual(r.json.parsed.opening, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['primera línea', 'segunda línea'] });
+    assert.deepEqual(s.store.get(s.job.id).script.opening.verse, ['primera línea', 'segunda línea']);
+    const after = fs.readFileSync(file, 'utf8');
+    assert.equal(after.replace(/## Opening[^]*?(?=## Script)/, ''), before, 'the rest of script.md is untouched');
+    s.store.update(s.job.id, { stage: 'rendered' });
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'x', composer: 'y', verse: [] })).status, 409);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the opening can be heard in the cloned voice before rendering', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeVoicePython(calls) });
+  const voiceDir = path.join(s.cfg.paths.root, 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+  fs.writeFileSync(path.join(voiceDir, 'v.wav'), 'RIFF');
+  fs.writeFileSync(path.join(voiceDir, 'v.txt'), 'Ajá, compadre.\n');
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/v.wav', refText: 'voice/v.txt', engine: 'voxcpm2', takes: 2 };
+  try {
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/opening/preview`, {});
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /no lines/);
+    await s.call('PUT', `/api/jobs/${s.job.id}/opening`, { song: 'Una hoja en blanco', composer: 'Wilfran Castillo', verse: ['primera línea', 'segunda línea'] });
+    r = await s.call('POST', `/api/jobs/${s.job.id}/opening/preview`, {});
+    assert.equal(r.status, 202, r.json?.error);
+    const t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    const job = JSON.parse(calls[0].stdin());
+    assert.equal(job.items[0].text, 'primera línea, segunda línea. Una hoja en blanco, de Wilfran Castillo.');
+    assert.equal(job.engine, 'voxcpm2');
+    assert.equal(job.ref_text, 'Ajá, compadre.');
+    assert.equal((await s.call('GET', r.json.url)).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+// ffmpeg stand-in: writes its output file (the last argument).
+function fakeFfmpeg(calls) {
+  return (cmd, args) => {
+    calls.push({ cmd, args });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    setImmediate(() => {
+      fs.writeFileSync(args.at(-1), 'converted');
+      child.emit('close', 0);
+    });
+    return child;
+  };
+}
+
+test('your own files: opening recording, music and a scene image, and taking them back', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeFfmpeg(calls) });
+  const base = `http://127.0.0.1:${s.port}`;
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  const scenes = { title: 't', scenes: [{ n: 1, narration: 'Verso.', drawing: 'accordion', opening: { song: 'A', composer: 'B' }, check: null }, { n: 2, narration: 'Hola.', drawing: 'x', check: { passed: false } }] };
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify(scenes));
+  fs.writeFileSync(path.join(local, 'scene_01.wav'), 'tts');
+  const up = (q, type, size = 2000) => fetch(`${base}/api/jobs/${s.job.id}/media?${q}`, { method: 'POST', headers: { 'Content-Type': type }, body: Buffer.alloc(size, 1) });
+  try {
+    let res = await up('kind=opening-voice&ext=m4a', 'audio/x-m4a');
+    assert.equal(res.status, 200);
+    let d = await res.json();
+    assert.equal(d.media.openingVoice, 'local/opening_voice.wav');
+    assert.ok(!fs.existsSync(path.join(local, 'scene_01.wav')), 'the cloned opening is dropped so the render uses yours');
+    assert.ok(fs.existsSync(path.join(local, 'uploads', 'opening-voice.m4a')));
+    assert.ok(calls[0].args.includes('-ar') && calls[0].args.at(-1).endsWith('opening_voice.wav'));
+
+    res = await up('kind=music&ext=mp3', 'audio/mpeg');
+    d = await res.json();
+    assert.equal(d.media.music, 'local/music.m4a');
+    assert.equal((await s.call('GET', `/files/${s.job.id}/local/music.m4a`)).headers.get('content-type'), 'audio/mp4');
+
+    res = await up('kind=scene-image&n=2&ext=jpg', 'image/jpeg');
+    d = await res.json();
+    assert.deepEqual(d.local.scenes[1].check, { passed: true, source: 'upload', attempts: 0 });
+    assert.ok(fs.existsSync(path.join(local, 'scene_02.png')));
+
+    assert.equal((await up('kind=scene-image&n=9&ext=jpg', 'image/jpeg')).status, 400, 'no such scene');
+    assert.equal((await up('kind=music&ext=mp3', 'image/png')).status, 415, 'music must be audio');
+    assert.equal((await up('kind=evil', 'audio/mpeg')).status, 400);
+    assert.equal((await up('kind=music&ext=mp3', 'audio/mpeg', 10)).status, 400, 'empty file');
+    res = await fetch(`${base}/api/jobs/${s.job.id}/media?kind=music&ext=mp3`, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg', Origin: 'https://evil.example' }, body: Buffer.alloc(2000) });
+    assert.equal(res.status, 403);
+
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=scene-image&n=2`)).json;
+    assert.equal(d.local.scenes[1].check, null);
+    assert.ok(!fs.existsSync(path.join(local, 'scene_02.png')));
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=music`)).json;
+    assert.equal(d.media.music, null);
+    d = (await s.call('DELETE', `/api/jobs/${s.job.id}/media?kind=opening-voice`)).json;
+    assert.equal(d.media.openingVoice, null);
+
+    s.store.update(s.job.id, { stage: 'rendered' });
+    assert.equal((await up('kind=music&ext=mp3', 'audio/mpeg')).status, 409, 'not after the video is chosen');
+  } finally {
+    await s.close();
+  }
+});
+
+test('clip music: cut a piece of an uploaded source for the whole video or one scene', async () => {
+  const calls = [];
+  const s = await setup({ stage: 'approved', spawnImpl: fakeFfmpeg(calls) });
+  const base = `http://127.0.0.1:${s.port}`;
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', scenes: [{ n: 1, narration: 'Uno.', drawing: 'a', check: null }, { n: 2, narration: 'Dos.', drawing: 'b', check: null }] }));
+  try {
+    let res = await fetch(`${base}/api/jobs/${s.job.id}/media?kind=clip-source&ext=mp3&name=Acordeón%20suave`, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg' }, body: Buffer.alloc(3000, 1) });
+    assert.equal(res.status, 200);
+    let d = await res.json();
+    assert.equal(d.media.sources.length, 1);
+    const src = d.media.sources[0];
+    assert.equal(src.name, 'Acordeón suave');
+    assert.match(src.id, /^source-\d+$/);
+
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 12, end: 20, target: 'scene', n: 2, volume: 0.7 });
+    assert.equal(r.status, 200, r.json?.error);
+    const clip = r.json.local.scenes[1].clip;
+    assert.deepEqual({ ...clip, file: undefined }, { file: undefined, source: src.id, start: 12, end: 20, volume: 0.7 });
+    assert.ok(fs.existsSync(path.join(local, clip.file)));
+    const cut = calls.at(-1).args;
+    assert.deepEqual(cut.slice(4, 8), ['-ss', '12.00', '-t', '8.00']);
+
+    r = await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 30, target: 'music' });
+    assert.equal(r.json.media.music, 'local/music.m4a');
+
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 5, end: 4, target: 'music' })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: '../../etc', start: 0, end: 4, target: 'music' })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 4, target: 'scene', n: 9 })).status, 400);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/clips`, { source: src.id, start: 0, end: 4, target: 'x' })).status, 400);
+
+    r = await s.call('DELETE', `/api/jobs/${s.job.id}/clips?n=2`);
+    assert.equal(r.json.local.scenes[1].clip, null);
+    assert.ok(!fs.existsSync(path.join(local, clip.file)));
+  } finally {
+    await s.close();
+  }
+});
+
+test('voice: keep the seed of a test take, a delivery hint, and how to say names', async () => {
+  const calls = [];
+  const s = await setup({ spawnImpl: fakeVoicePython(calls) });
+  s.cfg.paths.configFile = path.join(s.cfg.paths.root, 'wbp.config.json');
+  fs.writeFileSync(s.cfg.paths.configFile, JSON.stringify({ niche: { mode: 'untold' } }));
+  const voiceDir = path.join(s.cfg.paths.root, 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+  const wav = Buffer.alloc(44 + 48000); wav.write('RIFF', 0); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt16LE(16, 34);
+  fs.writeFileSync(path.join(voiceDir, 'mia.wav'), wav);
+  fs.writeFileSync(path.join(voiceDir, 'mia.txt'), 'Ajá.\n');
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/mia.wav', refText: 'voice/mia.txt', engine: 'voxcpm2' };
+  try {
+    // a test with no kept seed: the helper draws one and reports it
+    let r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola', style: 'con energía' });
+    assert.equal((await s.waitTask(r.json.id)).status, 'done');
+    let job = JSON.parse(calls.at(-1).stdin());
+    assert.equal(job.seed, null);
+    assert.equal(job.style, 'con energía');
+    let v = (await s.call('GET', '/api/voice')).json;
+    assert.equal(v.voices[0].test.seed, 4242);
+    assert.equal(v.voices[0].test.style, 'con energía');
+
+    // keep it, and the hint
+    v = (await s.call('PUT', '/api/voice/settings', { seed: 4242, style: '  con energía  ' })).json;
+    assert.equal(v.seed, 4242);
+    assert.equal(v.style, 'con energía');
+    const saved = JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8'));
+    assert.equal(saved.render.clone.seed, 4242);
+    assert.equal(saved.niche.mode, 'untold', 'other settings stay');
+
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola' });
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, 4242, 'tests use the kept seed');
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola', newSeed: true });
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, null, '"Try a new seed" draws one');
+
+    assert.equal((await s.call('PUT', '/api/voice/settings', { seed: 1.5 })).status, 400);
+    v = (await s.call('PUT', '/api/voice/settings', { seed: null, style: '' })).json;
+    assert.equal(v.seed, null);
+    assert.equal(v.style, null);
+
+    v = (await s.call('PUT', '/api/voice/pronunciations', { words: [{ word: 'Wilfran', say: 'Uílfran' }, { word: '', say: 'x' }] })).json;
+    assert.deepEqual(v.pronunciations, { Wilfran: 'Uílfran' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(voiceDir, 'pronunciation.json'), 'utf8')), { Wilfran: 'Uílfran' });
   } finally {
     await s.close();
   }

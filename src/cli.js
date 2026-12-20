@@ -85,7 +85,10 @@ async function main(argv) {
       return table(await P.research(ctx, o.query));
     case 'ideas':
       for (const j of store.inStage('idea').sort((a, b) => b.research.score - a.research.score)) {
-        console.log(`${j.id}  score ${j.research.score}  ${j.source.views.toLocaleString()} views ${j.source.publishedAt.slice(0, 4)}  ${j.research.recentStrong} strong recent  "${j.source.title}"`);
+        const r = j.research;
+        const rivals = r.mode === 'untold' ? `${r.recentStrong} story video(s) already` : `${r.recentStrong} strong recent`;
+        console.log(`${j.id}  score ${r.score}  ${j.source.views.toLocaleString()} views ${j.source.publishedAt.slice(0, 4)}  ${rivals}  "${j.source.title}"`);
+        for (const c of r.competitors ?? []) console.log(`      ${c.views.toLocaleString()} views: ${c.title}`);
       }
       return;
     case 'draft':

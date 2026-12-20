@@ -17,6 +17,14 @@ export const DEFAULTS = {
     competitorMinViews: 100_000,
     resultsPerQuery: 50,
     saturationChecksPerRun: 10,
+    // Keep only old videos whose title has one of these words, e.g.
+    // ["historia", "anécdota"] in a music niche. Empty keeps everything.
+    titleMustInclude: [],
+    // What the "how crowded is it now" search looks for; {topic} is the old
+    // title cleaned up. E.g. "historia de la canción {topic}".
+    saturationQuery: '{topic}',
+    // "revive" (default) or "untold": see findIdeas in src/research.js.
+    mode: 'revive',
     regionCode: 'US',
     relevanceLanguage: 'en',
   },
@@ -48,6 +56,19 @@ export const DEFAULTS = {
     // whiteboard-animator (docs/mac-mini-local.md, step 6), and the voice.
     python: '~/wbp-local/bin/python',
     voice: null, // a name from `ollama show phonon`, e.g. "Hugh"
+    // Or narrate in the voice of a short recording (docs/mac-mini-local.md,
+    // "A voice in another language"; or the Voice page in wbp ui):
+    // { "refAudio": "voice/mi_voz.wav", "refText": "voice/mi_voz.txt", "lang": "es",
+    //   "engine": "voxcpm2", "takes": 2 }
+    // engine: "voxcpm2" keeps more of the speaker's accent; "qwen3" (default)
+    // clones the timbre only. takes: tries per scene; Whisper picks the best.
+    clone: null,
+    // local engine: "sketch" (black marker line art) or "color" (ink outlines
+    // with flat marker colour, the editorial-marker look).
+    look: 'sketch',
+    // How to draw recurring objects, so the image model gets them right, e.g.
+    // "sombrero vueltiao: cream woven hat with black stripe bands".
+    motifs: [],
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {

@@ -263,6 +263,87 @@ For the page, set the voice and the Python in `wbp.config.json` rather than on t
 
 `extraArgs` takes any other `render.py` option, such as `["--quantize", "4"]`. The page listens only on 127.0.0.1 and refuses requests from other websites. It runs one render at a time and keeps the Mac awake while it runs.
 
+### A voice in another language (or your own voice)
+
+Phonon's commercial-use voice speaks only English: `phonon:40m-es` and the other language tags are CC BY-NC. For any other language, `local/render.py --tts clone` narrates in the voice of a short recording, through `mlx-audio`, with one of two models, both Apache 2.0:
+
+- **VoxCPM2** (`"engine": "voxcpm2"`) continues the recording, so it keeps more of the speaker's accent and rhythm. Use this one for a regional accent.
+- **Qwen3-TTS 1.7B** (`"engine": "qwen3"`, the default) copies the voice's sound, but the accent drifts towards a neutral one. Record your own voice, or someone else's with their clear permission.
+
+Install it in its own Python, so it can't clash with mflux:
+
+```bash
+uv venv ~/wbp-tts -p 3.12
+source ~/wbp-tts/bin/activate
+uv pip install mlx-audio mlx-whisper soundfile
+```
+
+The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 20 seconds that end on a full sentence and writes the words down for you to correct. It then plays a test sentence, and **Use for narration** saves the settings below.
+
+By hand: record 15 to 20 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
+
+```bash
+cd ~/my-channel && mkdir -p voice
+ffmpeg -i ~/Downloads/recording.m4a -ac 1 -ar 24000 voice/mi_voz_ref.wav
+open -e voice/mi_voz_ref.txt      # type the words spoken in mi_voz_ref.wav, exactly
+```
+
+Then tell `wbp.config.json` to use it, and set the script language:
+
+```json
+"script": { "language": "Spanish", ... },
+"render": { "engine": "local", "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es", "engine": "voxcpm2", "takes": 2 } }
+```
+
+`wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --tts-engine voxcpm2 --tts-takes 2 --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
+
+The first run downloads the voice model (about 2 to 3 GB) and Whisper (about 1.6 GB). `local/tts_clone.py` checks every clip with Whisper:
+
+- **`takes`:** with `"takes": 2`, a scene is spoken up to twice, and the take whose words Whisper hears best is kept. That catches a mangled name.
+- **Repeated reference:** Qwen3-TTS often says the recording's last words again before the new text. That part is cut.
+- **Exclamations:** `¡…!` is spoken as a plain sentence, because both models shout it.
+- **Volume:** every scene is levelled to -23 LUFS.
+
+On an M5 Pro, VoxCPM2 narrates a 12-second scene in about 5 seconds.
+
+**Opening with the song.** A script about a song can start with its first lines, recited, not sung. Fill in the `## Opening` section (research's "untold" mode adds it with the song's name):
+
+```
+## Opening
+Song: Una hoja en blanco
+Composer: Wilfran Castillo
+> first line, exactly as sung
+> second line
+```
+
+The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
+
+**Colour drawings.** Set `"render": {"look": "color"}` for an expressive editorial-marker look: black ink outlines filled with flat marker colour from a warm palette, like the AI whiteboard services. The animator traces the outlines and then brushes the colour in. The drawing descriptions then name each object's colour, and the drawing check accepts colour fills. List recurring objects in `render.motifs` so the image model draws them right. Without it, Z-Image draws a Mexican sombrero and a piano accordion:
+
+```json
+"motifs": [
+  "sombrero vueltiao: the Colombian woven hat, cream colored, with thin black zigzag stripe bands; never a Mexican sombrero",
+  "vallenato accordion: a small diatonic button accordion with round pearl buttons on both ends; never piano keys"
+]
+```
+
+**Steady voice, names and numbers, polish.** On the Voice page:
+
+- **Seeds.** Each test shows its seed. "Keep this take" saves it in `render.clone.seed`, and every scene then starts from it: the voice stays the same through the video, and a re-render sounds the same (the same seed gives identical audio). "Try a new seed" hears another take.
+- **Delivery hint** (VoxCPM2 only, `render.clone.style`): sent as `(hint)text`. With the same seed, the hints tried made the narration about 23% faster (3.0 to 3.65 words a second) with the words still right. Leave it empty to sound like your recording.
+- **Names.** "How to say names" writes `voice/pronunciation.json` (Wilfran → Uílfran). Spanish numbers, dates, percentages and common abbreviations are read out in words on their own ("1997" → "mil novecientos noventa y siete", "1 canción" → "una canción").
+
+Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 300 Hz boxiness, a light de-esser, gentle compression, and a peak limit.
+
+**Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
+
+- **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.
+- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library.
+- **Clip music:** upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed track), set a start and end by ear ("Set from player", "Play the cut"), and send the piece to the background music or under one scene. A scene clip starts with its scene, is cut with a short fade when the scene ends, and dips under the voice; its volume is set per clip. Clips live in `local/clips/` and are named in `scenes.json`, so they follow their scene through re-renders. There is no YouTube downloader: taking audio from other people's videos breaks YouTube's terms and draws Content ID claims.
+- **Replace image:** a picture of your own for one scene, set on a white 1280x720 board. Line drawings animate best; a photo is "drawn" all at once. "Draw it instead" brings back the generated drawing.
+
+**A voice that sounds synthetic usually comes from the reference, not the model.** A clip made by another AI voice gives you an AI voice. A real person's recording sounds far more natural. The reference also sets the mood. Read it with the energy you want, but don't shout: the copy comes out louder than the original.
+
 ## 9. When something goes wrong
 
 | Message or symptom | Fix |

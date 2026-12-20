@@ -96,3 +96,9 @@ test('ollama: missing model and cut-off replies say what to do', async () => {
   await assert.rejects(writeScript({ idea, cfg: ollamaCfg(), fetchImpl: down }), /Is the Ollama app running/);
   await assert.rejects(writeScript({ idea, cfg: ollamaCfg(), fetchImpl: fakeFetch([{ body: { message: { content: 'not json' }, done_reason: 'stop' } }]) }), /not JSON/);
 });
+
+test('an untold-song idea asks for the true story and no invented details', () => {
+  const song = { ...idea, research: { mode: 'untold' } };
+  assert.match(buildPrompt({ idea: song, cfg: makeCfg('/x') }), /true story behind that song[\s\S]*Never invent/);
+  assert.doesNotMatch(buildPrompt({ idea, cfg: makeCfg('/x') }), /true story behind that song/);
+});
