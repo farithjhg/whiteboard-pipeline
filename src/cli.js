@@ -152,6 +152,7 @@ async function main(argv) {
         const r = j.research;
         const rivals = r.mode === 'untold' ? `${r.recentStrong} story video(s) already` : `${r.recentStrong} strong recent`;
         console.log(`${j.id}  score ${r.score}  ${j.source.views.toLocaleString()} views ${j.source.publishedAt.slice(0, 4)}  ${rivals}  "${j.source.title}"${r.niche && r.niche !== 'default' ? `  [${r.niche}]` : ''}`);
+        if (r.documented) console.log(`      documented: ${r.documented.title} (${r.documented.source}) ${r.documented.url}`);
         for (const c of r.competitors ?? []) console.log(`      ${c.views.toLocaleString()} views: ${c.title}`);
       }
       return;
