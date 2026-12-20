@@ -336,6 +336,14 @@ class ScenePrompt(unittest.TestCase):
         self.assertEqual(p, "a man writes\nThe composer: thin, yellow shirt\n\nSTYLE", "not named in the text: added after")
         self.assertEqual(render.scene_prompt({"drawing": "a river"}, cast, "STYLE"), "a river\n\nSTYLE")
 
+    def test_motif_names_match_plurals(self):
+        p = render.motif_pattern("sombrero vueltiao")
+        for t in ("a sombrero vueltiao", "people in sombreros vueltiaos", "Sombreros Vueltiaos"):
+            self.assertTrue(re.search(p, t, re.IGNORECASE), t)
+        self.assertFalse(re.search(p, "a sombrero", re.IGNORECASE))
+        self.assertTrue(re.search(render.motif_pattern("vallenato accordion"), render.OPENING_DRAWING, re.IGNORECASE),
+                        "the opening drawing gets the accordion motif")
+
     def test_motifs_are_spelled_out_when_mentioned(self):
         motifs = ["vallenato accordion: a diatonic button accordion with round pearl buttons; never piano keys", "caja vallenata: a small drum"]
         p = render.scene_prompt({"drawing": "He holds a red vallenato accordion."}, [], "STYLE", motifs)

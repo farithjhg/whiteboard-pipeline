@@ -51,7 +51,7 @@ COLOR_STYLE = (
     "varied line weight, shapes filled with flat marker colors from a warm Caribbean palette: sunflower yellow, "
     "coral red, turquoise, leaf green, warm tan and brown skin tones. Flat color fills with slight marker streaks, "
     "a little cross-hatching for shadow, small accent strokes for motion and emphasis. Expressive characters with "
-    "big readable faces. One centered composition with generous empty white space around it. No background "
+    "big readable faces. One centered composition with generous empty white space around it: every person and object fits whole inside the picture with a clear white margin on all four sides, nothing cut off by the edges. No background "
     "scenery, no paper texture, no frame or border, no gradients, no photo realism. No text, letters or numbers."
 )
 LOOKS = {"sketch": STYLE, "color": COLOR_STYLE}
@@ -80,6 +80,7 @@ CHECK_SCHEMA = {
         "line_art": {"type": "boolean"},
         "matches_scene": {"type": "boolean"},
         "has_text": {"type": "boolean"},
+        "wrong_motif": {"type": "boolean"},
         "problems": {"type": "string"},
     },
 }
@@ -113,7 +114,7 @@ def read_script_md(text: str) -> dict:
 
 OPENING_MAX_LINES, OPENING_MAX_WORDS = 2, 30  # a quote, not a performance (src/review.js)
 OPENING_DRAWING = (
-    "A diatonic button accordion (round buttons on both ends, folded bellows, no piano keys) resting beside "
+    "A vallenato accordion, a diatonic button accordion (round buttons on both ends, folded bellows, no piano keys), resting beside "
     "an open songbook, with a few musical notes floating up. Keep everything in the upper two thirds of the "
     "picture; the bottom third is completely empty white."
 )
@@ -466,6 +467,13 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
 
 
+def motif_pattern(key: str) -> str:
+    """Match a motif's name in singular or plural, word by word:
+    "sombrero vueltiao" also finds "sombreros vueltiaos"."""
+    words = [re.escape(w) + r"(?:s|es)?" for w in key.split()]
+    return r"\b" + r"\s+".join(words) + r"\b"
+
+
 def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | None = None) -> str:
     """What the image model gets: the drawing, with each character's looks
     right after their name (so they stay tied to what that person does), how
@@ -482,12 +490,13 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
             extra.append(f"{c['name'][0].upper() + c['name'][1:]}: {c['look']}")
     for m in motifs or []:
         key, _, look = m.partition(":")
-        if look.strip() and key.strip() and re.search(rf"\b{re.escape(key.strip())}", text, re.IGNORECASE):
+        if look.strip() and key.strip() and re.search(motif_pattern(key.strip()), text, re.IGNORECASE):
             extra.append(f"The {key.strip()} is {look.strip().rstrip('.')}.")
     return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 
-def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str, look: str = "sketch") -> dict:
+def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str, look: str = "sketch",
+                 motifs: list[str] | None = None) -> dict:
     img = base64.b64encode(png.read_bytes()).decode()
     q = (
         "This image is meant to be one scene of a whiteboard explainer video.\n"
@@ -500,6 +509,10 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
         "or missing decoration, or a different arrangement is fine and still counts as true.\n"
         "has_text: does it contain any letters, words or numbers?\n"
+        + ("wrong_motif: is any of these objects in the image drawn differently from its description (for "
+           "example piano keys on a button accordion, a Mexican sombrero instead of the woven one)? False if "
+           "they are drawn right or not in the image.\n" + "\n".join(f"- {m}" for m in motifs) + "\n"
+           if motifs else "") +
         "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
     return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA)
@@ -700,11 +713,12 @@ def main(argv: list[str] | None = None) -> None:
                 ok, why = pixel_check(png)
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
-                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look)
+                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look,
+                                     [m for m in a.motif if re.search(motif_pattern(m.partition(":")[0].strip()), sc["drawing"], re.IGNORECASE)])
                     verdict["vision"] = v
                     # The opening's drawing illustrates the song, not the verse's words.
                     fits = v["matches_scene"] or bool(sc.get("opening"))
-                    ok = v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
+                    ok = v["white_background"] and v.get("line_art", True) and fits and not v["has_text"] and not v.get("wrong_motif")
                     why = v.get("problems") or why
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
                 save()
