@@ -432,8 +432,10 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         how += ("Whenever one of these appears, draw it exactly as described here:\n"
                 + "\n".join(f"- {m}" for m in motifs) + "\n")
     if cast:
-        how += ("These characters recur. Refer to them by these names only, without describing their looks "
-                "again (that is added for you), and list in \"cast\" the names of the ones in each scene:\n"
+        how += ("These characters recur. Refer to them by these names only and never describe their clothes, "
+                "colors or looks (that is added for you; a different shirt color would make them look like "
+                "someone else). List in \"cast\" the names of the ones in each scene. A real person named in the "
+                "narration who is not on this list is a different, separate figure, never one of these:\n"
                 + "\n".join(f"- {c['name']}" for c in cast) + "\n")
     place = setting or "the place and culture of the story"
     prompt = (
@@ -444,7 +446,9 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         "arrangement, in one to three sentences. Show a moment that is happening, caught in the middle of an "
         "action (he scratches out a line and stares at the page), never people posing or presenting to the "
         "viewer. Where it fits, add one or two small, specific, lived-in details of "
-        f"{place} (a worn object, something left on a table), never a full background. Keep recurring "
+        f"{place} (a worn object, something left on a table), never a full background, and never the same "
+        "detail in scene after scene. Do not draw maps, flags or diagrams: show places and journeys through "
+        "people and objects (a suitcase, a bus, a small airplane). Keep recurring "
         f"characters and motifs the same across scenes. Write every description in English, whatever the "
         f"narration's language. {how}"
         "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "

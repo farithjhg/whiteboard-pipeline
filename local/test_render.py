@@ -555,6 +555,8 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("lived-in details of the Colombian Caribbean coast", chats[1])
                 self.assertIn("caught in the middle of an action", chats[1])
                 self.assertIn("- the composer", chats[1])
+                self.assertIn("never describe their clothes", chats[1])
+                self.assertIn("Do not draw maps", chats[1])
         finally:
             render.Drawer = real
             server.shutdown()
