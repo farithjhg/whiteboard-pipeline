@@ -436,6 +436,7 @@ def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
     ref_text = Path(a.ref_text).read_text().strip() if a.ref_text.endswith(".txt") and Path(a.ref_text).exists() else a.ref_text
     job = {
         "engine": getattr(a, "tts_engine", "qwen3"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
+        "seed": getattr(a, "tts_seed", None), "style": getattr(a, "tts_style", None),
         "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
         "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
     }
@@ -472,6 +473,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--tts-engine", default="qwen3", choices=["qwen3", "voxcpm2"], help="--tts clone: voxcpm2 keeps more of the speaker's accent")
     ap.add_argument("--tts-model", default=None, help="--tts clone: model repo; default depends on --tts-engine")
     ap.add_argument("--tts-takes", type=int, default=1, help="--tts clone: takes per scene; the one Whisper understands best is kept")
+    ap.add_argument("--tts-seed", type=int, default=None, help="--tts clone: the same seed for every scene keeps the voice steady (wbp ui, Voice page)")
+    ap.add_argument("--tts-style", default=None, help="--tts clone, voxcpm2: a delivery hint, such as \"con energía, contando una historia\"")
     ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-20 s of clean speech in the voice to use")
     ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
     ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")

@@ -274,6 +274,52 @@ class SceneClips(unittest.TestCase):
             self.assertLess(loud(4.8), -60, "scene 3 is quiet again")
 
 
+class SpokenSpanish(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).parent))
+        import tts_clone
+        self.t = tts_clone
+
+    def test_numbers_and_dates_in_words(self):
+        say = self.t.spoken_es
+        self.assertEqual(say("en 1997"), "en mil novecientos noventa y siete")
+        self.assertEqual(say("el 21 de mayo de 2024"), "el veintiuno de mayo de dos mil veinticuatro")
+        self.assertEqual(say("21 años y 1 canción"), "veintiún años y una canción")
+        self.assertEqual(say("1 día"), "un día")
+        self.assertEqual(say("el 45%"), "el cuarenta y cinco por ciento")
+        self.assertEqual(say("1.000.000 de copias"), "un millón de copias")
+        self.assertEqual(say("2,5 minutos"), "dos coma cinco minutos")
+        self.assertEqual(say("el 1º de mayo"), "el primero de mayo")
+        self.assertEqual(say("100 y 101"), "cien y ciento uno")
+
+    def test_names_and_abbreviations(self):
+        say = self.t.spoken_es
+        self.assertEqual(say("El Dr. Pérez y Wilfran", {"wilfran": "Uílfran"}), "El doctor Pérez y Uílfran")
+        self.assertEqual(say("Pues No. Esa canción"), "Pues No. Esa canción", "a plain No. is not an abbreviation")
+        self.assertEqual(say("Wilfrancito", {"Wilfran": "Uílfran"}), "Wilfrancito", "whole words only")
+
+    def test_whisper_digits_match_words(self):
+        self.assertEqual(self.t.match(self.t.spoken_es("grabada en 1997"), self.t.spoken_es("grabada en mil novecientos noventa y siete")), 1.0)
+
+    def test_names_file_next_to_the_reference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pronunciation.json").write_text(json.dumps({"Oñate": "Oñáte"}))
+            self.assertEqual(self.t.load_say({"ref_audio": str(Path(tmp) / "v.wav")}), {"Oñate": "Oñáte"})
+            self.assertEqual(self.t.load_say({"ref_audio": str(Path(tmp) / "v.wav"), "say": {"a": "b"}}), {"a": "b"})
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+    def test_mastering_chain_runs_and_levels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "in.wav", Path(tmp) / "out.wav"
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=300:d=3,volume=0.05", str(src)], check=True)
+            self.t.level(src, out, -23)
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(out), "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True)
+            lufs = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)[-1])
+            self.assertAlmostEqual(lufs, -23, delta=1.5)
+            with wave.open(str(out)) as w:
+                self.assertEqual((w.getframerate(), w.getnchannels()), (24000, 1))
+
+
 class ReuseScenes(unittest.TestCase):
     def test_kept_scenes_move_to_their_new_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1271,6 +1271,41 @@ async function voiceView() {
     e.target.value = '';
   } });
 
+  // ---- how every narration is told: style, seed, names ----
+  const styleIn = h('input', { type: 'text', value: v.style ?? '', maxlength: '200', placeholder: 'Empty: as in your recording', 'aria-label': 'Delivery hint' });
+  const STYLES = ['con energía, alegre, contando una historia en una parranda', 'cálido y cercano, como contándole a un amigo', 'pausado y emotivo'];
+  const saveSettings = async (patch, msg) => {
+    try { await api('PUT', '/api/voice/settings', patch); toast(msg); route(); } catch (err) { toast(err.message, true); }
+  };
+  const rows = h('div', { class: 'say-rows' });
+  const addRow = (word = '', sayAs = '') => rows.append(h('div', { class: 'row say-row' },
+    h('input', { type: 'text', value: word, placeholder: 'Name as written', 'aria-label': 'Word' }),
+    h('input', { type: 'text', value: sayAs, placeholder: 'How to write it so it sounds right', 'aria-label': 'Say it as' }),
+    h('button', { type: 'button', class: 'quiet small', 'aria-label': 'Remove', onclick: (e) => e.currentTarget.parentElement.remove() }, '×')));
+  for (const [k, val] of Object.entries(v.pronunciations ?? {})) addRow(k, val);
+  if (!Object.keys(v.pronunciations ?? {}).length) addRow();
+  const settings = v.active && h('section', { class: 'voice-in narration-settings' },
+    h('h2', { text: 'How it is told' }),
+    v.engine === 'voxcpm2' && h('div', { class: 'grid-tight' },
+      h('label', { class: 'label', text: 'Delivery hint (VoxCPM2): tried with every test and render' }),
+      h('div', { class: 'row' }, styleIn,
+        h('button', { onclick: () => saveSettings({ style: styleIn.value }, styleIn.value.trim() ? 'Hint saved for new renders' : 'Hint removed') }, 'Save hint')),
+      h('div', { class: 'row' }, STYLES.map((t) => h('button', { type: 'button', class: 'quiet small', onclick: () => { styleIn.value = t; } }, t)))),
+    h('p', { class: 'meta', text: v.seed != null
+      ? `Seed ${v.seed} is kept: every scene starts from it, so the voice stays the same through the video.`
+      : 'No seed kept yet: each test draws a new one. When a test sounds right, keep its seed.' }),
+    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; tests draw new ones') }, 'Forget the seed')),
+    h('label', { class: 'label', text: 'How to say names: numbers and dates are already read out in words' }),
+    rows,
+    h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'quiet small', onclick: () => addRow() }, 'Add a name'),
+      h('button', { onclick: async () => {
+        const words = [...rows.querySelectorAll('.say-row')].map((r) => { const [w, x] = r.querySelectorAll('input'); return { word: w.value, say: x.value }; });
+        try { await api('PUT', '/api/voice/pronunciations', { words }); toast('Names saved'); } catch (err) { toast(err.message, true); }
+      } }, 'Save names')),
+    h('p', { class: 'meta', text: 'Write a name the way it should sound, for example Wilfran as Uílfran. Test it with the name in the test sentence.' }),
+  );
+
   // ---- the voices made so far ----
   function voiceCard(x) {
     const words = h('textarea', { rows: 4, 'aria-label': `What ${x.name} says` }, x.text);
@@ -1282,19 +1317,23 @@ async function voiceView() {
     } }, 'Save words');
     const say = h('textarea', { rows: 3, 'aria-label': 'Test sentence' }, x.test?.text ?? v.testText);
     const testLog = h('p', { class: 'meta', 'aria-live': 'polite' });
-    const testBtn = h('button', { class: 'primary', onclick: async () => {
-      testBtn.disabled = true;
+    const runTest = (newSeed) => async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
       try {
         if (words.value.trim() !== x.text) await api('PUT', `/api/voice/${x.name}/text`, { text: words.value });
-        const t = await api('POST', `/api/voice/${x.name}/test`, { text: say.value });
+        const t = await api('POST', `/api/voice/${x.name}/test`, { text: say.value, newSeed, ...(x.active ? { style: styleIn.value } : {}) });
         testLog.textContent = 'Starting…';
         stream(t.id, (line) => (testLog.textContent = line), async (status, error) => {
-          testBtn.disabled = false;
+          btn.disabled = false;
           if (status === 'done') { toast('Test ready. Press play.'); route(); }
           else { testLog.textContent = error; toast(error, true); }
         });
-      } catch (err) { testBtn.disabled = false; toast(err.message, true); }
-    } }, x.test ? 'Hear it again' : 'Hear a test');
+      } catch (err) { btn.disabled = false; toast(err.message, true); }
+    };
+    const testBtn = h('button', { class: 'primary', onclick: runTest(false) }, x.test ? 'Hear it again' : 'Hear a test');
+    const newSeedBtn = x.active && h('button', { onclick: runTest(true), title: 'Same words, a different take of your voice' }, 'Try a new seed');
+    const keep = x.active && x.test?.seed != null && x.test.seed !== v.seed && h('button', { class: 'go small', onclick: () => saveSettings({ seed: x.test.seed }, `Seed ${x.test.seed} kept: renders will sound like this test`) }, `Keep this take (seed ${x.test.seed})`);
     const useBtn = h('button', { class: 'go', onclick: async () => {
       if (!(await confirmBox(`Narrate with ${x.name}?`, 'New renders on this channel will speak in this voice. Videos already rendered keep theirs.', 'Use this voice'))) return;
       try {
@@ -1312,11 +1351,12 @@ async function voiceView() {
       h('p', { class: 'meta', text: `${x.seconds ?? '?'} s kept${x.source ? `, ${x.source === 'upload' ? 'uploaded file' : 'recorded here'}` : ''}, ${ago(x.createdAt)}` }),
       h('div', { class: 'pair' },
         h('div', {}, h('p', { class: 'label', text: 'Reference' }), h('audio', { controls: true, preload: 'none', src: `/voice-files/${x.name}.wav` })),
-        h('div', {}, h('p', { class: 'label', text: 'Test' }), x.test ? h('audio', { controls: true, preload: 'none', src: x.test.url }) : h('p', { class: 'meta', text: 'No test yet' }))),
+        h('div', {}, h('p', { class: 'label', text: 'Test' }), x.test ? h('audio', { controls: true, preload: 'none', src: x.test.url }) : h('p', { class: 'meta', text: 'No test yet' }),
+          x.test?.seed != null && h('p', { class: 'meta', text: `Seed ${x.test.seed}${x.test.style ? `, hint "${x.test.style}"` : ''}${x.test.seed === v.seed ? ', kept' : ''}` }), keep)),
       h('label', { class: 'label', text: 'What the reference says, word for word' }), words,
       h('div', { class: 'row' }, saveWords, x.fullText && x.fullText !== x.text && h('span', { class: 'meta', text: 'Only the first sentences were kept: 6 to 14 seconds clone best.' })),
       h('label', { class: 'label', text: 'Test sentence' }), say,
-      h('div', { class: 'row' }, testBtn, testLog),
+      h('div', { class: 'row' }, testBtn, newSeedBtn, testLog),
     );
   }
 
@@ -1337,6 +1377,7 @@ async function voiceView() {
         h('p', { class: 'meta', text: 'Record with the phone\'s voice recorder (Voice Memos on iPhone), send it to this Mac with AirDrop, WhatsApp or email, then pick the file. Any common format works: m4a, mp3, wav, ogg, opus.' }),
         h('div', { class: 'row' }, file, h('label', { class: 'button', for: 'voice-file', text: 'Choose a recording' })))),
     progress,
+    settings,
     h('h2', { class: 'voices-head', text: v.voices.length ? 'Voices' : 'No voices yet' }),
     v.voices.length ? h('div', { class: 'voices' }, v.voices.map(voiceCard)) : h('p', { class: 'empty', text: 'Make one above. It shows up here with a test you can listen to before using it.' }),
   );

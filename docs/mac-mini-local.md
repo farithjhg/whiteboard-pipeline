@@ -318,6 +318,14 @@ Composer: Wilfran Castillo
 
 The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
 
+**Steady voice, names and numbers, polish.** On the Voice page:
+
+- **Seeds.** Each test shows its seed. "Keep this take" saves it in `render.clone.seed`, and every scene then starts from it: the voice stays the same through the video, and a re-render sounds the same (the same seed gives identical audio). "Try a new seed" hears another take.
+- **Delivery hint** (VoxCPM2 only, `render.clone.style`): sent as `(hint)text`. With the same seed, the hints tried made the narration about 23% faster (3.0 to 3.65 words a second) with the words still right. Leave it empty to sound like your recording.
+- **Names.** "How to say names" writes `voice/pronunciation.json` (Wilfran → Uílfran). Spanish numbers, dates, percentages and common abbreviations are read out in words on their own ("1997" → "mil novecientos noventa y siete", "1 canción" → "una canción").
+
+Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 300 Hz boxiness, a light de-esser, gentle compression, and a peak limit.
+
 **Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
 
 - **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.

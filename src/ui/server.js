@@ -14,7 +14,7 @@ import { ACTIONS, jobDetail } from './shared.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
-import { voiceRoutes, runPython, ttsPython, voiceLang, TTS_CLONE } from './voice.js';
+import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
@@ -90,7 +90,7 @@ export function renderCommand(cfg, id) {
   const python = expandHome(r.python);
   const c = r.clone;
   const voice = c
-    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
+    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
   const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
@@ -324,7 +324,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fs.mkdirSync(path.dirname(out), { recursive: true });
       const text = openingNarration(o, voiceLang(cfg));
       const spec = {
-        engine: c.engine ?? 'qwen3', model: c.model ?? null, takes: c.takes ?? 1, lang: voiceLang(cfg),
+        ...cloneSettings(cfg),
         ref_audio: path.resolve(root, c.refAudio),
         ref_text: fs.readFileSync(path.resolve(root, c.refText), 'utf8').trim(),
         items: [{ text, out }],

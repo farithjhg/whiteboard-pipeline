@@ -35,6 +35,30 @@ export function voiceLang(cfg) {
   return /spanish|español|espanol/i.test(cfg.script?.language ?? '') ? 'es' : 'en';
 }
 
+// What every clone job takes from render.clone (the Voice page sets them).
+export function cloneSettings(cfg) {
+  const c = cfg.render.clone ?? {};
+  return {
+    engine: c.engine ?? 'qwen3', model: c.model ?? null, takes: c.takes ?? 1, lang: voiceLang(cfg),
+    seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style || null,
+  };
+}
+
+// Merge keys into render.clone in wbp.config.json (null deletes one).
+export function setClone(cfg, patch) {
+  const file = cfg.paths.configFile;
+  const json = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const clone = { ...(json.render?.clone ?? cfg.render.clone ?? {}) };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v == null || v === '') delete clone[k];
+    else clone[k] = v;
+  }
+  json.render = { ...(json.render ?? {}), clone };
+  fs.writeFileSync(file, `${JSON.stringify(json, null, 2)}\n`);
+  cfg.render.clone = clone;
+  return clone;
+}
+
 export const ttsPython = (cfg) => expandHome(cfg.render.clone?.python ?? '~/wbp-tts/bin/python');
 
 // Seconds of audio in a PCM WAV, from its header.
@@ -168,13 +192,18 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
           source: meta.source ?? null,
           fullText: meta.full_text ?? null,
           createdAt: meta.createdAt ?? fs.statSync(path.join(d, f)).mtime.toISOString(),
-          test: fs.existsSync(test) ? { url: `/voice-files/pruebas/${name}.wav?v=${fs.statSync(test).mtimeMs}`, text: meta.testText ?? null } : null,
+          test: fs.existsSync(test) ? { url: `/voice-files/pruebas/${name}.wav?v=${fs.statSync(test).mtimeMs}`, text: meta.testText ?? null, seed: meta.testSeed ?? null, style: meta.testStyle ?? null } : null,
           active: name === active,
         };
       })
       .sort((a, b) => (b.active - a.active) || b.createdAt.localeCompare(a.createdAt));
     const lang = voiceLang(cfg);
-    return { lang, python: ttsPython(cfg), ready: fs.existsSync(ttsPython(cfg)), active, voices, paragraph: PARAGRAPHS[lang] ?? PARAGRAPHS.en, testText: TESTS[lang] ?? TESTS.en };
+    const pf = path.join(d, 'pronunciation.json');
+    let pronunciations = {};
+    try { pronunciations = fs.existsSync(pf) ? JSON.parse(fs.readFileSync(pf, 'utf8')) : {}; } catch {}
+    const c = cfg.render.clone ?? {};
+    return { lang, python: ttsPython(cfg), ready: fs.existsSync(ttsPython(cfg)), active, voices,
+      engine: c.engine ?? 'qwen3', seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style ?? null, pronunciations, paragraph: PARAGRAPHS[lang] ?? PARAGRAPHS.en, testText: TESTS[lang] ?? TESTS.en };
   }
 
   return async function route(req, res, pathname, url) {
@@ -223,20 +252,23 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
 
     if (req.method === 'POST' && (g = /^\/api\/voice\/([^/]+)\/test$/.exec(pathname))) {
       const wav = needVoice(g[1]);
-      const { text } = await readJson(req);
+      const body = await readJson(req);
+      const { text } = body;
       const say = typeof text === 'string' && text.trim() ? text.trim().slice(0, 600) : list().testText;
       busy();
       const python = needPython();
       const name = g[1];
       const d = dir();
       fs.mkdirSync(path.join(d, 'pruebas'), { recursive: true });
+      // "Try a new seed" draws one; otherwise the kept seed, so a test sounds
+      // like the render will.
+      const settings = cloneSettings(cfg);
+      if (body.newSeed) settings.seed = null;
+      if (typeof body.style === 'string') settings.style = body.style.trim().slice(0, 200) || null;
       const job = {
-        engine: cfg.render.clone?.engine ?? 'qwen3',
-        model: cfg.render.clone?.model ?? null,
-        takes: cfg.render.clone?.takes ?? 1,
+        ...settings,
         ref_audio: wav,
         ref_text: fs.readFileSync(path.join(d, `${name}.txt`), 'utf8').trim(),
-        lang: voiceLang(cfg),
         items: [{ text: say, out: path.join(d, 'pruebas', `${name}.wav`) }],
       };
       const task = app.tasks.start({ action: 'voice', label: `Test voice ${name}` }, async (append, t) => {
@@ -244,10 +276,41 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
         const [r] = await runPython(app, python, [TTS_CLONE], { stdin: JSON.stringify(job), append, task: t, cwd: cfg.paths.root });
         const metaFile = path.join(d, `${name}.json`);
         const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
-        fs.writeFileSync(metaFile, `${JSON.stringify({ ...meta, testText: say }, null, 2)}\n`);
+        fs.writeFileSync(metaFile, `${JSON.stringify({ ...meta, testText: say, testSeed: r?.seed ?? null, testStyle: job.style }, null, 2)}\n`);
         append(`Test ready: ${r?.seconds ?? '?'} s${r?.note ?? ''}`);
       });
       return send(res, 202, { ...app.tasks.summary(task), voice: name }), true;
+    }
+
+    // Seed and delivery hint for every narration: {seed: int|null, style: str|null}
+    if (req.method === 'PUT' && pathname === '/api/voice/settings') {
+      const body = await readJson(req);
+      if (!cfg.render.clone) throw new HttpError(400, 'Pick a voice first ("Use this voice")');
+      const patch = {};
+      if ('seed' in body) {
+        if (body.seed !== null && !(Number.isInteger(body.seed) && body.seed >= 0 && body.seed < 2 ** 31)) throw new HttpError(400, 'The seed is a whole number');
+        patch.seed = body.seed;
+      }
+      if ('style' in body) {
+        if (body.style !== null && typeof body.style !== 'string') throw new HttpError(400, 'The style is text');
+        patch.style = body.style?.trim().slice(0, 200) || null;
+      }
+      setClone(cfg, patch);
+      return send(res, 200, list()), true;
+    }
+
+    // How to say names: voice/pronunciation.json, {"Oñate": "Oñáte"}
+    if (req.method === 'PUT' && pathname === '/api/voice/pronunciations') {
+      const { words } = await readJson(req);
+      if (!Array.isArray(words) || words.length > 300) throw new HttpError(400, 'words is a list of {word, say}');
+      const out = {};
+      for (const w of words) {
+        const k = String(w?.word ?? '').trim().slice(0, 60), v = String(w?.say ?? '').trim().slice(0, 120);
+        if (k && v) out[k] = v;
+      }
+      fs.mkdirSync(dir(), { recursive: true });
+      fs.writeFileSync(path.join(dir(), 'pronunciation.json'), `${JSON.stringify(out, null, 2)}\n`);
+      return send(res, 200, list()), true;
     }
 
     if (req.method === 'POST' && (g = /^\/api\/voice\/([^/]+)\/use$/.exec(pathname))) {

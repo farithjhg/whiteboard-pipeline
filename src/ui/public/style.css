@@ -1369,3 +1369,8 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .clip-field { display: inline-flex; align-items: center; gap: 8px; }
 .clip-field input[type=number] { width: 7em; }
 .clip-box select { max-width: 100%; }
+.narration-settings { display: grid; gap: 10px; margin-top: 18px; }
+.narration-settings input[type=text] { flex: 1 1 260px; min-width: 0; }
+.say-rows { display: grid; gap: 6px; }
+.say-row input { flex: 1 1 180px; }
+.grid-tight { display: grid; gap: 6px; }

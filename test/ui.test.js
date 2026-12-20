@@ -146,6 +146,10 @@ test('a cloned voice in config becomes render.py --tts clone arguments', async (
   const withEngine = renderCommand(cfg, 'v1')[1];
   const j = withEngine.indexOf('--tts-engine');
   assert.deepEqual(withEngine.slice(j, j + 4), ['--tts-engine', 'voxcpm2', '--tts-takes', '2']);
+  cfg.render.clone = { ...cfg.render.clone, seed: 77, style: 'con energía' };
+  const kept = renderCommand(cfg, 'v1')[1];
+  const k = kept.indexOf('--tts-seed');
+  assert.deepEqual(kept.slice(k, k + 4), ['--tts-seed', '77', '--tts-style', 'con energía']);
 });
 
 test('render needs an approved script; upload needs confirm', async () => {
@@ -234,7 +238,7 @@ function fakeVoicePython(calls) {
       } else {
         const job = JSON.parse(stdin);
         fs.writeFileSync(job.items[0].out, wav);
-        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ out: job.items[0].out, seconds: 1, cut: 0, note: '' })}\n`));
+        child.stdout.emit('data', Buffer.from(`${JSON.stringify({ out: job.items[0].out, seconds: 1, cut: 0, note: '', seed: job.seed ?? 4242 })}\n`));
       }
       child.emit('close', 0, null);
     });
@@ -477,6 +481,56 @@ test('clip music: cut a piece of an uploaded source for the whole video or one s
     r = await s.call('DELETE', `/api/jobs/${s.job.id}/clips?n=2`);
     assert.equal(r.json.local.scenes[1].clip, null);
     assert.ok(!fs.existsSync(path.join(local, clip.file)));
+  } finally {
+    await s.close();
+  }
+});
+
+test('voice: keep the seed of a test take, a delivery hint, and how to say names', async () => {
+  const calls = [];
+  const s = await setup({ spawnImpl: fakeVoicePython(calls) });
+  s.cfg.paths.configFile = path.join(s.cfg.paths.root, 'wbp.config.json');
+  fs.writeFileSync(s.cfg.paths.configFile, JSON.stringify({ niche: { mode: 'untold' } }));
+  const voiceDir = path.join(s.cfg.paths.root, 'voice');
+  fs.mkdirSync(voiceDir, { recursive: true });
+  const wav = Buffer.alloc(44 + 48000); wav.write('RIFF', 0); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(24000, 24); wav.writeUInt16LE(16, 34);
+  fs.writeFileSync(path.join(voiceDir, 'mia.wav'), wav);
+  fs.writeFileSync(path.join(voiceDir, 'mia.txt'), 'Ajá.\n');
+  s.cfg.render.clone = { python: process.execPath, lang: 'es', refAudio: 'voice/mia.wav', refText: 'voice/mia.txt', engine: 'voxcpm2' };
+  try {
+    // a test with no kept seed: the helper draws one and reports it
+    let r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola', style: 'con energía' });
+    assert.equal((await s.waitTask(r.json.id)).status, 'done');
+    let job = JSON.parse(calls.at(-1).stdin());
+    assert.equal(job.seed, null);
+    assert.equal(job.style, 'con energía');
+    let v = (await s.call('GET', '/api/voice')).json;
+    assert.equal(v.voices[0].test.seed, 4242);
+    assert.equal(v.voices[0].test.style, 'con energía');
+
+    // keep it, and the hint
+    v = (await s.call('PUT', '/api/voice/settings', { seed: 4242, style: '  con energía  ' })).json;
+    assert.equal(v.seed, 4242);
+    assert.equal(v.style, 'con energía');
+    const saved = JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8'));
+    assert.equal(saved.render.clone.seed, 4242);
+    assert.equal(saved.niche.mode, 'untold', 'other settings stay');
+
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola' });
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, 4242, 'tests use the kept seed');
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola', newSeed: true });
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, null, '"Try a new seed" draws one');
+
+    assert.equal((await s.call('PUT', '/api/voice/settings', { seed: 1.5 })).status, 400);
+    v = (await s.call('PUT', '/api/voice/settings', { seed: null, style: '' })).json;
+    assert.equal(v.seed, null);
+    assert.equal(v.style, null);
+
+    v = (await s.call('PUT', '/api/voice/pronunciations', { words: [{ word: 'Wilfran', say: 'Uílfran' }, { word: '', say: 'x' }] })).json;
+    assert.deepEqual(v.pronunciations, { Wilfran: 'Uílfran' });
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(voiceDir, 'pronunciation.json'), 'utf8')), { Wilfran: 'Uílfran' });
   } finally {
     await s.close();
   }
