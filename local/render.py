@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -194,6 +195,97 @@ def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
         if c and (work / c["file"]).exists():
             out.append((work / c["file"], at, d, float(c.get("volume", 0.5))))
         at += d
+    return out
+
+
+def paced_render_video(scenes: list[tuple[Path, Path]], out: Path, quality: str = "medium",
+                       draw_fraction: float = 0.55, draw_max: float = 4.0) -> list[float]:
+    """Animate (png, wav) scenes and join them. Each drawing is traced over
+    draw_fraction of its scene, at most draw_max seconds, then stays on screen
+    while the narration goes on (whiteboard-animator's own default traces
+    over 70% of the scene, which feels slow on 10-second scenes)."""
+    import numpy as np
+    from PIL import Image
+    from whiteboard_animator.animator import WhiteboardAnimator
+    from whiteboard_animator.render import QUALITY, concatenate, probe_duration
+
+    settings = QUALITY.get(quality, QUALITY["medium"])
+    animator = WhiteboardAnimator(fade_duration=0.12)
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    durations = []
+    with tempfile.TemporaryDirectory() as tmp:
+        segments = []
+        for i, (png, wav) in enumerate(scenes):
+            dur = probe_duration(wav)
+            draw = max(0.8, min(dur * draw_fraction, draw_max, dur * 0.9))
+            with Image.open(png) as im:
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGBA", im.size, "white")
+                arr = np.array(Image.alpha_composite(bg, rgba).convert("RGB"))
+            silent = os.path.join(tmp, f"v{i:03d}.mp4")
+            animator.render_to_file(arr, draw, dur, silent, **settings)
+            seg = os.path.join(tmp, f"s{i:03d}.mp4")
+            subprocess.run(["ffmpeg", "-y", "-i", silent, "-i", str(wav), "-c:v", "copy", "-c:a", "aac", seg],
+                           check=True, capture_output=True, env=env)
+            segments.append(seg)
+            durations.append(dur)
+        concatenate(segments, out)
+    return durations
+
+
+def pauses(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[float]:
+    """Middles of the quiet gaps in a recording (where sentences end)."""
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(wav), "-af", f"silencedetect=noise={noise_db}dB:d={min_len}",
+                        "-f", "null", "-"], capture_output=True, text=True, env=env)
+    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    return [(a + b) / 2 for a, b in zip(starts, ends)]
+
+
+def split_old_voices(work: Path, old: dict, scenes: list[dict]) -> dict[int, Path]:
+    """New, shorter scenes cut out of an old scene's recording instead of
+    being narrated again: the cut goes at the pause nearest to where the
+    sentence boundary falls (by word count). Returns {new scene n: wav}."""
+    out = {}
+    for o in old.values():
+        wav = work / f"scene_{o['n']:02d}.wav"
+        if not wav.exists():
+            continue
+        parts = []
+        for sc in scenes:
+            if sc.get("was") or sc.get("opening") or sc["narration"] == o["narration"]:
+                continue
+            at = o["narration"].find(sc["narration"])
+            if at >= 0:
+                parts.append((at, sc))
+        if not parts:
+            continue
+        total = len(o["narration"].split())
+        dur = wav_seconds(wav)
+        quiet = pauses(wav)
+
+        def when(word: int) -> float:
+            if word <= 0:
+                return 0.0
+            if word >= total:
+                return dur
+            guess = dur * word / total
+            near = [p for p in quiet if abs(p - guess) <= 1.5]
+            return min(near, key=lambda p: abs(p - guess)) if near else guess
+
+        for at, sc in parts:
+            w0 = len(o["narration"][:at].split())
+            w1 = w0 + len(sc["narration"].split())
+            t0, t1 = when(w0), when(w1)
+            if t1 - t0 < 0.5:
+                continue
+            dest = work / f"_split_{sc['n']:02d}.wav"
+            env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+            subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav), "-ss", f"{t0:.3f}",
+                            "-to", f"{t1:.3f}", "-af", "afade=t=in:d=0.02", "-c:a", "pcm_s16le", str(dest)],
+                           check=True, env=env)
+            out[sc["n"]] = dest
     return out
 
 
@@ -616,6 +708,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--draw-fraction", type=float, default=0.55, help="part of each scene spent drawing; the finished drawing stays for the rest")
+    ap.add_argument("--draw-max", type=float, default=4.0, help="longest a drawing takes to appear, in seconds")
     ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a), 0-1; it dips further while someone speaks")
     a = ap.parse_args(argv)
 
@@ -678,7 +772,12 @@ def main(argv: list[str] | None = None) -> None:
             if opening and i == 0:
                 sc["opening"] = {"song": opening["song"], "composer": opening["composer"]}
             manifest["scenes"].append(sc)
+        split = split_old_voices(work, old, manifest["scenes"])
         reuse_scene_files(work, manifest["scenes"])
+        for n, f in split.items():
+            f.rename(work / f"scene_{n:02d}.wav")
+        if split:
+            print(f"Cut {len(split)} shorter scenes out of the existing narration (no new voice needed)")
         kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
         if kept:
             print(f"Kept {kept} unchanged scenes; making {len(scenes) - kept} new ones")
@@ -737,18 +836,17 @@ def main(argv: list[str] | None = None) -> None:
 
     # 6. Animate and join.
     try:
-        from whiteboard_animator import Scene, render_video
+        import whiteboard_animator  # noqa: F401
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
     music = work / "music.m4a"
     extras = music.exists() or any(sc.get("clip") for sc in manifest["scenes"])
     voice_only = work / "video_voice.mp4" if extras else out
-    print("Animating...")
-    durations = render_video(
-        [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
-        str(voice_only),
-        quality=a.quality,
+    print(f"Animating (each drawing takes {a.draw_fraction:.0%} of its scene, at most {a.draw_max:g} s)...")
+    durations = paced_render_video(
+        [(work / f"scene_{sc['n']:02d}.png", work / f"scene_{sc['n']:02d}.wav") for sc in manifest["scenes"]],
+        voice_only, a.quality, a.draw_fraction, a.draw_max,
     )
     if extras:
         clips = scene_clips(work, manifest["scenes"], durations or [])

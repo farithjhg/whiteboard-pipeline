@@ -92,7 +92,7 @@ export function renderCommand(cfg, id, { redraw = false } = {}) {
   const voice = c
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
-  const look = [...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
+  const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
   const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];

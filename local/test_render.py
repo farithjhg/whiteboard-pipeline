@@ -350,6 +350,27 @@ class ScenePrompt(unittest.TestCase):
         self.assertEqual(p, "He holds a red vallenato accordion.\nThe vallenato accordion is a diatonic button accordion with round pearl buttons; never piano keys.\n\nSTYLE")
 
 
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class SplitVoices(unittest.TestCase):
+    def test_a_long_scene_is_cut_at_the_pause_between_its_sentences(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            # 3 s of "speech", 0.5 s pause, 2 s of speech: the pause is at 3.0-3.5 s
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=200:d=3", "-f", "lavfi", "-i",
+                            "anullsrc=r=24000:cl=mono", "-f", "lavfi", "-i", "sine=f=200:d=2", "-filter_complex",
+                            "[1]atrim=0:0.5[p];[0][p][2]concat=n=3:v=0:a=1,aresample=24000", "-ac", "1", "-c:a", "pcm_s16le",
+                            str(work / "scene_03.wav")], check=True)
+            old = {"Una dos tres cuatro cinco seis. Siete ocho nueve diez.": {"n": 3, "narration": "Una dos tres cuatro cinco seis. Siete ocho nueve diez."}}
+            new = [{"n": 4, "narration": "Una dos tres cuatro cinco seis.", "was": None},
+                   {"n": 5, "narration": "Siete ocho nueve diez.", "was": None}]
+            got = render.split_old_voices(work, old, new)
+            self.assertEqual(sorted(got), [4, 5])
+            first, second = render.wav_seconds(got[4]), render.wav_seconds(got[5])
+            self.assertAlmostEqual(first, 3.25, delta=0.15, msg="cut in the middle of the pause, not at 3.0 by word count")
+            self.assertAlmostEqual(first + second, 5.5, delta=0.1)
+
+
 class ReuseScenes(unittest.TestCase):
     def test_kept_scenes_move_to_their_new_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:

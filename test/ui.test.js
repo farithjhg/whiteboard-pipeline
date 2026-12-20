@@ -572,4 +572,7 @@ test('render: setting and "New characters and drawings" reach render.py', async 
   assert.equal(args[i + 1], 'the Colombian Caribbean coast');
   assert.ok(args.includes('--redraw-prompts'));
   assert.ok(!renderCommand(cfg, 'v1')[1].includes('--redraw-prompts'));
+  cfg.render.sceneWords = 15;
+  const sw = renderCommand(cfg, 'v1')[1];
+  assert.equal(sw[sw.indexOf('--scene-words') + 1], '15');
 });
