@@ -11,6 +11,8 @@ import { loadLibrary, trackProblems, addTrack, setTrackRights, setRights, rights
 import { nicheReport, exploreNiches, adoptNiche } from './niches.js';
 import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
 import { listSources, addSource, removeSource } from './sources.js';
+import { proofread, describeReport } from './proofread.js';
+import { runCheck } from './check.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
@@ -34,6 +36,8 @@ const HELP = `wbp: whiteboard video pipeline
   wbp draft [ids...] [--top N]     write scripts (stories: from checked briefs) with the local model
   wbp review                       list briefs and scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
+  wbp proofread <id> [--apply]     the copy editor: spelling, accents and words the voice will say wrong;
+                                   --apply corrects script.md and teaches the voice (voice/pronunciation.json)
   wbp reject <id> [reason]         drop an idea or script
   wbp music                        the music library (music/library.json) and what each track lacks
   wbp music add <file> --licence "…" --source "…" [--title "…"] [--role bed|motif|sting]
@@ -44,6 +48,8 @@ const HELP = `wbp: whiteboard video pipeline
   wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
                                    the licence of a file uploaded for one video (e.g. music.m4a)
   wbp render                       list approved scripts and the command that renders each
+  wbp check <id> [--no-vision]     the final reviewer: hears every scene back, measures the sound,
+                                   looks at the characters again (output/<id>/local/review.json)
   wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
   wbp unattach <id>                set a rendered video aside, back to approved, to change and render again
   wbp auth-youtube                 sign in to the YouTube channel (once)
@@ -92,6 +98,8 @@ async function main(argv) {
       url: { type: 'string' },
       wikipedia: { type: 'string' },
       remove: { type: 'string' },
+      apply: { type: 'boolean' },
+      'no-vision': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -191,6 +199,18 @@ async function main(argv) {
       return;
     case 'approve':
       return table([P.approve(ctx, need(args[0], 'job id', 'wbp approve <id>'), { force: o.force })]);
+    case 'proofread': {
+      const id = need(args[0], 'job id', 'wbp proofread <id> [--apply]');
+      for (const l of describeReport(await proofread(ctx, id, { apply: o.apply }), id)) console.log(`  ${l}`);
+      return;
+    }
+    case 'check': {
+      const id = need(args[0], 'job id', 'wbp check <id> [--no-vision]');
+      store.get(id);
+      const r = await runCheck(cfg, id, { vision: !o['no-vision'] });
+      if (r && !r.passed) process.exitCode = 1;
+      return;
+    }
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);
     case 'music': {

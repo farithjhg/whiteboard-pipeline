@@ -246,6 +246,25 @@ Existing jobs keep working: a `script.md` job is treated as a story with one bea
 
 **What phase 3 left out on purpose:** brainstormed ideas, people and events taken from titles, a quota file, and weighting niches by results (phase 4).
 
+## Agents: who checks what
+
+Each stage already had a writer (the local model) and a gate (you). Agents sit between the two, so what reaches you has been read, heard and looked at once. They only report, or correct when asked; none of them skips your approval.
+
+| Agent | Stage | What it does | Where |
+|---|---|---|---|
+| Writer | 3 | brief, beats, narration | `wbp brief`, `wbp draft` |
+| Proofreader | 3, before approve | spelling, accents, grammar and consistency, keeping the regional way of speaking; names and words the voice will say wrong, with a respelling | `wbp proofread <id> [--apply]`, `src/proofread.js` |
+| Art director | 5, per drawing | the drawing matches its scene, motifs drawn right, no text | `vision_check` in `local/render.py` |
+| Music | 4 | picks licensed library tracks per beat by mood | `wbp sound <id>`, `src/sound.js` |
+| Final reviewer | 5, after render | hears every scene back with Whisper and compares it word by word with the script; loudness, peaks and silences; the video's length; each recurring character looked at again (drawn twice, wrong hair or clothes) | `wbp check <id> [--no-vision]`, `local/review_video.py` |
+
+**How the two new ones decide.**
+- The proofreader's answers are checked before they are shown: a quote that is not in the narration, a "fix" that changes nothing, or a word the voice already knows is dropped. `--apply` writes fixes only into `## Script` and only where the quote appears once; the verse is never touched. Respellings go into `voice/pronunciation.json`, so every later narration uses them.
+- The final reviewer compares words by sound, not spelling: accents, numbers in digits or words, s/z/c, b/v and a silent h don't count, and two equal vowels merging ("bola a esto") is not a skip. ll and l do count. Whisper, run without a prompt, wrote "Valedupar" for the take that said it wrong and "Valledupar" for the right one. Words Whisper was unsure of are listed to listen to, not to fix, because it also mishears regional speech ("párele bola").
+- "fix" means the video should not go out like that; "listen" and "look" ask for a person's ear or eye. The check passes with no "fix". Results: `local/review.json`, also on the job page.
+
+**Not built yet:** a director (`wbp produce <id>`) that runs the agents in order and sends a rejected part back to the agent that made it, with a cap on tries: re-narrate a scene the reviewer heard wrong, redraw one with a wrong character.
+
 ## Build order
 
 Each phase works on its own and is useful before the next one exists.

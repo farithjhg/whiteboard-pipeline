@@ -1,0 +1,66 @@
+"""Tests for review_video.py's judgements (no Whisper or Ollama needed)."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import review_video as R  # noqa: E402
+
+
+def heard(text, p=0.95):
+    return [{"word": f" {w}", "start": i * 0.4, "end": i * 0.4 + 0.3, "probability": p} for i, w in enumerate(text.split())]
+
+
+class Voice(unittest.TestCase):
+    def test_a_mispronounced_name_is_caught(self):
+        d = R.compare("murió en Valledupar, a los 57 años.", heard("murió en Valedupar a los 57 años."))
+        self.assertEqual([(x["kind"], x["said"], x["want"]) for x in d], [("changed", "Valedupar", "Valledupar,")])
+
+    def test_numbers_spelling_and_seseo_are_not_errors(self):
+        d = R.compare("Omar Geles murió el 21 de mayo de 2024, en Valledupar.",
+                      heard("Omar Gélez murió el 21 de mayo de 2024 en Valledupar."))
+        self.assertEqual(d, [])
+
+    def test_merged_vowels_are_not_a_skip(self):
+        self.assertEqual(R.compare("Párele bola a esto.", heard("Párele bola esto.")), [])
+
+    def test_a_real_skip_and_an_addition(self):
+        d = R.compare("la canción tiene otro dueño", heard("la canción tiene un otro dueño señor"))
+        kinds = sorted(x["kind"] for x in d)
+        self.assertEqual(kinds, ["extra", "extra"])
+        d = R.compare("la canción tiene otro dueño", heard("la canción tiene dueño"))
+        self.assertEqual([(x["kind"], x["want"]) for x in d], [("missing", "otro")])
+
+    def test_unsure_words_are_to_listen_not_to_fix(self):
+        d = R.compare("ajá compadre", heard("ajá compadre", p=0.3))
+        probs = R.voice_problems(2, d)
+        self.assertTrue(probs and all(p["severity"] == "listen" for p in probs))
+
+
+class Sound(unittest.TestCase):
+    def test_quiet_video_and_silence_inside(self):
+        probs = R.sound_problems({"lufs": -26.0, "peak": -3.0}, [(0.0, 3.0), (40.0, 44.0)], 120.0)
+        self.assertEqual([p["severity"] for p in probs], ["fix", "listen"])
+        self.assertIn("quiet", probs[0]["text"])
+
+    def test_good_level_passes(self):
+        self.assertEqual(R.sound_problems({"lufs": -14.5, "peak": -1.5}, [], 100.0), [])
+
+    def test_no_sound(self):
+        self.assertEqual(R.sound_problems({"lufs": None, "peak": None}, [], 10.0)[0]["severity"], "fix")
+
+
+class Cast(unittest.TestCase):
+    def test_drawn_twice_and_wrong_hair(self):
+        probs = R.cast_problems(4, "the narrator", {"count": 2, "looks_right": False, "differences": "teal hair"})
+        self.assertEqual(len(probs), 2)
+        self.assertIn("2 times", probs[0]["text"])
+        self.assertIn("teal hair", probs[1]["text"])
+
+    def test_right_or_absent(self):
+        self.assertEqual(R.cast_problems(4, "x", {"count": 1, "looks_right": True, "differences": ""}), [])
+        self.assertEqual(R.cast_problems(4, "x", {"count": 0, "looks_right": False, "differences": ""}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

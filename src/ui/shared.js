@@ -52,6 +52,10 @@ export function jobDetail(cfg, job) {
     out.sources = listSources(cfg, job.id).map(({ text, ...x }) => ({ ...x, chars: text.length, preview: text.slice(0, 280) }));
     out.wikipedia = cfg.sources?.wikipedia ?? null;
   }
+  // What the proofreader and the final reviewer found, if they ran.
+  for (const [key, file] of [['proofread', path.join(dir, 'proofread.json')], ['review', path.join(dir, 'local', 'review.json')]]) {
+    try { out[key] = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { out[key] = null; }
+  }
   out.rights = readRights(cfg, job.id);
   if (out.parsed?.beats && ['approved', 'rendered', 'uploaded'].includes(job.stage)) {
     try {
@@ -76,7 +80,9 @@ export const ACTIONS = {
   draft: { label: 'Write script', needsId: true },
   approve: { label: 'Approve script', needsId: true },
   reject: { label: 'Reject', needsId: true },
+  proofread: { label: 'Proofread the script', needsId: true },
   sound: { label: 'Plan the music', needsId: true },
+  check: { label: 'Check the video', needsId: true },
   render: { label: 'Render video', needsId: true },
   attach: { label: 'Use this video', needsId: true },
   unattach: { label: 'Change and render again', needsId: true },

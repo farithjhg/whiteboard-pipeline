@@ -678,7 +678,16 @@ function renderSection(d, { canAttach }) {
       },
     }, 'Use this video'));
   }
+  if (L?.video && !mine) {
+    actions.append(h('button', {
+      class: 'quiet',
+      disabled: Boolean(running),
+      title: 'Hear every scene back and compare it with the script, measure the sound, and look at the characters again. A few minutes.',
+      onclick: (e) => act('check', { id: job.id }, e.currentTarget),
+    }, d.review ? 'Check the video again' : 'Check the video'));
+  }
   if (actions.childNodes.length) bits.push(actions);
+  if (L?.video && d.review) bits.push(reviewBox(d));
 
   if (L?.cast?.length) bits.push(castBox(d, !mine && job.stage === 'approved'));
   if (L?.scenes?.length) {
@@ -786,9 +795,11 @@ async function jobView(id) {
     case 'scripted':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `script.md can't be read: ${d.parseError}` }));
       body.push(scriptEditor(d));
+      body.push(proofBox(d));
       break;
     case 'approved':
       if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
+      body.push(proofBox(d));
       if (d.sound) body.push(soundBox(d));
       body.push(musicBox(d));
       body.push(clipBox(d));
@@ -1224,6 +1235,57 @@ function sourcesBox(d) {
       wikiTitle,
       h('button', { title: 'Finds the article about this song; with a title, takes that article', onclick: (e) => act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget) }, 'Look it up on Wikipedia'),
       briefed && h('button', { class: 'primary', title: 'Your current brief, with its ticks, is kept as brief.prev.md', onclick: (e) => act('rebrief', { id }, e.currentTarget) }, 'Write the brief again')),
+  );
+}
+
+// The proofreader: mistakes in the narration and words the voice would say wrong.
+function proofBox(d) {
+  const { job } = d;
+  const r = d.proofread;
+  const pending = r ? r.issues.filter((i) => !r.applied.includes(i.quote)).length + r.say.filter((w) => !r.learned.includes(w.word)).length : 0;
+  return h('section', { class: 'box', style: 'margin-top:24px' },
+    h('h3', { text: 'Proofreading' }),
+    h('p', { class: 'meta', text: r
+      ? `Read by ${r.by} on ${new Date(r.at).toLocaleString()}. ${r.issues.length || r.say.length ? '' : 'Nothing to correct.'}`
+      : 'Your model reads the narration for spelling, accents and grammar (keeping the regional way of speaking), and lists names the voice would say wrong with a spelling that makes it say them right.' }),
+    r && r.issues.length > 0 && h('ul', { class: 'findings' }, r.issues.map((i) => h('li', {},
+      h('span', { class: `chip ${r.applied.includes(i.quote) ? 'ok' : ''}`, text: r.applied.includes(i.quote) ? 'fixed' : i.kind }), ' ',
+      h('s', { text: i.quote }), ' → ', h('strong', { text: i.fix }),
+      h('span', { class: 'meta', text: ` ${i.problem}` })))),
+    r && r.say.length > 0 && h('div', {},
+      h('p', { class: 'meta', text: 'How the voice should say these (saved in voice/pronunciation.json, for every video):' }),
+      h('ul', { class: 'findings' }, r.say.map((w) => h('li', {},
+        h('span', { class: `chip ${r.learned.includes(w.word) ? 'ok' : ''}`, text: r.learned.includes(w.word) ? 'learned' : 'say' }), ' ',
+        h('strong', { text: w.word }), ' as ', h('strong', { text: w.as }), h('span', { class: 'meta', text: ` ${w.why}` }))))),
+    h('div', { class: 'row', style: 'margin-top:12px' },
+      h('button', { class: r ? 'quiet' : '', onclick: (e) => act('proofread', { id: job.id }, e.currentTarget) }, r ? 'Proofread again' : 'Proofread the script'),
+      pending > 0 && h('button', {
+        onclick: async (e) => {
+          const note = job.stage === 'approved' ? ' Scenes whose words change are narrated again at the next render.' : '';
+          if (await confirmBox('Apply the corrections?', `The fixes go into the script and the names into the voice's pronunciation list.${note}`, 'Apply')) {
+            act('proofread', { id: job.id, apply: true }, e.currentTarget);
+          }
+        },
+      }, `Apply ${pending}`),
+    ),
+  );
+}
+
+// The final reviewer's findings on the rendered video.
+function reviewBox(d) {
+  const r = d.review;
+  const fixes = r.problems.filter((p) => p.severity === 'fix');
+  const notes = r.problems.filter((p) => p.severity !== 'fix');
+  const item = (p) => h('li', {},
+    h('span', { class: `chip ${p.severity === 'fix' ? 'failed' : ''}`, text: p.area }), ' ',
+    h('strong', { text: p.scene ? `Scene ${p.scene}` : 'Whole video' }), ` ${p.text}`);
+  return h('section', { class: 'box', style: 'margin-top:20px' },
+    h('h3', { text: r.passed ? 'Check: nothing to fix' : `Check: ${fixes.length} to fix` }),
+    fixes.length > 0 && h('ul', { class: 'findings' }, fixes.map(item)),
+    notes.length > 0 && h('details', { open: fixes.length === 0 },
+      h('summary', { class: 'meta', style: 'cursor:pointer', text: `${notes.length} to listen to or look at` }),
+      h('ul', { class: 'findings' }, notes.map(item))),
+    h('p', { class: 'meta', text: 'Whisper can mishear regional words; you decide. A wrong word: fix the script or the pronunciation list, delete that scene\'s .wav and render again. A wrong drawing: delete its .png.' }),
   );
 }
 

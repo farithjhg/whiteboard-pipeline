@@ -18,6 +18,8 @@ import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
 import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSound } from '../sound.js';
 import { loadLibrary } from '../music.js';
+import { proofread, describeReport } from '../proofread.js';
+import { runCheck } from '../check.js';
 import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
@@ -135,6 +137,7 @@ function startAction(app, body) {
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
   }
+  if (action === 'check' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; check it when it is done');
   if (action === 'sound' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
   return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
@@ -162,6 +165,16 @@ function startAction(app, body) {
       case 'sound': {
         const sheet = await planSound(ctx, id, { again: true });
         for (const l of describeSheet(sheet)) append(l);
+        return;
+      }
+      case 'proofread': {
+        const r = await proofread(ctx, id, { apply: body.apply === true });
+        for (const l of describeReport(r, id)) append(l);
+        return;
+      }
+      case 'check': {
+        const r = await runCheck(cfg, id, { vision: body.vision !== false, append, task, spawnImpl: app.spawn });
+        if (r && !r.passed) throw new Error(`${r.problems.filter((p) => p.severity === 'fix').length} thing(s) to fix before this video goes out`);
         return;
       }
       case 'reject':
