@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fromMarkdown } from '../review.js';
 import { briefFromMarkdown, briefProblems } from '../brief.js';
 import { mediaInfo } from './media.js';
+import { readRights, rightsProblems } from '../music.js';
+import { readSound, availableTracks, soundProblems } from '../sound.js';
 
 // ---- what the page shows for one job ----
 
@@ -43,6 +45,17 @@ export function jobDetail(cfg, job) {
       };
     } catch {}
   }
+  out.rights = readRights(cfg, job.id);
+  if (out.parsed?.beats && ['approved', 'rendered', 'uploaded'].includes(job.stage)) {
+    try {
+      const sheet = readSound(cfg, job.id);
+      const tracks = availableTracks(cfg, job.id);
+      out.sound = { sheet, tracks, problems: sheet ? soundProblems(cfg, job.id, sheet, out.parsed.beats) : [] };
+    } catch (err) {
+      out.sound = { sheet: null, tracks: [], problems: [err.message] };
+    }
+  }
+  if (job.stage === 'rendered') out.rightsProblems = rightsProblems(cfg, job.id);
   return out;
 }
 
@@ -54,6 +67,7 @@ export const ACTIONS = {
   draft: { label: 'Write script', needsId: true },
   approve: { label: 'Approve script', needsId: true },
   reject: { label: 'Reject', needsId: true },
+  sound: { label: 'Plan the music', needsId: true },
   render: { label: 'Render video', needsId: true },
   attach: { label: 'Use this video', needsId: true },
   upload: { label: 'Upload to YouTube', needsId: true },

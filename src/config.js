@@ -84,6 +84,15 @@ export const DEFAULTS = {
     // Ask for a source on every ticked fact before a story is written.
     requireSources: false,
   },
+  sound: {
+    // The music the channel may use, each with its licence: music/library.json
+    // ("wbp music add"). "wbp sound <id>" plans which of it plays under each
+    // beat (output/<id>/sound.json); render mixes from that plan.
+    library: 'music/library.json',
+    bedVolume: 0.25, // music under the narration, before it dips for the voice
+    cueVolume: 0.6, // a melody or sting for one beat
+    interludeMax: 12, // seconds of melody, at most, in a pause after a beat
+  },
   render: {
     // local/render.py draws, voices and animates on this Mac. "wbp ui" runs
     // it with this Python, the one that has mflux and whiteboard-animator
@@ -153,8 +162,10 @@ export function loadConfig(dir = process.cwd()) {
     root: dir,
     data: path.join(dir, 'data'),
     output: path.join(dir, 'output'),
+    library: null,
     configFile: file,
   };
+  cfg.paths.library = path.resolve(dir, cfg.sound.library);
   cfg.env = {
     youtubeApiKey: process.env.YOUTUBE_API_KEY,
     youtubeClientId: process.env.YOUTUBE_CLIENT_ID,

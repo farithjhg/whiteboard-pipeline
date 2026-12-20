@@ -99,7 +99,31 @@ Sound: music drops out; one slow accordion phrase
 Esa noche no podía dormir...
 ```
 
-`local/render.py` turns each beat into one or more scenes, never mixing two beats in one drawing, and uses the beat's `Picture:` as the idea for its drawing. Change a beat's picture and only its scenes are redrawn; its voice is kept. The song's recited lines (`## Opening`) come right after the hook. `Sound:` is kept in `scenes.json` for the sound stage that comes next ([docs/pipeline-design.md](docs/pipeline-design.md)).
+`local/render.py` turns each beat into one or more scenes, never mixing two beats in one drawing, and uses the beat's `Picture:` as the idea for its drawing. Change a beat's picture and only its scenes are redrawn; its voice is kept. The song's recited lines (`## Opening`) come right after the hook. `Sound:` is what the sound stage below plans from.
+
+### Sound: licensed music, planned beat by beat
+
+The channel keeps the music it may use in `music/`, listed in `music/library.json`. Each track has its role, its moods, **its licence and where it came from**:
+
+```bash
+wbp music add ~/Music/fondo.m4a --role bed --mood nostalgic --licence "own recording" --source "recorded by the channel, 2026"
+wbp music add motivo.m4a --role motif --mood tender --licence "YouTube Audio Library" --source "studio.youtube.com" --credit "Motivo — Artist Name"
+wbp music                    # every track, and what each still lacks (file, licence, source)
+```
+
+Roles: `bed` loops under the narration; `motif` is a short melody that comes back; `sting` marks a moment. A track without a licence or a source is never offered.
+
+Once a story is approved:
+
+```bash
+wbp sound <id>               # the local model reads each beat's Sound: line -> output/<id>/sound.json
+```
+
+The **cue sheet** says, for each beat, whether the bed plays or drops out (silence is a choice), and which motif or sting plays, either **under** the beat's words or **after** them: then the last picture of the beat holds and the melody plays alone, for up to `sound.interludeMax` seconds (12). Adjust it by ear on the job page in `wbp ui` ("Music, beat by beat": listen to each track, change it, save), or in the file. `wbp sound <id> --again` plans it afresh and drops your changes.
+
+`local/render.py` mixes from the cue sheet when there is one: the bed fades out and back in where a beat drops it, picking up where it would have been, and everything dips while the voice speaks. Music uploaded on the job page (`local/music.m4a`) is used only when the cue sheet names it as the bed. Without a cue sheet, render works as before. Every render writes `local/sounds.json`, a ledger of each sound in the mix.
+
+**The rights check.** `wbp upload` holds back a video while any sound in its ledger has no licence. Library tracks get theirs in `library.json`; music and clip sources uploaded for one video get theirs on its page in `wbp ui` (licence boxes) or with `wbp rights <id> music.m4a --licence "…" --source "…"`. Each sound's `credit`, if any, is added to the description as a `Music:` line. A licence written down is your statement, not a check: keep the receipts.
 
 **Channel profile.** `channel.json`, next to `wbp.config.json`, says who the channel is in one place: `language`, `languageCode`, `region`, `audience`, `voice` (how the narration sounds), `format`, `arc`, `arcs`, `look` and `motifs`. Its values win over the same settings in `wbp.config.json`. `wbp init` writes `channel.example.json` to start from.
 

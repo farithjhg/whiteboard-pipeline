@@ -7,6 +7,7 @@ import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
 import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { cleanMetadata, videoResource } from './youtube.js';
+import { rightsProblems, musicCredits } from './music.js';
 
 function jobDir(cfg, id) {
   const dir = path.join(cfg.paths.output, id);
@@ -219,7 +220,11 @@ export async function upload(ctx, { limit, ids } = {}) {
   const { cfg, store, log } = ctx;
   const ready = store.inStage('rendered').filter((j) => !ids?.length || ids.includes(j.id));
   if (ids?.length && ready.length < ids.length) throw new Error(`Only rendered videos can be uploaded; not rendered: ${ids.filter((id) => !ready.some((j) => j.id === id)).join(', ')}`);
-  const jobs = ready.slice(0, limit ?? cfg.youtube.maxUploadsPerRun);
+  // A sound without a licence is the likeliest Content ID claim: hold the
+  // video back until every sound in its mix has one.
+  const blocked = new Map(ready.map((j) => [j.id, rightsProblems(cfg, j.id)]).filter(([, p]) => p.length));
+  for (const [id, problems] of blocked) log(`${id}: not uploaded, ${problems.join('; ')}. Give it a licence (wbp music, or the job page in wbp ui) or take it out of the mix and render again.`);
+  const jobs = ready.filter((j) => !blocked.has(j.id)).slice(0, limit ?? cfg.youtube.maxUploadsPerRun);
   if (!jobs.length) return [];
   const uploader = await ctx.deps.uploader();
   const uploaded = [];
@@ -229,7 +234,7 @@ export async function upload(ctx, { limit, ids } = {}) {
     const s = job.script;
     const meta = cleanMetadata({
       title: s.title,
-      description: [s.description, cfg.youtube.disclosureLine].filter(Boolean).join('\n\n'),
+      description: [s.description, musicCredits(cfg, job.id).join('\n'), cfg.youtube.disclosureLine].filter(Boolean).join('\n\n'),
       tags: [...s.tags, ...cfg.youtube.defaultTags],
     });
     const resource = videoResource(meta, cfg, publishAt);

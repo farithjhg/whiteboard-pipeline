@@ -47,9 +47,10 @@ ${cfg.script.format === 'story' ? `2. brief: the local model lists the facts it 
 3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
 3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)`}
 4. approve: refuses while any claim is unticked -> "approved"
-5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
+${cfg.script.format === 'story' ? `4b. sound: the local model plans which licensed music plays under each beat (bed, silence, a motif under or after a beat) from the beats' Sound lines -> output/<id>/sound.json, which the person adjusts by ear on the job page
+` : ''}5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
 6. the person watches the video, then attach -> "rendered"
-7. upload: to YouTube as ${cfg.youtube.privacyStatus}
+7. upload: to YouTube as ${cfg.youtube.privacyStatus}; refused while any sound in the mix has no licence
 
 Rules:
 - Use the tools to look things up; never guess a job id, a stage or what a script says.
@@ -57,6 +58,7 @@ Rules:
 - Never tick facts or claims, or approve, on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
 - When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
 - For a render, read_job shows each scene's check. A scene that never passed is worth a look: suggest rewriting its "drawing" in scenes.json with fewer, simpler objects.
+- Never suggest music without a licence, or using the song's own recording or melody.
 - Be brief and plain. Short paragraphs, no headings.
 Settings: scripts by ${cfg.script.ollamaModel}; rendered on this Mac; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
 }

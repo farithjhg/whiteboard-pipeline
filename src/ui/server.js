@@ -15,6 +15,8 @@ import { briefFromMarkdown } from '../brief.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
+import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSound } from '../sound.js';
+import { loadLibrary } from '../music.js';
 import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
@@ -130,6 +132,7 @@ function startAction(app, body) {
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
   }
+  if (action === 'sound' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
   return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
     const ctx = app.ctx(append);
@@ -145,6 +148,11 @@ function startAction(app, body) {
         return void (await P.draft(ctx, { ids: [id] }));
       case 'approve':
         return void P.approve(ctx, id, { force: false });
+      case 'sound': {
+        const sheet = await planSound(ctx, id, { again: true });
+        for (const l of describeSheet(sheet)) append(l);
+        return;
+      }
       case 'reject':
         P.reject(ctx, id, reason ?? '');
         return append(`${id} rejected`);
@@ -294,6 +302,42 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fromMarkdown(markdown); // refuse a file approve could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
       return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // The cue sheet, as edited by ear on the job page.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/sound$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}; the music can only change before the video is made`);
+      if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      const body = await readJson(req);
+      const beats = storyBeats(cfg, job.id);
+      if (!beats) throw new HttpError(400, 'Only a story in beats has a cue sheet');
+      const vol = (v, d) => (typeof v === 'number' ? Math.round(v * 100) / 100 : d);
+      const track = (t) => (typeof t === 'string' && t ? t : null);
+      const given = new Map((Array.isArray(body.beats) ? body.beats : []).map((b) => [Number(b?.beat), b]));
+      const sheet = {
+        bed: track(body.bed?.track) ? { track: body.bed.track, volume: vol(body.bed.volume, cfg.sound.bedVolume) } : null,
+        opening: { bed: Boolean(body.opening?.bed) },
+        beats: beats.map((bt, i) => {
+          const b = given.get(i + 1) ?? {};
+          const cue = track(b.cue?.track) ? { track: b.cue.track, at: b.cue.at === 'after' ? 'after' : 'under', volume: vol(b.cue.volume, cfg.sound.cueVolume) } : null;
+          return { beat: i + 1, kind: bt.kind, sound: bt.sound, bed: b.bed !== false, cue };
+        }),
+        planned: readSound(cfg, job.id)?.planned ?? null,
+        edited: new Date().toISOString(),
+      };
+      const problems = soundProblems(cfg, job.id, sheet, beats);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      writeSound(cfg, job.id, sheet);
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // A library track, to listen to while choosing.
+    if (req.method === 'GET' && (g = m(/^\/music\/(.+)$/))) {
+      const rel = decodeURIComponent(g[1]);
+      if (!loadLibrary(cfg).tracks.some((t) => t.file === rel)) throw new HttpError(404, 'Not in the music library');
+      return serveFile(req, res, inside(cfg.paths.root, rel));
     }
 
     // The opening quote can still be written after approval: it's a short,

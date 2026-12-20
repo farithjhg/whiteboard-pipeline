@@ -11,7 +11,7 @@ export function tmpDir() {
 export function makeCfg(root, over = {}) {
   const cfg = structuredClone(DEFAULTS);
   for (const [k, v] of Object.entries(over)) Object.assign(cfg[k], v);
-  cfg.paths = { root, data: path.join(root, 'data'), output: path.join(root, 'output') };
+  cfg.paths = { root, data: path.join(root, 'data'), output: path.join(root, 'output'), library: path.join(root, 'music', 'library.json') };
   cfg.env = {};
   return cfg;
 }

@@ -746,6 +746,7 @@ async function jobView(id) {
       break;
     case 'approved':
       if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
+      if (d.sound) body.push(soundBox(d));
       body.push(musicBox(d));
       body.push(clipBox(d));
       body.push(renderSection(d, { canAttach: true }));
@@ -761,10 +762,15 @@ async function jobView(id) {
         h('div', { class: 'video-frame' },
           h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/video.mp4?v=${Date.now()}` }),
         ),
+        d.rightsProblems?.length > 0 && h('div', { class: 'error', style: 'margin-top:18px' },
+          h('p', { text: 'Not uploaded until every sound in the mix has a licence:' }),
+          h('ul', {}, d.rightsProblems.map((p) => h('li', { text: p }))),
+          h('p', { class: 'meta', text: 'Library tracks: wbp music. This video\u2019s own uploads: the licence boxes below, or wbp rights.' })),
+        d.rightsProblems?.length > 0 && rightsList(d),
         h('div', { class: 'row', style: 'margin-top:18px' },
           h('button', {
             class: 'primary',
-            disabled: !state.config.youtubeUpload,
+            disabled: !state.config.youtubeUpload || d.rightsProblems?.length > 0,
             title: state.config.youtubeUpload ? '' : 'Add the YouTube OAuth client to .env and run wbp auth-youtube',
             onclick: async (e) => {
               if (await confirmBox('Upload to YouTube?', `“${title}” goes up as ${state.config.privacy}. You can change that in YouTube Studio afterwards.`, 'Upload')) {
@@ -951,6 +957,136 @@ function assistantView() {
   );
 }
 
+// ---------- the cue sheet: which music plays under each beat ----------
+
+function rightsForm(d, file) {
+  const r = d.rights?.[file] ?? {};
+  const input = (name, label, value, ph) => h('label', { class: 'clip-field' }, h('span', { text: label }), h('input', { name, value: value ?? '', placeholder: ph, 'aria-label': label }));
+  const form = h('form', { class: 'rights-form' },
+    h('div', { class: 'row' },
+      input('licence', 'Licence', r.licence, 'own recording · YouTube Audio Library · bought from …'),
+      input('source', 'Where it came from', r.source, 'recorded by …, 2026 · a URL'),
+      input('credit', 'Credit in the description', r.credit, 'optional')),
+    h('div', { class: 'row' },
+      h('button', { type: 'submit', class: r.licence ? '' : 'primary' }, r.licence ? 'Save licence' : 'Add licence'),
+      h('span', { class: r.licence ? 'chip uploaded' : 'chip failed', text: r.licence ? 'Licensed' : 'No licence: it blocks the upload' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    try {
+      await api('PUT', `/api/jobs/${d.job.id}/rights`, { file, licence: f.get('licence'), source: f.get('source'), credit: f.get('credit') });
+      toast('Licence saved');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  return form;
+}
+
+// Licence boxes for this video's own files, on the rendered page.
+function rightsList(d) {
+  const files = [d.media?.music && 'music.m4a', ...(d.media?.sources ?? []).map((x) => `uploads/${x.id}.m4a`)].filter(Boolean);
+  if (!files.length) return null;
+  return h('section', { class: 'opening-box' }, h('h2', { text: 'Licences of this video\u2019s uploads' }),
+    files.map((f) => h('div', {}, h('p', { class: 'label', text: f === 'music.m4a' ? 'Background music' : (d.media.sources.find((x) => f.includes(x.id))?.name ?? f) }), rightsForm(d, f))));
+}
+
+function soundBox(d) {
+  const id = d.job.id;
+  const { sheet, tracks, problems } = d.sound;
+  const usable = tracks.filter((t) => t.usable);
+  const beats = d.parsed.beats;
+  const hasVerse = Boolean(d.parsed.opening?.verse?.length);
+  const head = h('div', { class: 'row between' },
+    h('h2', { text: 'Music, beat by beat' }),
+    sheet ? h('span', { class: 'chip approved', text: sheet.planned?.by ? `Planned by ${sheet.planned.by}${sheet.edited ? ', edited' : ''}` : 'Cue sheet' }) : h('span', { class: 'chip', text: 'Not planned' }));
+  const intro = h('p', { class: 'meta', text: 'Each beat\u2019s Sound line says what it should feel like. The bed is the music under the narration; a cue is a motif or sting for one beat, under its words or alone in a pause after them. Only music with a licence can be picked.' });
+  const libNote = usable.length
+    ? h('p', { class: 'meta', text: `${usable.length} track(s) with a licence in the library.` })
+    : h('p', { class: 'note', text: 'The music library has no track with a licence yet. In Terminal: wbp music add <file> --licence "own recording" --source "\u2026". Or upload music for this video below and give it a licence.' });
+  const blocked = tracks.filter((t) => !t.usable);
+  const blockedNote = blocked.length > 0 && h('details', {}, h('summary', { class: 'meta', text: `${blocked.length} track(s) can\u2019t be used yet` }),
+    h('ul', {}, blocked.map((t) => h('li', { class: 'meta', text: `${t.file}: ${t.problems.join(', ')}` }))));
+  const plan = h('button', { class: sheet ? 'quiet' : 'primary', onclick: async (e) => {
+    if (sheet && !(await confirmBox('Plan the music again?', 'Your model writes a new cue sheet and your changes to this one are lost.', 'Plan again'))) return;
+    act('sound', { id }, e.currentTarget);
+  } }, sheet ? 'Plan again' : 'Plan the music');
+  if (!sheet) return h('section', { class: 'opening-box sound-box' }, head, intro, libNote, blockedNote, h('div', { class: 'row' }, plan));
+
+  const trackSelect = (value, label, onlyBeds) => {
+    const list = usable.filter((t) => !onlyBeds || t.role === 'bed');
+    const known = list.some((t) => t.file === value);
+    return h('select', { 'aria-label': label },
+      h('option', { value: '', text: 'none' }),
+      !known && value && h('option', { value, text: `${value} (can\u2019t be used)`, selected: true }),
+      list.map((t) => h('option', { value: t.file, text: `${t.title} \u00b7 ${t.role}${t.moods.length ? ` \u00b7 ${t.moods.join(', ')}` : ''}`, selected: t.file === value })));
+  };
+  const range = (value, label) => h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(value), 'aria-label': label });
+  const listen = (sel) => {
+    const audio = h('audio', { controls: true, preload: 'none', class: 'sound-preview' });
+    const set = () => {
+      const f = sel.value;
+      audio.hidden = !f;
+      if (f) audio.src = f.startsWith('local/') ? `/files/${id}/${f}` : `/music/${encodeURIComponent(f).replace(/%2F/g, '/')}`;
+    };
+    sel.addEventListener('change', set);
+    set();
+    return audio;
+  };
+
+  const bedSel = trackSelect(sheet.bed?.track ?? '', 'Bed under the narration', false);
+  const bedVol = range(sheet.bed?.volume ?? 0.25, 'Bed volume');
+  const verseBed = h('input', { type: 'checkbox', checked: Boolean(sheet.opening?.bed), 'aria-label': 'Bed plays under the verse' });
+  const rows = beats.map((bt, i) => {
+    const b = sheet.beats.find((x) => x.beat === i + 1) ?? { bed: true, cue: null };
+    const bed = h('input', { type: 'checkbox', checked: b.bed !== false, 'aria-label': `Bed under beat ${i + 1}` });
+    const cue = trackSelect(b.cue?.track ?? '', `Cue for beat ${i + 1}`, false);
+    const at = h('select', { 'aria-label': `When the cue of beat ${i + 1} plays` },
+      h('option', { value: 'under', text: 'under the words', selected: b.cue?.at !== 'after' }),
+      h('option', { value: 'after', text: 'alone, after the words', selected: b.cue?.at === 'after' }));
+    const vol = range(b.cue?.volume ?? 0.6, `Cue volume, beat ${i + 1}`);
+    const cueOpts = h('span', { class: 'row' }, at, vol);
+    const sync = () => { cueOpts.hidden = !cue.value; };
+    cue.addEventListener('change', sync);
+    sync();
+    const el = h('div', { class: 'cue-row' },
+      h('div', {},
+        h('p', { class: 'label', text: `Beat ${i + 1}${bt.kind ? ` \u00b7 ${bt.kind}` : ''}` }),
+        h('p', { class: 'meta', text: bt.sound ? `Sound: ${bt.sound}` : 'No sound note' }),
+        h('p', { class: 'meta cue-words', text: ((w) => (w.length > 14 ? `${w.slice(0, 14).join(' ')}\u2026` : w.join(' ')))(bt.narration.split(/\s+/)) })),
+      h('div', { class: 'cue-controls' },
+        h('label', { class: 'row' }, bed, h('span', { text: 'bed plays' })),
+        h('span', { class: 'row' }, cue, cueOpts),
+        listen(cue)));
+    return { el, read: () => ({ beat: i + 1, bed: bed.checked, cue: cue.value ? { track: cue.value, at: at.value, volume: Number(vol.value) } : null }) };
+  });
+  const save = h('button', { class: 'primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      await api('PUT', `/api/jobs/${id}/sound`, {
+        bed: bedSel.value ? { track: bedSel.value, volume: Number(bedVol.value) } : null,
+        opening: { bed: verseBed.checked },
+        beats: rows.map((r) => r.read()),
+      });
+      toast('Cue sheet saved. Render again to hear it.');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  } }, 'Save cue sheet');
+  return h('section', { class: 'opening-box sound-box' }, head, intro, libNote, blockedNote,
+    problems.length > 0 && h('div', { class: 'error' }, h('p', { text: 'The cue sheet can\u2019t be used as it is:' }), h('ul', {}, problems.map((p) => h('li', { text: p })))),
+    h('div', { class: 'cue-row cue-bed' },
+      h('div', {}, h('p', { class: 'label', text: 'Bed' }), h('p', { class: 'meta', text: 'Loops under the narration and dips when the voice speaks.' })),
+      h('div', { class: 'cue-controls' }, h('span', { class: 'row' }, bedSel, bedVol), listen(bedSel),
+        hasVerse && h('label', { class: 'row' }, verseBed, h('span', { text: 'also under the recited verse' })))),
+    rows.map((r) => r.el),
+    h('div', { class: 'row' }, save, plan));
+}
+
 // ---------- your own files: opening recording, music, scene images ----------
 
 async function sendMedia(jobId, kind, file, n) {
@@ -999,7 +1135,9 @@ function musicBox(d) {
       h('h2', { text: 'Background music' }),
       m ? h('span', { class: 'chip uploaded', text: 'Under the whole video' }) : h('span', { class: 'chip', text: 'None' })),
     h('p', { class: 'meta', text: 'An mp3 or similar, played softly under the narration and dipping when the voice speaks. Use music you may monetize: your own, or a track from the YouTube Audio Library. Never the song itself.' }),
+    d.sound?.sheet && h('p', { class: 'note', text: 'This story has a cue sheet: this music plays only if you pick it there as the bed (\u201cMusic uploaded for this video\u201d).' }),
     m && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${m}?v=${Date.now()}` }),
+    m && rightsForm(d, 'music.m4a'),
     h('div', { class: 'row' },
       pickButton(m ? 'Replace music' : 'Add music', AUDIO_TYPES, async (f) => {
         await sendMedia(d.job.id, 'music', f);
@@ -1035,7 +1173,11 @@ function clipBox(d) {
 
   const pick = h('select', { 'aria-label': 'Audio to clip from' }, sources.map((x) => h('option', { value: x.id, text: x.name })));
   const audio = h('audio', { controls: true, preload: 'metadata' });
-  const setSrc = () => { audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`; };
+  const rightsSlot = h('div');
+  const setSrc = () => {
+    audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`;
+    rightsSlot.replaceChildren(rightsForm(d, `uploads/${pick.value}.m4a`));
+  };
   pick.addEventListener('change', setSrc);
   setSrc();
   const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
@@ -1089,6 +1231,7 @@ function clipBox(d) {
   return h('section', { class: 'opening-box clip-box' }, ...parts,
     h('div', { class: 'row' }, pick, upload),
     audio,
+    rightsSlot,
     h('div', { class: 'row' }, st.el, en.el),
     h('div', { class: 'row' }, play, len),
     h('div', { class: 'row' }, where, volRow),

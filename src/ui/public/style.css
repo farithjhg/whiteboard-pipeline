@@ -1374,3 +1374,17 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .say-rows { display: grid; gap: 6px; }
 .say-row input { flex: 1 1 180px; }
 .grid-tight { display: grid; gap: 6px; }
+
+/* ---- the cue sheet ---- */
+.sound-box { display: grid; gap: 12px; }
+.cue-row { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.4fr); gap: 16px; padding: 12px 0; border-top: 1px dashed var(--line-strong); }
+.cue-row .label { font-weight: 650; margin: 0; }
+.cue-row .meta { margin: 2px 0 0; }
+.cue-words { font-style: italic; }
+.cue-controls { display: grid; gap: 8px; align-content: start; }
+.cue-controls select { max-width: 100%; min-width: 0; }
+.cue-controls input[type=range] { width: 110px; }
+.sound-preview { width: 100%; max-width: 420px; height: 34px; }
+@media (max-width: 760px) { .cue-row { grid-template-columns: 1fr; } }
+.rights-form { display: grid; gap: 8px; margin-top: 8px; }
+.rights-form input { font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 6px 10px; background: #fff; color: var(--ink); min-width: 0; width: 15em; }

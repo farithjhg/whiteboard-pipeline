@@ -187,12 +187,27 @@ Existing jobs keep working: a `script.md` job is treated as a story with one bea
 - **`script.format`** chooses the flow: `"explainer"` (the default, as before) or `"story"`.
 - **Stages**: phase 1 adds `briefed` between `idea` and the existing `scripted`; `storied` and `sounded` above are not built.
 
+
+## What phase 2 built, and where it differs from the plan above
+
+- **Music library**: `music/library.json`, written by `wbp music add`. Each track has a file, title, role (`bed`, `motif`, `sting`), moods, licence, source and an optional credit. Key and tempo are not recorded yet. `wbp music` lists the tracks and what each lacks. A track with no licence or no source is never offered to the planner or the UI.
+- **Cue sheet**: `wbp sound <id>` (or "Plan the music" in `wbp ui`) writes `output/<id>/sound.json` for an approved story. The model sees each beat's `Sound:` line and the usable tracks, and must answer with tracks from that list (a schema enum). An invented track is dropped. Per beat the sheet says whether the bed plays, plus an optional cue `under` the words or `after` them. The verse has its own bed switch. Fades are fixed in the renderer rather than written per cue. With an empty library, the sheet has no music and says how to add some.
+- **No `sounded` stage**: the job stays `approved`, and `sound.json` is an editable file like `script.md`. It is edited on the job page, where each track can be heard. Planning again needs `--again`, so edits are not overwritten by accident.
+- **Voice is unchanged**: one channel narrator (the Voice page). There is no change of delivery per beat yet.
+- **Melodies**: these are library tracks with the `motif` role, recorded by you or licensed. An interlude (`after`) holds the beat's last picture and plays the motif alone. No music model was added.
+- **Mix**: `render.py` plays the bed only through the beats that keep it, with fades where it stops. Each run of the bed starts at its own timestamp, so it continues rather than restarting. Interludes are added by padding the scene's audio with silence (`pad_NN.wav`; the cached voice is untouched). Scene clips uploaded in the UI still work. `local/music.m4a` is used only if the sheet names it as the bed (`local/music.m4a`). Without a sheet, the old mix runs unchanged.
+- **Rights ledger**: every render writes `local/sounds.json`. `wbp upload` looks up each sound's licence:
+  - library tracks in `library.json`;
+  - a job's uploads in `local/rights.json`, set on the job page or with `wbp rights`.
+
+  A clip inherits its source's licence. A video rendered before the ledger existed is checked from its uploaded music and clips. Upload holds back any video with an unlicensed sound. Credits become `Music:` lines in the description.
+
 ## Build order
 
 Each phase works on its own and is useful before the next one exists.
 
-1. **Channel profile and story beats.** `channel.json`; `brief.md` with fact gating; `story.md` with beats; a storyteller's prompt; render scenes from beats. This changes video quality the most.
-2. **Sound stage.** Music library with licences, the cue sheet, the mix in `render.py`, the rights check at upload. Most of the parts exist in `src/ui/media.js`; this gives them a plan to follow.
+1. **Channel profile and story beats** (built). `channel.json`; `brief.md` with fact gating; `story.md` with beats; a storyteller's prompt; render scenes from beats. This changes video quality the most.
+2. **Sound stage** (built; see above). Music library with licences, the cue sheet, the mix in `render.py`, the rights check at upload. Most of the parts exist in `src/ui/media.js`; this gives them a plan to follow.
 3. **Niches and ideas.** `wbp niches`, idea sources and scoring, with today's `untold` mode as the first idea source.
 4. **Learn.** `wbp stats` and the feedback into scoring.
 

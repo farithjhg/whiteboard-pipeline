@@ -336,7 +336,7 @@ Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 
 **Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
 
 - **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.
-- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library.
+- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library. Give it a licence in the box under it, or the upload is held back. For a story with a cue sheet (`wbp sound`, README "Sound"), it plays only where the cue sheet picks it as the bed.
 - **Clip music:** upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed track), set a start and end by ear ("Set from player", "Play the cut"), and send the piece to the background music or under one scene. A scene clip starts with its scene, is cut with a short fade when the scene ends, and dips under the voice; its volume is set per clip. Clips live in `local/clips/` and are named in `scenes.json`, so they follow their scene through re-renders. There is no YouTube downloader: taking audio from other people's videos breaks YouTube's terms and draws Content ID claims.
 - **Replace image:** a picture of your own for one scene, set on a white 1280x720 board. Line drawings animate best; a photo is "drawn" all at once. "Draw it instead" brings back the generated drawing.
 

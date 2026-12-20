@@ -7,6 +7,8 @@ import { loadConfig, need } from './config.js';
 import { context } from './context.js';
 import { authorize } from './youtube.js';
 import * as P from './pipeline.js';
+import { loadLibrary, trackProblems, addTrack, setRights, rightsOf, hasLicence } from './music.js';
+import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
@@ -18,6 +20,12 @@ const HELP = `wbp: whiteboard video pipeline
   wbp review                       list briefs and scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
   wbp reject <id> [reason]         drop an idea or script
+  wbp music                        the music library (music/library.json) and what each track lacks
+  wbp music add <file> --licence "…" --source "…" [--title "…"] [--role bed|motif|sting]
+                [--mood m]... [--credit "…"]   add a track the channel may use
+  wbp sound <id> [--again]         plan the music of an approved story, beat by beat (sound.json)
+  wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
+                                   the licence of a file uploaded for one video (e.g. music.m4a)
   wbp render                       list approved scripts and the command that renders each
   wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
   wbp auth-youtube                 sign in to the YouTube channel (once)
@@ -48,6 +56,14 @@ async function main(argv) {
       brief: { type: 'string' },
       force: { type: 'boolean' },
       port: { type: 'string' },
+      again: { type: 'boolean' },
+      licence: { type: 'string' },
+      license: { type: 'string' },
+      source: { type: 'string' },
+      title: { type: 'string' },
+      role: { type: 'string' },
+      mood: { type: 'string', multiple: true },
+      credit: { type: 'string' },
       'no-open': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -99,6 +115,39 @@ async function main(argv) {
       return table([P.approve(ctx, need(args[0], 'job id', 'wbp approve <id>'), { force: o.force })]);
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);
+    case 'music': {
+      if (args[0] === 'add') {
+        const t = addTrack(cfg, need(args[1], 'file', 'wbp music add <file> --licence "…" --source "…"'), {
+          title: o.title, role: o.role ?? 'bed', moods: o.mood ?? [], licence: o.licence ?? o.license, source: o.source, credit: o.credit,
+        });
+        return console.log(`added ${t.file} (${t.role}, ${t.licence})`);
+      }
+      const { file, tracks } = loadLibrary(cfg);
+      if (!tracks.length) return console.log(`${path.relative(process.cwd(), file)} has no tracks yet. Add one: wbp music add <file> --licence "own recording" --source "…"`);
+      for (const t of tracks) {
+        const problems = trackProblems(cfg, t);
+        console.log(`${problems.length ? '!' : ' '} ${t.file}  ${t.role}${t.moods.length ? ` · ${t.moods.join(', ')}` : ''}  "${t.title}"  ${t.licence || '(no licence)'}${problems.length ? `   ${problems.join(', ')}` : ''}`);
+      }
+      return;
+    }
+    case 'sound': {
+      const id = need(args[0], 'job id', 'wbp sound <id> [--again]');
+      let sheet = readSound(cfg, id);
+      if (!sheet || o.again) sheet = await planSound(ctx, id, { again: o.again });
+      else console.log(`output/${id}/sound.json (plan it again with --again):`);
+      for (const l of describeSheet(sheet)) console.log(`  ${l}`);
+      for (const p of soundProblems(cfg, id, sheet)) console.log(`  ! ${p}`);
+      return console.log('Edit the cue sheet by ear in wbp ui, or in the file; then render.');
+    }
+    case 'rights': {
+      const id = need(args[0], 'job id', 'wbp rights <id> <file> --licence "…" --source "…"');
+      store.get(id);
+      const file = need(args[1], 'file', 'a file under output/<id>/local, e.g. music.m4a');
+      if (!hasLicence(o.licence ?? o.license)) throw new Error('--licence is needed, e.g. --licence "own recording"');
+      setRights(cfg, id, file, { licence: o.licence ?? o.license, source: o.source ?? '', credit: o.credit });
+      for (const s of rightsOf(cfg, id)) console.log(`  ${hasLicence(s.licence) ? ' ' : '!'} ${s.file}  ${s.use}  ${s.licence || '(no licence)'}`);
+      return;
+    }
     case 'render': {
       const approved = store.inStage('approved');
       if (!approved.length) return console.log('No approved scripts to render.');

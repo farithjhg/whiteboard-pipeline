@@ -16,7 +16,10 @@ Steps, each saved under output/<id>/local/ so a re-run skips finished work:
      Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
      redrawn with a new seed, up to --tries times.
   6. whiteboard-animator draws each picture in time with its narration and
-     joins the scenes into video.mp4.
+     joins the scenes into video.mp4. Music comes from output/<id>/sound.json
+     (wbp sound: a bed that drops out per beat, motifs under or after a beat),
+     or else local/music.m4a; local/sounds.json lists what was mixed in, for
+     the licence check at upload.
 
 Delete a scene_NN.png (or edit its prompt in scenes.json and delete the png)
 and run again to redo just that scene. Then: wbp attach <id> <video.mp4>.
@@ -202,46 +205,164 @@ def wav_seconds(path: Path) -> float:
         return w.getnframes() / w.getframerate()
 
 
-def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
-    """Lay music under the video's voice and write `out`.
+FFENV = lambda: {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
 
-    `music` loops under the whole video, faded in and out. `clips` are
-    (file, start_seconds, length_seconds, volume): each plays from its scene's
-    start and is cut, with a short fade, when the scene ends. Everything is
-    pushed down (sidechain compression) while the voice speaks.
+
+def audio_seconds(path: Path) -> float:
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, env=FFENV())
+    try:
+        return float(probe.stdout.strip())
+    except ValueError:
+        raise SystemExit(f"Could not read the length of {path}: {probe.stderr.strip()[-200:]}")
+
+
+def mix_layers(video: Path, out: Path, layers: list[dict]) -> None:
+    """Lay sound layers under the video's voice and write `out`.
+
+    Each layer: {"file", "at" (seconds into the video), "length" (None: to the
+    end), "volume", "offset" (seconds into the file), "loop", "fade_in",
+    "fade_out"}. Everything is pushed down (sidechain compression) while the
+    voice speaks.
     """
-    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
-                           capture_output=True, text=True, env=env)
-    length = float(probe.stdout.strip() or 0)
-    inputs, beds, parts = ["-i", str(video)], [], []
-    if music:
-        inputs += ["-stream_loop", "-1", "-i", str(music)]
-        parts.append(f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={max(0.0, length - 3):.2f}:d=3[m]")
-        beds.append("[m]")
-    for i, (f, at, dur, vol) in enumerate(clips or []):
-        k = len(inputs) // 2
-        inputs += ["-i", str(f)]
-        ms = int(at * 1000)
-        parts.append(f"[{k}:a]atrim=0:{dur:.2f},afade=t=out:st={max(0.0, dur - 0.6):.2f}:d=0.6,volume={vol},"
-                     f"aformat=channel_layouts=stereo,adelay={ms}|{ms}[c{i}]")
-        beds.append(f"[c{i}]")
-    if not beds:
+    length = audio_seconds(video)
+    if not layers:
         shutil.copyfile(video, out)
         return
+    inputs, parts, beds = ["-i", str(video)], [], []
+    for i, ly in enumerate(layers):
+        if ly.get("loop"):
+            inputs += ["-stream_loop", "-1"]
+        inputs += ["-i", str(ly["file"])]
+        at = float(ly.get("at", 0.0))
+        dur = max(0.05, (ly["length"] if ly.get("length") is not None else length - at))
+        fin, fout = float(ly.get("fade_in", 0.0)), min(float(ly.get("fade_out", 0.6)), dur)
+        ms = int(at * 1000)
+        chain = [f"atrim=start={float(ly.get('offset', 0.0)):.3f}:duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
+        if fin:
+            chain.append(f"afade=t=in:d={min(fin, dur):.2f}")
+        chain += [f"afade=t=out:st={max(0.0, dur - fout):.2f}:d={fout:.2f}", f"volume={ly['volume']}",
+                  "aresample=44100", "aformat=channel_layouts=stereo", f"adelay={ms}|{ms}"]
+        parts.append(f"[{i + 1}:a]{','.join(chain)}[c{i}]")
+        beds.append(f"[c{i}]")
     bed = beds[0] if len(beds) == 1 else "[bed]"
     if len(beds) > 1:
         parts.append(f"{''.join(beds)}amix=inputs={len(beds)}:duration=longest:dropout_transition=0:normalize=0[bed]")
     parts += [
-        "[0:a]asplit=2[v][key]",
+        "[0:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[v][key]",
         f"{bed}[key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck]",
         "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]",
     ]
     r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
                         "-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=env)
+                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=FFENV())
     if r.returncode != 0:
         raise SystemExit(f"Mixing the music failed: {r.stderr.strip()[-400:]}")
+
+
+def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
+    """Music looped under the whole video, faded in and out, plus `clips`:
+    (file, start_seconds, length_seconds, volume), each cut with a short fade
+    when its scene ends. The mix used without a cue sheet."""
+    layers = [{"file": music, "at": 0.0, "length": None, "volume": volume, "loop": True, "fade_in": 2.0, "fade_out": 3.0}] if music else []
+    layers += [{"file": f, "at": at, "length": dur, "volume": vol, "fade_out": 0.6} for f, at, dur, vol in clips or []]
+    mix_layers(video, out, layers)
+
+
+# ---------- the cue sheet: output/<id>/sound.json (src/sound.js) ----------
+
+def load_cue_sheet(job_dir: Path) -> dict | None:
+    f = job_dir / "sound.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def resolve_track(job_dir: Path, root: Path, track: str) -> tuple[Path, dict]:
+    """The file a cue names, and how the ledger lists it. "local/..." is the
+    job's own upload; anything else is in the channel's music library."""
+    if track.startswith("local/"):
+        f, entry = job_dir / track, {"file": track[len("local/"):], "where": "job"}
+    else:
+        f, entry = root / track, {"file": track, "where": "library"}
+    if not f.exists():
+        raise SystemExit(f"sound.json names {track}, but {f} is missing. Fix the cue sheet (wbp ui) or the library.")
+    return f, entry
+
+
+def interludes(sheet: dict, scenes: list[dict], job_dir: Path, root: Path, length=audio_seconds) -> dict[int, float]:
+    """{scene n: seconds of silence after it} for each beat whose cue plays
+    "after": the last scene of the beat holds while the melody plays alone."""
+    most = float(sheet.get("interludeMax", 12))
+    last = {}
+    for sc in scenes:
+        if sc.get("beat"):
+            last[sc["beat"]] = sc["n"]
+    out = {}
+    for b in sheet.get("beats", []):
+        cue = b.get("cue")
+        if cue and cue.get("at") == "after" and b.get("beat") in last:
+            f, _ = resolve_track(job_dir, root, cue["track"])
+            out[last[b["beat"]]] = round(min(length(f), float(cue.get("length", most)), most), 2)
+    return out
+
+
+def pad_wav(src: Path, dest: Path, seconds: float) -> None:
+    with wave.open(str(src)) as w:
+        params, frames = w.getparams(), w.readframes(w.getnframes())
+    with wave.open(str(dest), "wb") as o:
+        o.setparams(params)
+        o.writeframes(frames + b"\0" * int(seconds * params.framerate) * params.sampwidth * params.nchannels)
+
+
+def sheet_layers(sheet: dict, scenes: list[dict], durations: list[float], pads: dict[int, float],
+                 job_dir: Path, root: Path, length=audio_seconds) -> tuple[list[dict], list[dict]]:
+    """The mix layers the cue sheet asks for, and the ledger of what they are.
+
+    The bed plays through every run of scenes whose beat keeps it, and drops
+    out (with a fade) where a beat says no bed and during interludes. It is
+    offset to where it would be had it never stopped, so it doesn't restart.
+    """
+    beats = {b["beat"]: b for b in sheet.get("beats", []) if isinstance(b.get("beat"), int)}
+    times, at = [], 0.0
+    for sc, d in zip(scenes, durations):
+        times.append((at, at + d - pads.get(sc["n"], 0.0)))
+        at += d
+    total = at
+    layers, ledger = [], []
+    bed = sheet.get("bed")
+    if bed and bed.get("track"):
+        f, entry = resolve_track(job_dir, root, bed["track"])
+        on = lambda sc: sheet.get("opening", {}).get("bed", True) if sc.get("opening") else beats.get(sc.get("beat"), {}).get("bed", True)
+        runs, used = [], []
+        for sc, (s, e) in zip(scenes, times):
+            if not on(sc):
+                continue
+            if (sc.get("beat") or "verse") not in used:
+                used.append(sc.get("beat") or "verse")
+            if runs and abs(runs[-1][1] - s) < 0.01:
+                runs[-1][1] = e
+            else:
+                runs.append([s, e])
+        for s, e in runs:
+            layers.append({"file": f, "at": s, "length": e - s, "offset": s, "loop": True, "volume": float(bed.get("volume", 0.25)),
+                           "fade_in": 2.0 if s < 0.01 else 1.5, "fade_out": 3.0 if e > total - 0.01 else 1.5})
+        if runs:
+            ledger.append({**entry, "use": "bed", "beats": used})
+    for n, b in sorted(beats.items()):
+        cue = b.get("cue")
+        idx = [i for i, sc in enumerate(scenes) if sc.get("beat") == n]
+        if not cue or not idx:
+            continue
+        f, entry = resolve_track(job_dir, root, cue["track"])
+        start, end = times[idx[0]][0], times[idx[-1]][1]
+        if cue.get("at") == "after":
+            span_at, span = end, pads.get(scenes[idx[-1]]["n"], 0.0)
+        else:
+            span_at, span = start, min(length(f), end - start)
+        if span <= 0:
+            continue
+        layers.append({"file": f, "at": span_at, "length": span, "volume": float(cue.get("volume", 0.6)), "fade_in": 0.3, "fade_out": min(1.5, span / 3)})
+        ledger.append({**entry, "use": f"beat {n} {'after' if cue.get('at') == 'after' else 'under'}"})
+    return layers, ledger
 
 
 def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
@@ -582,7 +703,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
-    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a), 0-1; it dips further while someone speaks")
+    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a) when there is no sound.json, 0-1; it dips further while someone speaks")
+    ap.add_argument("--music-root", type=Path, default=None, help="the channel folder that sound.json's library paths start from; default: two levels above job_dir")
     a = ap.parse_args(argv)
 
     md = a.job_dir / "script.md"
@@ -684,25 +806,56 @@ def main(argv: list[str] | None = None) -> None:
                 caption(png, sc["opening"]["song"], sc["opening"]["composer"])
                 print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
 
-    # 6. Animate and join.
+    # 6. Animate and join. A cue sheet (wbp sound) plans the music beat by
+    # beat; without one, local/music.m4a plays under everything.
     try:
         from whiteboard_animator import Scene, render_video
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
     music = work / "music.m4a"
-    extras = music.exists() or any(sc.get("clip") for sc in manifest["scenes"])
+    sheet = load_cue_sheet(a.job_dir)
+    root = (a.music_root or a.job_dir.resolve().parent.parent).expanduser()
+    for f in work.glob("pad_*.wav"):
+        f.unlink()
+    pads = interludes(sheet, manifest["scenes"], a.job_dir, root) if sheet else {}
+    audio = {}
+    for sc in manifest["scenes"]:
+        wav = work / f"scene_{sc['n']:02d}.wav"
+        if pads.get(sc["n"]):
+            pad_wav(wav, work / f"pad_{sc['n']:02d}.wav", pads[sc["n"]])
+            wav = work / f"pad_{sc['n']:02d}.wav"
+        audio[sc["n"]] = wav
+    clipped = any(sc.get("clip") for sc in manifest["scenes"])
+    extras = bool(sheet and (sheet.get("bed") or any(b.get("cue") for b in sheet.get("beats", [])))) or (not sheet and music.exists()) or clipped
     voice_only = work / "video_voice.mp4" if extras else out
     print("Animating...")
     durations = render_video(
-        [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(work / f"scene_{sc['n']:02d}.wav")) for sc in manifest["scenes"]],
+        [Scene(str(work / f"scene_{sc['n']:02d}.png"), audio=str(audio[sc["n"]])) for sc in manifest["scenes"]],
         str(voice_only),
         quality=a.quality,
     )
+    if not durations or len(durations) != len(manifest["scenes"]):
+        durations = [wav_seconds(audio[sc["n"]]) for sc in manifest["scenes"]]
+    layers, ledger = [], []
+    if sheet:
+        layers, ledger = sheet_layers(sheet, manifest["scenes"], durations, pads, a.job_dir, root)
+        if music.exists() and not any(e["where"] == "job" and e["file"] == "music.m4a" for e in ledger):
+            print("  local/music.m4a is not in sound.json, so it is left out")
+    elif music.exists():
+        layers.append({"file": music, "at": 0.0, "length": None, "volume": a.music_volume, "loop": True, "fade_in": 2.0, "fade_out": 3.0})
+        ledger.append({"file": "music.m4a", "where": "job", "use": "bed"})
+    clips = scene_clips(work, manifest["scenes"], durations)
+    layers += [{"file": f, "at": at, "length": dur, "volume": vol, "fade_out": 0.6} for f, at, dur, vol in clips]
+    for sc in manifest["scenes"]:
+        c = sc.get("clip")
+        if c and (work / c["file"]).exists():
+            ledger.append({"file": c["file"], "where": "job", "use": f"scene {sc['n']}", "from": f"uploads/{c.get('source', '')}.m4a"})
     if extras:
-        clips = scene_clips(work, manifest["scenes"], durations or [])
-        print(f"Mixing in the music{f' and {len(clips)} scene clip(s)' if clips else ''}...")
-        mix_music(voice_only, music if music.exists() else None, out, a.music_volume, clips)
+        print(f"Mixing in {len(layers)} sound layer(s){f' with {len(pads)} interlude(s)' if pads else ''}...")
+        mix_layers(voice_only, out, layers)
+    # What the mix holds, for the rights check at upload (src/music.js).
+    (work / "sounds.json").write_text(json.dumps({"sounds": ledger, "cueSheet": bool(sheet)}, indent=2, ensure_ascii=False))
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:
