@@ -7,7 +7,7 @@ import { loadConfig, need } from './config.js';
 import { context } from './context.js';
 import { authorize } from './youtube.js';
 import * as P from './pipeline.js';
-import { loadLibrary, trackProblems, addTrack, setRights, rightsOf, hasLicence } from './music.js';
+import { loadLibrary, trackProblems, addTrack, setTrackRights, setRights, rightsOf, hasLicence } from './music.js';
 import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
 
 const HELP = `wbp: whiteboard video pipeline
@@ -23,11 +23,14 @@ const HELP = `wbp: whiteboard video pipeline
   wbp music                        the music library (music/library.json) and what each track lacks
   wbp music add <file> --licence "…" --source "…" [--title "…"] [--role bed|motif|sting]
                 [--mood m]... [--credit "…"]   add a track the channel may use
+  wbp music licence <file> --licence "…" [--source "…"] [--credit "…"]
+                                   give a library track its licence, or correct it
   wbp sound <id> [--again]         plan the music of an approved story, beat by beat (sound.json)
   wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
                                    the licence of a file uploaded for one video (e.g. music.m4a)
   wbp render                       list approved scripts and the command that renders each
   wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
+  wbp unattach <id>                set a rendered video aside, back to approved, to change and render again
   wbp auth-youtube                 sign in to the YouTube channel (once)
   wbp upload [--limit N]           upload rendered videos (private or scheduled)
   wbp run [--brief N] [--draft N]  upload rendered videos (and optionally brief/draft N); for cron
@@ -116,6 +119,10 @@ async function main(argv) {
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);
     case 'music': {
+      if (args[0] === 'licence' || args[0] === 'license') {
+        const t = setTrackRights(cfg, need(args[1], 'file', 'wbp music licence <file> --licence "…" --source "…"'), { licence: o.licence ?? o.license, source: o.source, credit: o.credit });
+        return console.log(`${t.file}: ${t.licence} (${t.source})`);
+      }
       if (args[0] === 'add') {
         const t = addTrack(cfg, need(args[1], 'file', 'wbp music add <file> --licence "…" --source "…"'), {
           title: o.title, role: o.role ?? 'bed', moods: o.mood ?? [], licence: o.licence ?? o.license, source: o.source, credit: o.credit,
@@ -153,7 +160,8 @@ async function main(argv) {
       if (!approved.length) return console.log('No approved scripts to render.');
       console.log('Render each approved script on this machine (or with the Render button in "wbp ui"), watch it, then attach it:');
       const renderPy = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'local', 'render.py');
-      const opts = [...(cfg.render.voice ? ['--voice', cfg.render.voice] : []), ...(cfg.render.extraArgs ?? [])].join(' ');
+      const library = cfg.sound.library !== 'music/library.json' ? ['--library', JSON.stringify(cfg.paths.library)] : [];
+      const opts = [...(cfg.render.voice ? ['--voice', cfg.render.voice] : []), ...library, ...(cfg.render.extraArgs ?? [])].join(' ');
       for (const j of approved) console.log(`  caffeinate -i ${cfg.render.python} ${renderPy} output/${j.id}${opts ? ` ${opts}` : ''}   # ${j.script.title}`);
       return console.log('  wbp attach <id>');
     }
@@ -161,6 +169,8 @@ async function main(argv) {
       const id = need(args[0], 'job id', 'wbp attach <id> [video.mp4]');
       return table([P.attach(ctx, id, args[1] ?? path.join(cfg.paths.output, id, 'local', 'video.mp4'))]);
     }
+    case 'unattach':
+      return table([P.unattach(ctx, need(args[0], 'job id', 'wbp unattach <id>'))]);
     case 'auth-youtube': {
       const file = await authorize({
         clientId: need(cfg.env.youtubeClientId, 'YOUTUBE_CLIENT_ID', 'Create a Desktop OAuth client in Google Cloud.'),

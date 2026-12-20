@@ -646,6 +646,10 @@ test('sound: plan the cue sheet, edit it by ear, listen to library tracks, give 
     d = (await s.call('GET', `/api/jobs/${job.id}`)).json;
     assert.deepEqual(d.rightsProblems, ['music/otra.m4a (bed) has no licence']);
     assert.equal((await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: null, beats: [] })).status, 409);
+    const u = await s.call('POST', '/api/run', { action: 'unattach', id: job.id });
+    assert.equal((await s.waitTask(u.json.id)).status, 'done');
+    assert.equal(s.store.get(job.id).stage, 'approved', 'back to approved to change the music');
+    assert.equal((await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: { track: 'music/fondo.m4a' }, beats: [] })).status, 200);
   } finally {
     await s.close();
   }

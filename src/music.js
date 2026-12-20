@@ -76,6 +76,21 @@ export function addTrack(cfg, file, { title, role = 'bed', moods = [], licence, 
   return track;
 }
 
+// Give a track already in the library its licence (or correct it).
+export function setTrackRights(cfg, file, { licence, source, credit } = {}) {
+  const { tracks } = loadLibrary(cfg);
+  const rel = String(file).split(path.sep).join('/');
+  const t = tracks.find((x) => x.file === rel || x.file === path.relative(cfg.paths.root, path.resolve(file)).split(path.sep).join('/'));
+  if (!t) throw new Error(`${file} is not in ${path.relative(cfg.paths.root, cfg.paths.library)}; add it with wbp music add`);
+  if (!hasLicence(licence)) throw new Error('Say under what licence the channel may use it: --licence "own recording" (or "YouTube Audio Library", "bought from …")');
+  t.licence = licence;
+  if (source !== undefined) t.source = source;
+  if (credit !== undefined) t.credit = credit;
+  if (!t.source.trim()) throw new Error('Say where it came from: --source "recorded by …, 2026" (or a URL)');
+  saveLibrary(cfg, tracks);
+  return t;
+}
+
 // ---- a job's own uploads (wbp ui) ----
 
 const localDir = (cfg, id) => path.join(cfg.paths.output, id, 'local');

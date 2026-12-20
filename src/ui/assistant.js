@@ -49,7 +49,7 @@ ${cfg.script.format === 'story' ? `2. brief: the local model lists the facts it 
 4. approve: refuses while any claim is unticked -> "approved"
 ${cfg.script.format === 'story' ? `4b. sound: the local model plans which licensed music plays under each beat (bed, silence, a motif under or after a beat) from the beats' Sound lines -> output/<id>/sound.json, which the person adjusts by ear on the job page
 ` : ''}5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
-6. the person watches the video, then attach -> "rendered"
+6. the person watches the video, then attach -> "rendered" (unattach puts it back to "approved" to change and render again)
 7. upload: to YouTube as ${cfg.youtube.privacyStatus}; refused while any sound in the mix has no licence
 
 Rules:

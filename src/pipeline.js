@@ -195,6 +195,18 @@ export function attach(ctx, id, videoFile) {
   return store.update(id, { stage: 'rendered', video: { file: path.relative(cfg.paths.root, dest), bytes, source: path.resolve(videoFile) } }, 'video attached');
 }
 
+// Back from "rendered" to "approved": to change the music, a picture or the
+// opening after watching, or after upload held the video back. The render's
+// files under local/ stay, so a new render only redoes what changed.
+export function unattach(ctx, id) {
+  const { cfg, store } = ctx;
+  const job = store.get(id);
+  if (job.stage !== 'rendered') throw new Error(`${id} is ${job.stage}; only a rendered video waiting for upload can go back`);
+  if (job.youtube?.sessionUrl) throw new Error(`${id} has an upload in progress; run wbp upload to finish it first`);
+  fs.rmSync(path.join(jobDir(cfg, id), 'video.mp4'), { force: true });
+  return store.update(id, { stage: 'approved', video: null }, 'video set aside to change it');
+}
+
 // ---- upload ----
 
 export function nextSlots(cfg, store, count, now) {
@@ -223,7 +235,7 @@ export async function upload(ctx, { limit, ids } = {}) {
   // A sound without a licence is the likeliest Content ID claim: hold the
   // video back until every sound in its mix has one.
   const blocked = new Map(ready.map((j) => [j.id, rightsProblems(cfg, j.id)]).filter(([, p]) => p.length));
-  for (const [id, problems] of blocked) log(`${id}: not uploaded, ${problems.join('; ')}. Give it a licence (wbp music, or the job page in wbp ui) or take it out of the mix and render again.`);
+  for (const [id, problems] of blocked) log(`${id}: not uploaded, ${problems.join('; ')}. Give it a licence (wbp music licence <file> …, wbp rights <id> <file> …, or the job page in wbp ui), or take it out: wbp unattach ${id}, change the music, render again.`);
   const jobs = ready.filter((j) => !blocked.has(j.id)).slice(0, limit ?? cfg.youtube.maxUploadsPerRun);
   if (!jobs.length) return [];
   const uploader = await ctx.deps.uploader();

@@ -96,7 +96,9 @@ export function renderCommand(cfg, id) {
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
   const look = [...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m])];
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...(r.extraArgs ?? [])];
+  // render.py finds music/library.json on its own; a library elsewhere is named.
+  const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...library, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
@@ -163,6 +165,9 @@ function startAction(app, body) {
         P.attach(ctx, id, video);
         return append(`${id}: video attached; ready to upload`);
       }
+      case 'unattach':
+        P.unattach(ctx, id);
+        return append(`${id} is back in approved; change it and render again`);
       case 'upload': {
         const release = ctx.store.lock();
         try {

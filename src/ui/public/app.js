@@ -765,7 +765,7 @@ async function jobView(id) {
         d.rightsProblems?.length > 0 && h('div', { class: 'error', style: 'margin-top:18px' },
           h('p', { text: 'Not uploaded until every sound in the mix has a licence:' }),
           h('ul', {}, d.rightsProblems.map((p) => h('li', { text: p }))),
-          h('p', { class: 'meta', text: 'Library tracks: wbp music. This video\u2019s own uploads: the licence boxes below, or wbp rights.' })),
+          h('p', { class: 'meta', text: 'Library tracks: wbp music licence <file> --licence \u201c\u2026\u201d --source \u201c\u2026\u201d. This video\u2019s own uploads: the licence boxes below. Or \u201cChange and render again\u201d to take the sound out.' })),
         d.rightsProblems?.length > 0 && rightsList(d),
         h('div', { class: 'row', style: 'margin-top:18px' },
           h('button', {
@@ -778,6 +778,7 @@ async function jobView(id) {
               }
             },
           }, 'Upload to YouTube'),
+          h('button', { class: 'quiet', title: 'Back to approved: change the music, a picture or the opening, then render again', onclick: (e) => act('unattach', { id: job.id }, e.currentTarget) }, 'Change and render again'),
         ),
         !state.config.youtubeUpload && h('p', { class: 'note', style: 'margin-top:12px', text: 'Uploading needs YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in .env, then wbp auth-youtube once in Terminal.' }),
       );

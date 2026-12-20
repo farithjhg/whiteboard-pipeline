@@ -305,6 +305,45 @@ def interludes(sheet: dict, scenes: list[dict], job_dir: Path, root: Path, lengt
     return out
 
 
+NO_LICENCE = re.compile(r"^\s*(|unknown|none|\?+|tbd|todo)\s*$", re.I)  # src/music.js
+
+
+def licence_warnings(sheet: dict | None, job_dir: Path, root: Path, library: Path, scenes: list[dict]) -> list[str]:
+    """Sounds this render will mix in that have no licence. wbp upload holds
+    such a video back, so say it before the render rather than after."""
+    work = job_dir / "local"
+    try:
+        lib = {t.get("file"): t for t in json.loads(library.read_text()).get("tracks", [])} if library.exists() else {}
+    except (ValueError, AttributeError):
+        return [f"{library} is not valid JSON"]
+    try:
+        own = json.loads((work / "rights.json").read_text()) if (work / "rights.json").exists() else {}
+    except ValueError:
+        own = {}
+    ok = lambda r: bool(r) and not NO_LICENCE.match(str(r.get("licence") or r.get("license") or ""))
+    used = []
+    if sheet:
+        if (sheet.get("bed") or {}).get("track"):
+            used.append(("bed", sheet["bed"]["track"]))
+        used += [(f"beat {b.get('beat')}", b["cue"]["track"]) for b in sheet.get("beats", []) if (b.get("cue") or {}).get("track")]
+    elif (work / "music.m4a").exists():
+        used.append(("bed", "local/music.m4a"))
+    out = []
+    for where, track in used:
+        if track.startswith("local/"):
+            if not ok(own.get(track[len("local/"):])):
+                out.append(f"{where}: {track} has no licence (give it one on the job page, or: wbp rights {job_dir.name} {track[len('local/'):]} --licence ...)")
+        elif track not in lib:
+            out.append(f"{where}: {track} is not in the music library")
+        elif not ok(lib[track]):
+            out.append(f"{where}: {track} has no licence (wbp music licence {track} --licence ... --source ...)")
+    for sc in scenes:
+        c = sc.get("clip")
+        if c and not ok(own.get(c["file"]) or own.get(f"uploads/{c.get('source', '')}.m4a")):
+            out.append(f"scene {sc['n']}: its clip ({c['file']}) has no licence")
+    return out
+
+
 def pad_wav(src: Path, dest: Path, seconds: float) -> None:
     with wave.open(str(src)) as w:
         params, frames = w.getparams(), w.readframes(w.getnframes())
@@ -705,6 +744,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a) when there is no sound.json, 0-1; it dips further while someone speaks")
     ap.add_argument("--music-root", type=Path, default=None, help="the channel folder that sound.json's library paths start from; default: two levels above job_dir")
+    ap.add_argument("--library", type=Path, default=None, help="the music library, for the licence warning; default: <music-root>/music/library.json")
     a = ap.parse_args(argv)
 
     md = a.job_dir / "script.md"
@@ -717,6 +757,16 @@ def main(argv: list[str] | None = None) -> None:
     script = read_script_md(md.read_text())
     ol = Ollama(a.ollama)
     t0 = time.time()
+
+    # Licences first: a render with an unlicensed sound can't be uploaded.
+    root = (a.music_root or a.job_dir.resolve().parent.parent).expanduser()
+    sheet = load_cue_sheet(a.job_dir)
+    old_scenes = json.loads(manifest_path.read_text())["scenes"] if manifest_path.exists() else []
+    unlicensed = licence_warnings(sheet, a.job_dir, root, a.library or root / "music" / "library.json", old_scenes)
+    if unlicensed:
+        print("Warning: wbp upload will hold this video back until these have a licence:")
+        for w in unlicensed:
+            print(f"  - {w}")
 
     # 1-2. Scenes and drawing prompts. A scene whose narration and picture
     # are unchanged keeps its drawing, voice and check.
@@ -814,8 +864,6 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
     music = work / "music.m4a"
-    sheet = load_cue_sheet(a.job_dir)
-    root = (a.music_root or a.job_dir.resolve().parent.parent).expanduser()
     for f in work.glob("pad_*.wav"):
         f.unlink()
     pads = interludes(sheet, manifest["scenes"], a.job_dir, root) if sheet else {}
@@ -860,6 +908,8 @@ def main(argv: list[str] | None = None) -> None:
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:
         print(f"Scenes that never passed the check: {flagged}. Watch them, or delete their png and run again.")
+    if unlicensed:
+        print(f"Not uploadable yet: {len(unlicensed)} sound(s) without a licence (listed at the start).")
     print(f"Watch it, then: wbp attach {job_id} {out}")
 
 

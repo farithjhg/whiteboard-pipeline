@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as P from '../src/pipeline.js';
-import { addTrack, loadLibrary, trackProblems, setRights, rightsProblems, musicCredits, soundsUsed } from '../src/music.js';
+import { addTrack, setTrackRights, loadLibrary, trackProblems, setRights, rightsProblems, musicCredits, soundsUsed } from '../src/music.js';
 import { planSound, readSound, writeSound, soundProblems, availableTracks, describeSheet } from '../src/sound.js';
 import { tmpDir, makeCtx, makeCfg, fakeOllama, ollamaReply, fakeUploader, words } from './helpers.js';
 
@@ -145,4 +145,31 @@ test('a video rendered before the ledger existed is checked from its uploads', a
   assert.deepEqual(musicCredits(cfg, id), []);
   writeSound(cfg, id, { bed: null, beats: [] });
   assert.deepEqual(readSound(cfg, id), { bed: null, beats: [] });
+});
+
+test('after a refused upload: licence the library track, or unattach, change the music and render again', async () => {
+  const { root, cfg, ctx, id, uploader } = await approvedStory();
+  const local = path.join(root, 'output', id, 'local');
+  addFiles(root, `output/${id}/local/video.mp4`, 'music/encontrada.m4a');
+  fs.writeFileSync(cfg.paths.library, JSON.stringify({ tracks: [{ file: 'music/encontrada.m4a', role: 'bed', source: 'a video I found' }] }));
+  fs.writeFileSync(path.join(local, 'sounds.json'), JSON.stringify({ sounds: [{ file: 'music/encontrada.m4a', where: 'library', use: 'bed' }] }));
+  P.attach(ctx, id, path.join(local, 'video.mp4'));
+  assert.deepEqual(await P.upload(ctx), []);
+  assert.match(ctx.logs.at(-1), new RegExp(`wbp music licence <file>.*wbp unattach ${id}`));
+
+  // Way 1: give the track its licence where it is.
+  assert.throws(() => setTrackRights(cfg, 'music/otra.m4a', { licence: 'x' }), /not in music\/library.json/);
+  assert.throws(() => setTrackRights(cfg, 'music/encontrada.m4a', { licence: 'unknown' }), /under what licence/);
+  const t = setTrackRights(cfg, path.join(root, 'music/encontrada.m4a'), { licence: 'bought from a music library', source: 'receipt 12', credit: 'Encontrada — Artista' });
+  assert.equal(t.licence, 'bought from a music library');
+  assert.deepEqual(rightsProblems(cfg, id), []);
+
+  // Way 2: set the video aside and go back to approved.
+  const back = P.unattach(ctx, id);
+  assert.equal(back.stage, 'approved');
+  assert.equal(back.video, null);
+  assert.ok(!fs.existsSync(path.join(root, 'output', id, 'video.mp4')), 'the attached copy goes');
+  assert.ok(fs.existsSync(path.join(local, 'video.mp4')), 'the render itself stays, to reuse its scenes');
+  assert.throws(() => P.unattach(ctx, id), /only a rendered video/);
+  assert.equal(uploader.uploads.length, 0);
 });

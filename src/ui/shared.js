@@ -70,6 +70,7 @@ export const ACTIONS = {
   sound: { label: 'Plan the music', needsId: true },
   render: { label: 'Render video', needsId: true },
   attach: { label: 'Use this video', needsId: true },
+  unattach: { label: 'Change and render again', needsId: true },
   upload: { label: 'Upload to YouTube', needsId: true },
   retry: { label: 'Retry', needsId: true },
 };

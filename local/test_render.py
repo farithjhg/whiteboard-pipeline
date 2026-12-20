@@ -338,6 +338,25 @@ class CueSheet(unittest.TestCase):
             render.sheet_layers({"bed": {"track": "music/gone.m4a"}, "beats": []}, self.scenes, [1.0] * 5, {}, self.job, self.root)
         self.assertIn("music/gone.m4a", str(e.exception))
 
+    def test_unlicensed_sounds_are_named_before_the_render(self):
+        lib = self.root / "music" / "library.json"
+        lib.write_text(json.dumps({"tracks": [{"file": "music/bed.m4a", "licence": "own recording", "source": "me"},
+                                              {"file": "music/motif.m4a", "licence": "unknown", "source": "?"}]}))
+        sheet = {"bed": {"track": "music/bed.m4a"}, "beats": [{"beat": 2, "cue": {"track": "music/motif.m4a"}},
+                                                             {"beat": 3, "cue": {"track": "local/music.m4a"}},
+                                                             {"beat": 4, "cue": {"track": "music/gone.m4a"}}]}
+        scenes = [{"n": 1, "clip": {"file": "clips/c.m4a", "source": "source-1"}}, {"n": 2, "clip": {"file": "clips/d.m4a", "source": "source-2"}}]
+        (self.job / "local" / "rights.json").write_text(json.dumps({"uploads/source-1.m4a": {"licence": "bought", "source": "r"}}))
+        warns = render.licence_warnings(sheet, self.job, self.root, lib, scenes)
+        self.assertEqual(len(warns), 4, warns)
+        self.assertIn("beat 2: music/motif.m4a has no licence (wbp music licence", warns[0])
+        self.assertIn("beat 3: local/music.m4a has no licence", warns[1])
+        self.assertIn("beat 4: music/gone.m4a is not in the music library", warns[2])
+        self.assertIn("scene 2: its clip", warns[3])
+        self.assertEqual(render.licence_warnings({"bed": {"track": "music/bed.m4a"}, "beats": []}, self.job, self.root, lib, []), [])
+        # without a cue sheet, the job's own music is the bed
+        self.assertEqual(len(render.licence_warnings(None, self.job, self.root, lib, [])), 1)
+
     def test_pad_wav_adds_silence(self):
         src = self.root / "a.wav"
         render.write_wav(src, b"\x10\x00" * 24000, pad_seconds=0)

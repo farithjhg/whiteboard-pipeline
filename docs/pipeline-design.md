@@ -200,7 +200,7 @@ Existing jobs keep working: a `script.md` job is treated as a story with one bea
   - library tracks in `library.json`;
   - a job's uploads in `local/rights.json`, set on the job page or with `wbp rights`.
 
-  A clip inherits its source's licence. A video rendered before the ledger existed is checked from its uploaded music and clips. Upload holds back any video with an unlicensed sound. Credits become `Music:` lines in the description.
+  A clip inherits its source's licence. A video rendered before the ledger existed is checked from its uploaded music and clips. Upload holds back any video with an unlicensed sound. Credits become `Music:` lines in the description. `render.py` warns about the same sounds before it starts. After a refusal, either give the sound a licence (`wbp music licence`, `wbp rights`) or run `wbp unattach <id>`, which takes the video back to `approved` so the cue sheet can change, and render again.
 
 ## Build order
 
