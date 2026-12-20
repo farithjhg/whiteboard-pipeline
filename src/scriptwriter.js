@@ -160,7 +160,8 @@ Rules:
 
 export function arcFor(idea, cfg) {
   const arcs = cfg.story.arcs;
-  const name = idea.research?.mode === 'untold' && arcs.song ? 'song' : cfg.story.defaultArc;
+  // The niche's arc, else the song arc for a song idea, else the default.
+  const name = arcs[idea.research?.arc] ? idea.research.arc : idea.research?.mode === 'untold' && arcs.song ? 'song' : cfg.story.defaultArc;
   const arc = arcs[name];
   if (!arc?.length) throw new Error(`No story arc "${name}" in story.arcs`);
   return { name, arc };

@@ -11,5 +11,34 @@
   "motifs": [
     "sombrero vueltiao: the Colombian woven hat, cream colored, with thin black zigzag stripe bands; never a Mexican sombrero",
     "vallenato accordion: a small diatonic button accordion with round pearl buttons on both ends; never piano keys"
+  ],
+  "niches": [
+    {
+      "name": "song stories",
+      "queries": [
+        "vallenato",
+        "vallenato clásico"
+      ],
+      "mode": "untold",
+      "titleMustInclude": [
+        "historia",
+        "anécdota"
+      ],
+      "saturationQuery": "historia {topic}",
+      "arc": "song"
+    },
+    {
+      "name": "composers",
+      "queries": [
+        "compositor vallenato"
+      ],
+      "mode": "revive",
+      "titleMustInclude": [
+        "historia",
+        "biografía",
+        "vida"
+      ],
+      "arc": "person"
+    }
   ]
 }

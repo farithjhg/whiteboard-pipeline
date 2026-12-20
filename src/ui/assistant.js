@@ -42,7 +42,7 @@ function systemPrompt(cfg, focusJob) {
   return `You are the studio assistant in "wbp ui", a local app that makes whiteboard explainer videos for one YouTube channel. You run on this Mac.
 
 The pipeline, in order:
-1. research: find old popular videos in the niche (YouTube API) -> ideas
+1. research: find old popular videos in each of the channel's niches (channel.json "niches"; YouTube API) -> ideas, one per subject, tagged with their niche
 ${cfg.script.format === 'story' ? `2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
 3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
 3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)`}

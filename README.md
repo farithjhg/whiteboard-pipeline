@@ -101,6 +101,28 @@ Esa noche no podía dormir...
 
 `local/render.py` turns each beat into one or more scenes, never mixing two beats in one drawing, and uses the beat's `Picture:` as the idea for its drawing. Change a beat's picture and only its scenes are redrawn; its voice is kept. The song's recited lines (`## Opening`) come right after the hook. `Sound:` is what the sound stage below plans from.
 
+### Niches: what kinds of stories the channel tells
+
+A niche is a kind of story (song stories, composer biographies, the festival…) with the searches that find its ideas and the arc its stories follow. The channel's niches are listed in `channel.json` (see `channel.example.json`):
+
+```json
+"niches": [
+  { "name": "song stories", "queries": ["vallenato"], "mode": "untold",
+    "titleMustInclude": ["historia"], "saturationQuery": "historia {topic}", "arc": "song" }
+]
+```
+
+Any `niche` setting from `wbp.config.json` can be set per niche; the rest are shared. A channel without `niches` keeps working with its `niche` section.
+
+```bash
+wbp niches --explore "vallenato"     # your model proposes kinds of stories; YouTube measures each (data/niches.json)
+wbp niches --adopt "song stories"    # add one you want to channel.json
+wbp research                         # ideas in every niche, each tagged with it (or --niche "<name>")
+wbp niches                           # how each niche is doing: ideas waiting, made, rejected, median score
+```
+
+In `--explore`, the model only proposes names and searches; every number (views a year of the top videos, how many recent videos already tell such stories) comes from YouTube. `--max-searches` caps the run (default 20 searches, about 2,000 of the 10,000 daily quota units). Research keeps **one idea per subject**: another upload of the same song ("Video Letra", "Audio Oficial", artist first or last) is not a new idea, and neither is a subject the channel already had, in any stage, rejected included.
+
 ### Sound: licensed music, planned beat by beat
 
 The channel keeps the music it may use in `music/`, listed in `music/library.json`. Each track has its role, its moods, **its licence and where it came from**:

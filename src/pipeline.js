@@ -2,7 +2,8 @@
 // saved after every change.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findIdeas } from './research.js';
+import { findIdeas, subjectKey } from './research.js';
+import { pickNiche, nicheList } from './niches.js';
 import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
 import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
@@ -17,20 +18,33 @@ function jobDir(cfg, id) {
 
 // ---- research ----
 
-export async function research(ctx, queries) {
+export async function research(ctx, queries, { niche } = {}) {
   const { cfg, store, log } = ctx;
-  const q = queries?.length ? queries : cfg.niche.queries;
-  if (!q.length) throw new Error('No search terms. Add niche.queries to wbp.config.json or pass --query.');
-  const known = new Set(store.all().map((j) => j.source?.id).filter(Boolean));
+  // --query alone, with no niches set up, searches with the "niche" settings.
+  const niches = queries?.length && !niche && !nicheList(cfg).length ? [{ ...cfg.niche, name: 'default' }] : pickNiche(cfg, niche);
+  if (queries?.length && niches.length > 1) throw new Error(`--query searches one niche; say which with --niche (${niches.map((n) => n.name).join(', ')})`);
+  const jobs = store.all();
+  const known = new Set(jobs.map((j) => j.source?.id).filter(Boolean));
+  // Every subject the channel has had, in any stage (rejected too: a person
+  // said no to it once).
+  const keys = jobs.flatMap((j) => (Array.isArray(j.research?.key) ? [j.research.key] : j.source?.title ? [subjectKey(j.source.title, 'untold'), subjectKey(j.source.title, 'revive')] : []));
   const yt = ctx.deps.research();
-  const ideas = await findIdeas({ yt, cfg, queries: q, skipSourceIds: known, log, now: ctx.now() });
-  const created = ideas.map((v) =>
-    store.create({
-      source: { id: v.id, title: v.title, channelTitle: v.channelTitle, views: v.views, seconds: v.seconds, publishedAt: v.publishedAt, query: v.query },
-      research: { score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews, ...(v.mode ? { mode: v.mode, competitors: v.competitors } : {}) },
-    }),
-  );
-  log(`${created.length} new ideas (${yt.searchCalls} of the 100 daily search.list calls used)`);
+  const created = [];
+  for (const n of niches) {
+    if (niches.length > 1) log(`niche "${n.name}":`);
+    const ideas = await findIdeas({ yt, cfg, niche: n, queries: queries?.length ? queries : n.queries, skipSourceIds: known, skipKeys: keys, log, now: ctx.now() });
+    for (const v of ideas) {
+      keys.push(v.key);
+      created.push(store.create({
+        source: { id: v.id, title: v.title, channelTitle: v.channelTitle, views: v.views, seconds: v.seconds, publishedAt: v.publishedAt, query: v.query },
+        research: {
+          niche: n.name, key: v.key, score: v.score, viewsPerYear: v.viewsPerYear, recentStrong: v.recentStrong, recentTopViews: v.recentTopViews,
+          ...(n.arc ? { arc: n.arc } : {}), ...(v.mode ? { mode: v.mode, competitors: v.competitors } : {}),
+        },
+      }));
+    }
+  }
+  log(`${created.length} new ideas (${yt.searchCalls} searches, about ${yt.searchCalls * 100} of the 10,000 daily quota units)`);
   return created;
 }
 

@@ -276,7 +276,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),
           youtubeUpload: Boolean(cfg.env.youtubeClientId && cfg.env.youtubeClientSecret),
         },
-        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
+        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, niche: j.research?.niche ?? null, words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
         tasks: app.tasks.list(),
         actions: ACTIONS,
       });

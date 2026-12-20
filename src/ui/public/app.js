@@ -271,6 +271,7 @@ function magnet(j, idx = 0) {
   },
     h('span', { class: 'open-arrow', 'aria-hidden': 'true', text: '→' }),
     h('span', { class: 't', text: j.title || j.id }),
+    j.niche && j.niche !== 'default' && ['idea', 'briefed'].includes(j.stage) && h('span', { class: 'm niche', text: j.niche }),
     h('span', { class: 'm-row' },
       badge && h('span', { class: 'badge', text: badge }),
       sub && h('span', { class: 'm', text: sub }),

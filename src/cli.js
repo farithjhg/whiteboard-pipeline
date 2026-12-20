@@ -8,13 +8,19 @@ import { context } from './context.js';
 import { authorize } from './youtube.js';
 import * as P from './pipeline.js';
 import { loadLibrary, trackProblems, addTrack, setTrackRights, setRights, rightsOf, hasLicence } from './music.js';
+import { nicheReport, exploreNiches, adoptNiche } from './niches.js';
 import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
   wbp init                         write wbp.config.json, .env.example and channel.example.json here
-  wbp research [--query "..."]     find proven old topics in your niche
-  wbp ideas                        list ideas by score
+  wbp niches                       the channel's niches and how each is doing
+  wbp niches --explore "<seed>" [--max-searches N]
+                                   propose niches around a seed and measure them on YouTube (data/niches.json)
+  wbp niches --adopt "<name>"      add a niche from that report to channel.json
+  wbp research [--niche "<name>"] [--query "..."]
+                                   find ideas in every niche (or one)
+  wbp ideas [--niche "<name>"]     list ideas by score
   wbp brief [ids...] [--top N]     story format: list the facts to check for an idea (brief.md)
   wbp draft [ids...] [--top N]     write scripts (stories: from checked briefs) with the local model
   wbp review                       list briefs and scripts waiting for you
@@ -60,6 +66,10 @@ async function main(argv) {
       force: { type: 'boolean' },
       port: { type: 'string' },
       again: { type: 'boolean' },
+      niche: { type: 'string' },
+      explore: { type: 'string' },
+      adopt: { type: 'string' },
+      'max-searches': { type: 'string' },
       licence: { type: 'string' },
       license: { type: 'string' },
       source: { type: 'string' },
@@ -96,13 +106,38 @@ async function main(argv) {
   }
 
   switch (cmd) {
+    case 'niches': {
+      if (o.adopt) {
+        const n = adoptNiche(cfg, o.adopt);
+        return console.log(`channel.json: added the niche "${n.name}" (${n.mode}; searches: ${n.queries.join(', ')}). Find its ideas: wbp research --niche "${n.name}"`);
+      }
+      if (o.explore) {
+        const r = await exploreNiches(ctx, o.explore, { maxSearches: num(o['max-searches']) ?? 20 });
+        console.log(`Niches around "${r.seed}", proposed by ${r.model}, measured with ${r.searches} YouTube searches (data/niches.json):\n`);
+        for (const c of r.candidates) {
+          console.log(`${c.name}  gap ${c.gap}  (${c.mode})`);
+          console.log(`   ${c.description}`);
+          console.log(`   demand: ${c.demand.toLocaleString()} views a year across its top videos; ${c.strongStoryVideos} strong story video(s) in the last ${cfg.niche.recentMonths} months`);
+          for (const e of c.examples) console.log(`   + ${e.views.toLocaleString()} views ${e.year}: ${e.title}`);
+          for (const e of c.rivals) console.log(`   - already told, ${e.views.toLocaleString()} views: ${e.title}`);
+        }
+        return console.log('\nThe names and searches are the model\'s guesses; the numbers are YouTube\'s. Add the ones you want: wbp niches --adopt "<name>"');
+      }
+      const rows = nicheReport(cfg, store);
+      if (!rows.length) return console.log('No niches yet. Explore some: wbp niches --explore "vallenato"');
+      for (const r of rows) {
+        console.log(`${r.name}${r.configured ? '' : r.name === 'default' ? '  (found before the channel had niches)' : '  (no longer in channel.json)'}`);
+        console.log(`   ${r.ideas} ideas: ${r.waiting} waiting, ${r.inProgress} in progress, ${r.uploaded} uploaded, ${r.rejected} rejected; median score ${r.medianScore ?? '-'}${r.untold ? `; ${r.untold} with no story video yet` : ''}`);
+      }
+      return;
+    }
     case 'research':
-      return table(await P.research(ctx, o.query));
+      return table(await P.research(ctx, o.query, { niche: o.niche }));
     case 'ideas':
-      for (const j of store.inStage('idea').sort((a, b) => b.research.score - a.research.score)) {
+      for (const j of store.inStage('idea').filter((x) => !o.niche || (x.research?.niche ?? 'default') === o.niche).sort((a, b) => b.research.score - a.research.score)) {
         const r = j.research;
         const rivals = r.mode === 'untold' ? `${r.recentStrong} story video(s) already` : `${r.recentStrong} strong recent`;
-        console.log(`${j.id}  score ${r.score}  ${j.source.views.toLocaleString()} views ${j.source.publishedAt.slice(0, 4)}  ${rivals}  "${j.source.title}"`);
+        console.log(`${j.id}  score ${r.score}  ${j.source.views.toLocaleString()} views ${j.source.publishedAt.slice(0, 4)}  ${rivals}  "${j.source.title}"${r.niche && r.niche !== 'default' ? `  [${r.niche}]` : ''}`);
         for (const c of r.competitors ?? []) console.log(`      ${c.views.toLocaleString()} views: ${c.title}`);
       }
       return;

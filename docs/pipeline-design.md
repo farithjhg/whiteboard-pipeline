@@ -202,13 +202,44 @@ Existing jobs keep working: a `script.md` job is treated as a story with one bea
 
   A clip inherits its source's licence. A video rendered before the ledger existed is checked from its uploaded music and clips. Upload holds back any video with an unlicensed sound. Credits become `Music:` lines in the description. `render.py` warns about the same sounds before it starts. After a refusal, either give the sound a licence (`wbp music licence`, `wbp rights`) or run `wbp unattach <id>`, which takes the video back to `approved` so the cue sheet can change, and render again.
 
+## Phase 3: the requirement, the options, and what was built
+
+**The requirement, in plain words.** Each week, a shortlist of videos worth making. Each one shows that people care (views), that its story isn't already told (competitors), and that it is documented well enough to tell truthfully. Separately, and rarely, a way to see which kinds of stories around "vallenato" have an audience and a gap, so you can choose what the channel covers.
+
+**What was wrong for that:**
+- one niche only, with the song arc tied to `mode: "untold"`;
+- the same song was re-found through another upload (lyric video, audio) and became a new idea, so it had to be rejected by hand;
+- nothing showed whether a story is documented before the brief, and the brief's facts come from the model's own memory.
+
+**Options, judged on upkeep and accuracy:**
+
+| Need | Option | Upkeep | Accuracy | Choice |
+|---|---|---|---|---|
+| Choose niches | A. As first designed: the model clusters titles into niches and scores each cluster on every run | high: clustering prompt, clusters change between runs, quota on every run | low: the numbers depend on how the model grouped titles | no |
+| | B. Niches named in `channel.json`, each with its searches, mode and arc | none: a list you edit a few times a year | every number from YouTube | **built** |
+| | C. B, plus `wbp niches --explore <seed>`: the model proposes candidates once, YouTube measures each, you adopt the ones you want | one prompt, run when you want it, capped searches | the model only guesses names; demand and competitors are measured | **built** |
+| Repeated ideas | D. Compare by video id (what was there) | – | the same song comes back through every re-upload | replaced |
+| | E. Compare by subject: a title's parts (song, artist) as a set, against every job ever, rejected included | one function, no service | same song under any upload title is one idea; two songs by one artist stay two | **built** |
+| Idea sources | F. Today's "untold" songs and "revive" topics, per niche | exists | proven demand | **kept** |
+| | G. The model brainstorms subjects | prompt upkeep | demand unproven; the design already said it must be measured anyway | not built |
+| | H. People and events pulled from YouTube titles by the model | prompt upkeep | names misread from titles | not built; a "composers" niche in revive mode covers much of it |
+| Story potential and facts | I. None: the brief comes from the model's memory | – | a local model knows little about specific vallenato songs; every fact must be checked from scratch | today |
+| | J. Your own sources: text you paste or files you drop (`output/<id>/sources/`) are given to the brief, and each fact says which source it came from | none, no new service | as good as the sources you choose | **proposed, needs your yes** |
+| | K. Wikipedia (es): look up the subject at idea time; "has an article" ranks story potential, and the article's text goes to the brief with its link as the source | a second outside service (free, no key, stable API) | objective signal; coverage of specific vallenato songs is patchy, better for composers | **proposed, needs your yes** |
+| Quota | L. Daily quota bookkeeping in a file | a moving part | exact | not built |
+| | M. Print the searches a run used, and cap explore runs | none | estimate | **built** |
+
+**Why J and K are the open decision.** They are the biggest accuracy gain in the whole pipeline. They change the brief from "what the model remembers" to "what a source says", and they would rank ideas by whether a story can be told at all. They touch phase 1's brief, and K adds a service. J is the safer first step: K's text would arrive through the same mechanism later.
+
+**What phase 3 left out on purpose:** brainstormed ideas, people and events taken from titles, a quota file, and weighting niches by results (phase 4).
+
 ## Build order
 
 Each phase works on its own and is useful before the next one exists.
 
 1. **Channel profile and story beats** (built). `channel.json`; `brief.md` with fact gating; `story.md` with beats; a storyteller's prompt; render scenes from beats. This changes video quality the most.
 2. **Sound stage** (built; see above). Music library with licences, the cue sheet, the mix in `render.py`, the rights check at upload. Most of the parts exist in `src/ui/media.js`; this gives them a plan to follow.
-3. **Niches and ideas.** `wbp niches`, idea sources and scoring, with today's `untold` mode as the first idea source.
+3. **Niches and ideas** (built in part; see above). `wbp niches`, idea sources and scoring, with today's `untold` mode as the first idea source.
 4. **Learn.** `wbp stats` and the feedback into scoring.
 
 Phase 3 comes after 1 and 2 because the channel already has a niche (vallenato song stories) and a working idea source; what it lacks is how each video is told and how it sounds.
