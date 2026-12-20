@@ -85,23 +85,23 @@ export class Tasks {
 
 // ---- local render: local/render.py in the Python from step 6 ----
 
-export function renderCommand(cfg, id) {
+export function renderCommand(cfg, id, { redraw = false } = {}) {
   const r = cfg.render;
   const python = expandHome(r.python);
   const c = r.clone;
   const voice = c
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
-  const look = [...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m])];
+  const look = [...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
   const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
 
-function runRender(cfg, id, append, task, spawnImpl = spawn) {
+function runRender(cfg, id, append, task, spawnImpl = spawn, opts = {}) {
   const python = expandHome(cfg.render.python);
   if (!fs.existsSync(python)) throw new Error(`No Python at ${python}. Create it (docs/mac-mini-local.md, step 6) or set render.python in wbp.config.json.`);
-  const [cmd, args] = renderCommand(cfg, id);
+  const [cmd, args] = renderCommand(cfg, id, opts);
   const env = { ...process.env, PYTHONUNBUFFERED: '1' };
   // ffmpeg from Homebrew, even when the UI was started from a bare shell.
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
@@ -117,7 +117,7 @@ function runRender(cfg, id, append, task, spawnImpl = spawn) {
 }
 
 function startAction(app, body) {
-  const { action, id, query, reason, force } = body ?? {};
+  const { action, id, query, reason, force, redraw } = body ?? {};
   const spec = ACTIONS[action];
   if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
@@ -147,7 +147,7 @@ function startAction(app, body) {
         P.reject(ctx, id, reason ?? '');
         return append(`${id} rejected`);
       case 'render':
-        return runRender(cfg, id, append, task, app.spawn);
+        return runRender(cfg, id, append, task, app.spawn, { redraw: redraw === true });
       case 'attach': {
         const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
         P.attach(ctx, id, video);
@@ -336,6 +336,35 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
         append('Preview ready');
       });
       return send(res, 202, { ...app.tasks.summary(task), url: `/files/${job.id}/local/opening_preview.wav` });
+    }
+
+    // The recurring characters of a rendered job (scenes.json "cast"). A
+    // changed description redraws the scenes they appear in.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/cast$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const { cast } = await readJson(req);
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}`);
+      if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      if (!Array.isArray(cast) || cast.length > 8) throw new HttpError(400, 'cast is a list of {name, look}');
+      const dir = path.join(cfg.paths.output, job.id, 'local');
+      const file = path.join(dir, 'scenes.json');
+      if (!fs.existsSync(file)) throw new HttpError(400, 'Render once first');
+      const man = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const before = new Map((man.cast ?? []).map((c) => [c.name, c.look]));
+      const next = cast.map((c) => ({ name: String(c?.name ?? '').trim().slice(0, 60), look: String(c?.look ?? '').trim().slice(0, 600) })).filter((c) => c.name && c.look);
+      const changed = new Set(next.filter((c) => before.get(c.name) !== c.look).map((c) => c.name));
+      let redrawn = 0;
+      for (const sc of man.scenes) {
+        if ((sc.cast ?? []).some((n) => changed.has(n))) {
+          fs.rmSync(path.join(dir, `scene_${String(sc.n).padStart(2, '0')}.png`), { force: true });
+          sc.check = null;
+          redrawn++;
+        }
+      }
+      man.cast = next;
+      fs.writeFileSync(file, JSON.stringify(man, null, 2));
+      return send(res, 200, { ...jobDetail(cfg, job), redrawn });
     }
 
     if (req.method === 'POST' && pathname === '/api/run') {
