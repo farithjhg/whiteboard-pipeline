@@ -150,6 +150,11 @@ test('a cloned voice in config becomes render.py --tts clone arguments', async (
   const kept = renderCommand(cfg, 'v1')[1];
   const k = kept.indexOf('--tts-seed');
   assert.deepEqual(kept.slice(k, k + 4), ['--tts-seed', '77', '--tts-style', 'con energía']);
+  cfg.render.look = 'color';
+  cfg.render.motifs = ['button accordion: round buttons'];
+  const looks = renderCommand(cfg, 'v1')[1];
+  const l = looks.indexOf('--look');
+  assert.deepEqual(looks.slice(l, l + 4), ['--look', 'color', '--motif', 'button accordion: round buttons']);
 });
 
 test('render needs an approved script; upload needs confirm', async () => {

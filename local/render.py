@@ -44,6 +44,18 @@ STYLE = (
     "no photo realism. No text, letters, numbers or labels."
 )
 
+# --look color: an expressive editorial-marker look, ink outlines filled with
+# flat marker colour (the animator traces the lines, then brushes the colour in).
+COLOR_STYLE = (
+    "Expressive editorial marker illustration on a pure white background. Confident black ink outlines with "
+    "varied line weight, shapes filled with flat marker colors from a warm Caribbean palette: sunflower yellow, "
+    "coral red, turquoise, leaf green, warm tan and brown skin tones. Flat color fills with slight marker streaks, "
+    "a little cross-hatching for shadow, small accent strokes for motion and emphasis. Expressive characters with "
+    "big readable faces. One centered composition with generous empty white space around it. No background "
+    "scenery, no paper texture, no frame or border, no gradients, no photo realism. No text, letters or numbers."
+)
+LOOKS = {"sketch": STYLE, "color": COLOR_STYLE}
+
 DRAWINGS_SCHEMA = {
     "type": "object",
     "required": ["scenes"],
@@ -362,17 +374,27 @@ class Ollama:
             pass
 
 
-def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str]) -> list[str]:
+def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
+                   look: str = "sketch", motifs: list[str] | None = None) -> list[str]:
     numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+    if look == "color":
+        how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
+               "a yellow shirt), so the scene reads at a glance. People are expressive cartoon characters with "
+               "clear emotions. ")
+    else:
+        how = "Do not describe colors. "
+    if motifs:
+        how += ("Whenever one of these appears, draw it exactly as described here:\n"
+                + "\n".join(f"- {m}" for m in motifs) + "\n")
     prompt = (
         f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
         "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
-        "scenes. Write every description in English, whatever the narration's language. "
-        "No words, labels or numbers in the drawing. Do not describe style, colors of the "
-        f"background or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
+        f"scenes. Write every description in English, whatever the narration's language. {how}"
+        "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "
+        f"or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
     )
     for _ in range(2):
         out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA)
@@ -382,13 +404,15 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
 
 
-def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str) -> dict:
+def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str, look: str = "sketch") -> dict:
     img = base64.b64encode(png.read_bytes()).decode()
     q = (
         "This image is meant to be one scene of a whiteboard explainer video.\n"
         f"Narration during the scene: {narration}\nIntended drawing: {drawing}\n\n"
         "white_background: is the background plain pure white (no paper texture, gray, color or frame)?\n"
-        "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n"
+        + ("line_art: is everything drawn as a flat illustration, ink outlines with flat marker color fills, with no "
+           "photographic, metallic or 3D-rendered object? Color fills are fine.\n" if look == "color" else
+           "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n") +
         "matches_scene: would a viewer recognize the main subject of the intended drawing while hearing the "
         "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
         "or missing decoration, or a different arrangement is fine and still counts as true.\n"
@@ -482,6 +506,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--quantize", type=int, default=8, choices=[4, 8])
     ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
     ap.add_argument("--steps", type=int, default=9)
+    ap.add_argument("--look", default="sketch", choices=sorted(LOOKS), help="sketch: black marker line art; color: ink outlines with flat marker colour")
+    ap.add_argument("--motif", action="append", default=[], help="how to draw a recurring object, e.g. \"button accordion: round buttons, no piano keys\"; repeatable")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--tries", type=int, default=3, help="drawings per scene before keeping the last one")
@@ -514,7 +540,7 @@ def main(argv: list[str] | None = None) -> None:
         fresh = {}
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
-            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body)))
+            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif)))
         manifest = {"title": script["title"], "scenes": []}
         for i, s in enumerate(scenes):
             if s in old:  # unchanged narration: keep its drawing, voice and check
@@ -563,11 +589,11 @@ def main(argv: list[str] | None = None) -> None:
             png = work / f"scene_{sc['n']:02d}.png"
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + attempt - 1
-                drawer.draw(f"{sc['drawing']}\n\n{STYLE}", seed, png)
+                drawer.draw(f"{sc['drawing']}\n\n{LOOKS[a.look]}", seed, png)
                 ok, why = pixel_check(png)
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
-                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"])
+                    v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look)
                     verdict["vision"] = v
                     # The opening's drawing illustrates the song, not the verse's words.
                     fits = v["matches_scene"] or bool(sc.get("opening"))

@@ -63,6 +63,12 @@ export const DEFAULTS = {
     // engine: "voxcpm2" keeps more of the speaker's accent; "qwen3" (default)
     // clones the timbre only. takes: tries per scene; Whisper picks the best.
     clone: null,
+    // local engine: "sketch" (black marker line art) or "color" (ink outlines
+    // with flat marker colour, the editorial-marker look).
+    look: 'sketch',
+    // How to draw recurring objects, so the image model gets them right, e.g.
+    // "sombrero vueltiao: cream woven hat with black stripe bands".
+    motifs: [],
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {

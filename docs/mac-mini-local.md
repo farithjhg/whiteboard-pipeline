@@ -318,6 +318,15 @@ Composer: Wilfran Castillo
 
 The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
 
+**Colour drawings.** Set `"render": {"look": "color"}` for an expressive editorial-marker look: black ink outlines filled with flat marker colour from a warm palette, like the AI whiteboard services. The animator traces the outlines and then brushes the colour in. The drawing descriptions then name each object's colour, and the drawing check accepts colour fills. List recurring objects in `render.motifs` so the image model draws them right. Without it, Z-Image draws a Mexican sombrero and a piano accordion:
+
+```json
+"motifs": [
+  "sombrero vueltiao: the Colombian woven hat, cream colored, with thin black zigzag stripe bands; never a Mexican sombrero",
+  "vallenato accordion: a small diatonic button accordion with round pearl buttons on both ends; never piano keys"
+]
+```
+
 **Steady voice, names and numbers, polish.** On the Voice page:
 
 - **Seeds.** Each test shows its seed. "Keep this take" saves it in `render.clone.seed`, and every scene then starts from it: the voice stays the same through the video, and a re-render sounds the same (the same seed gives identical audio). "Try a new seed" hears another take.
