@@ -75,7 +75,8 @@ export function toMarkdown(job) {
     `# ${s.title}`,
     '',
     `<!-- Job ${job.id}. Edit anything below. Tick each claim once checked ("- [x]"), or delete it with the sentence it supports. Then: wbp approve ${job.id} -->`,
-    `<!-- Inspired by: "${job.source.title}" (${job.source.views.toLocaleString()} views) https://youtu.be/${job.source.id} -->`,
+    ...(job.source?.id ? [`<!-- Inspired by: "${job.source.title}" (${job.source.views.toLocaleString()} views) https://youtu.be/${job.source.id} -->`] : []),
+    ...(s.beats ? [`<!-- A story in beats. Each "### Beat" has the brief facts it uses, what to draw and what to hear; the lines under them are spoken. Facts come from brief.md. -->`] : []),
     '',
     '## Angle',
     s.angle,
@@ -91,7 +92,7 @@ export function toMarkdown(job) {
     '',
     ...(job.research?.mode === 'untold' ? openingTemplate(job) : []),
     '## Script',
-    s.script,
+    s.beats ? beatsToMarkdown(s.beats) : s.script,
     '',
     '## Claims to verify',
     ...s.claims_to_verify.map((c) => `- [ ] ${c}`),
@@ -123,9 +124,58 @@ export function fromMarkdown(md) {
     description: text('Description'),
     tags: text('Tags').split(',').map((t) => t.trim()).filter(Boolean),
     visual_instructions: text('Visual instructions'),
-    script: text('Script'),
+    ...scriptAndBeats(text('Script')),
     ...('Opening' in parts ? { opening: parseOpening(parts['Opening'].join('\n')) } : {}),
     claims_to_verify: claims.map((m) => m[2]),
     unchecked: claims.filter((m) => m[1] === ' ').map((m) => m[2]),
   };
+}
+
+// ---- beats: "### Beat N · kind" blocks inside "## Script" ----
+
+const BEAT = /^###\s+Beat\s+\d+\s*(?:[·:.\-–—]\s*(.*?))?\s*$/i;
+const FIELD = /^(Facts|Picture|Sound):\s*(.*)$/i;
+
+export function beatsToMarkdown(beats) {
+  return beats
+    .map((b, i) => [
+      `### Beat ${i + 1} · ${b.kind}`,
+      `Facts: ${b.facts?.length ? b.facts.join(', ') : '-'}`,
+      `Picture: ${b.picture ?? ''}`,
+      `Sound: ${b.sound || 'none'}`,
+      b.narration.trim(),
+    ].join('\n'))
+    .join('\n\n');
+}
+
+// null when the script has no beat headings (an explainer script).
+export function parseBeats(text) {
+  if (!text.split('\n').some((l) => BEAT.test(l))) return null;
+  const beats = [];
+  let cur = null;
+  for (const line of text.split('\n')) {
+    const h = BEAT.exec(line);
+    if (h) {
+      cur = { kind: (h[1] ?? '').trim(), facts: [], picture: '', sound: '', lines: [] };
+      beats.push(cur);
+      continue;
+    }
+    if (!cur) {
+      if (line.trim()) throw new Error('Text before the first "### Beat" heading in "## Script"; move it into a beat');
+      continue;
+    }
+    const f = FIELD.exec(line);
+    if (f && !cur.lines.some((l) => l.trim())) {
+      const key = f[1].toLowerCase();
+      if (key === 'facts') cur.facts = f[2].split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter((x) => /^F\d+$/.test(x));
+      else cur[key] = /^(none|-)$/i.test(f[2].trim()) ? '' : f[2].trim();
+    } else cur.lines.push(line);
+  }
+  return beats.map(({ lines, ...b }) => ({ ...b, narration: lines.join('\n').trim() })).filter((b) => b.narration);
+}
+
+function scriptAndBeats(text) {
+  const beats = parseBeats(text);
+  if (!beats) return { script: text };
+  return { script: beats.map((b) => b.narration).join('\n\n'), beats };
 }

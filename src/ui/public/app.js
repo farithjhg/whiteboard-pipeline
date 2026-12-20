@@ -82,14 +82,14 @@ function renderHeaderMeta() {
   const setup = document.getElementById('setup');
   const pills = [
     h('span', { class: 'meta-pill' }, h('span', { class: 'dot' }), state.channel),
-    h('span', { class: `meta-pill ${c.provider === 'ollama' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.scriptModel),
-    h('span', { class: `meta-pill ${c.engine === 'local' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.engine === 'local' ? 'local render' : 'Golpo'),
+    h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), c.scriptModel),
+    h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), 'local render'),
   ];
   if (c.voice) pills.push(h('span', { class: 'meta-pill' }, `voice: ${c.voice}`));
   pills.push(h('span', { class: 'meta-pill' }, c.privacy));
   setup.replaceChildren(...pills);
 
-  const reviewCount = state.jobs.filter((j) => j.stage === 'scripted' || j.stage === 'failed').length;
+  const reviewCount = state.jobs.filter((j) => ['briefed', 'scripted', 'failed'].includes(j.stage)).length;
   const reviewBadge = document.getElementById('nav-review');
   reviewBadge.hidden = reviewCount === 0;
   reviewBadge.textContent = String(reviewCount);
@@ -230,11 +230,19 @@ document.addEventListener('keydown', (e) => {
 
 const STAGES = [
   { stage: 'idea', name: 'Ideas', hint: 'Proven topics from research. Write a script for the best one.' },
+  { stage: 'briefed', name: 'Facts to check', hint: 'Tick every fact after checking it. Only ticked facts reach the story.', story: true },
   { stage: 'scripted', name: 'Scripts to review', hint: 'Read, fix and tick every claim. Only you can approve.' },
   { stage: 'approved', name: 'Approved', hint: 'Render on this Mac, then watch the video.' },
   { stage: 'rendered', name: 'Ready to upload', hint: 'Watched and attached. Upload when you are happy.' },
   { stage: 'uploaded', name: 'On YouTube', hint: 'Uploaded videos and their links.' },
 ];
+
+// The "Facts to check" column belongs to the story format.
+function stages() {
+  const story = state?.config.format === 'story' || state?.jobs.some((j) => j.stage === 'briefed');
+  return STAGES.filter((st) => !st.story || story)
+    .map((st) => (st.stage === 'idea' && state?.config.format === 'story' ? { ...st, hint: 'Proven topics from research. List the facts for the best one.' } : st));
+}
 
 function magnet(j, idx = 0) {
   const runningRender = state.tasks.some((t) => t.status === 'running' && t.jobId === j.id);
@@ -242,6 +250,7 @@ function magnet(j, idx = 0) {
     ? 'Rendering…'
     : {
         idea: j.score != null ? `score ${j.score}` : 'Idea',
+        briefed: j.facts ? `${j.facts} facts to check` : 'Check facts',
         scripted: j.words ? `${j.words}w · ${minutesOf(j.words)}m` : 'Review',
         approved: 'waiting to render',
         rendered: 'video attached',
@@ -262,6 +271,8 @@ function magnet(j, idx = 0) {
   },
     h('span', { class: 'open-arrow', 'aria-hidden': 'true', text: '→' }),
     h('span', { class: 't', text: j.title || j.id }),
+    j.niche && j.niche !== 'default' && ['idea', 'briefed'].includes(j.stage) && h('span', { class: 'm niche', text: j.niche }),
+    j.documented && ['idea', 'briefed'].includes(j.stage) && h('span', { class: 'm niche', title: 'Research found a Wikipedia article about it; it is the first source of the brief', text: 'documented' }),
     h('span', { class: 'm-row' },
       badge && h('span', { class: 'badge', text: badge }),
       sub && h('span', { class: 'm', text: sub }),
@@ -291,7 +302,7 @@ function boardView() {
   const by = (s) => visible.filter((j) => j.stage === s);
   const countAll = (s) => all.filter((j) => j.stage === s).length;
   const runningCount = state.tasks.filter((t) => t.status === 'running').length;
-  const waitingReview = countAll('scripted');
+  const waitingReview = countAll('scripted') + countAll('briefed');
   const failedCount = countAll('failed');
 
   const top = h('div', { class: 'board-hero' },
@@ -340,15 +351,15 @@ function boardView() {
     ),
   );
 
-  const pipelineTotal = STAGES.reduce((sum, st) => sum + countAll(st.stage), 0);
+  const pipelineTotal = stages().reduce((sum, st) => sum + countAll(st.stage), 0);
   const progressBar = pipelineTotal > 0 && h('div', { class: 'pipeline-bar', 'aria-hidden': 'true' },
-    STAGES.map(({ stage }) => {
+    stages().map(({ stage }) => {
       const n = countAll(stage);
       return n ? h('span', { class: `seg-${stage}`, style: `width:${(n / pipelineTotal) * 100}%` }) : null;
     }),
   );
 
-  const cols = STAGES.map(({ stage, name, hint }) => {
+  const cols = stages().map(({ stage, name, hint }) => {
     const jobs = by(stage);
     return h('section', { class: `col stage-${stage}`, 'aria-labelledby': `h-${stage}` },
       h('div', { class: 'stage-head' },
@@ -386,21 +397,23 @@ function boardView() {
 
 // ---------- job page ----------
 
-function toggleClaim(md, index, checked) {
+const sectionRe = (name) => new RegExp(`^## ${name}\\s*$`);
+
+function toggleClaim(md, index, checked, section = 'Claims to verify') {
   let n = -1;
   let inClaims = false;
   return md.split('\n').map((line) => {
-    if (/^## /.test(line)) inClaims = /^## Claims to verify\s*$/.test(line);
+    if (/^## /.test(line)) inClaims = sectionRe(section).test(line);
     if (inClaims && /^\s*-\s*\[( |x|X)\]/.test(line) && ++n === index) return line.replace(/\[( |x|X)\]/, checked ? '[x]' : '[ ]');
     return line;
   }).join('\n');
 }
 
-function claimStates(md) {
+function claimStates(md, section = 'Claims to verify') {
   const out = [];
   let inClaims = false;
   for (const line of md.replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
-    if (/^## /.test(line)) inClaims = /^## Claims to verify\s*$/.test(line);
+    if (/^## /.test(line)) inClaims = sectionRe(section).test(line);
     const m = inClaims && /^\s*-\s*\[( |x|X)\]\s*(.*)$/.exec(line);
     if (m) out.push({ done: m[1] !== ' ', text: m[2] });
   }
@@ -408,16 +421,16 @@ function claimStates(md) {
 }
 
 function stageStepper(currentStage) {
-  const idx = STAGES.findIndex((s) => s.stage === currentStage);
+  const idx = stages().findIndex((s) => s.stage === currentStage);
   if (idx === -1) return null;
   const kids = [];
-  STAGES.forEach((s, i) => {
+  stages().forEach((s, i) => {
     if (i > 0) kids.push(h('span', { class: `step-line${i <= idx ? ' is-done' : ''}`, 'aria-hidden': 'true' }));
     const cls = ['step'];
     if (i < idx) cls.push('is-done');
     else if (i === idx) {
       cls.push('is-current');
-      if (currentStage === 'scripted') cls.push('is-review');
+      if (currentStage === 'scripted' || currentStage === 'briefed') cls.push('is-review');
     }
     kids.push(h('div', { class: cls.join(' ') },
       h('span', { class: 'step-circle', text: i < idx ? '✓' : String(i + 1) }),
@@ -427,11 +440,39 @@ function stageStepper(currentStage) {
   return h('div', { class: 'stepper', 'aria-label': 'Pipeline progress' }, kids);
 }
 
-function scriptEditor(d) {
+// The two review gates share one editor: script.md (claims, then approve)
+// and brief.md (facts, then write the story).
+const REVIEW = {
+  script: {
+    file: 'script.md', md: (d) => d.scriptMd, field: 'scriptMd', section: 'Claims to verify', put: 'script',
+    heading: 'Claims to check', button: 'Approve script', action: 'approve', what: 'claims', minTicked: 0,
+    empty: 'No claims listed. Read the script once more before approving.',
+    open: (n, all) => `${n} of ${all} claims still to check. Tick each one after verifying it, or delete it with its sentence.`,
+    ready: '✓ Every claim is ticked and ready to approve.',
+    reject: ['Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.'],
+  },
+  brief: {
+    file: 'brief.md', md: (d) => d.briefMd, field: 'briefMd', section: 'Facts', put: 'brief',
+    heading: 'Facts to check', button: 'Write the story', action: 'draft', what: 'facts', minTicked: 1,
+    empty: 'No facts listed. Add what you know as "- [x]" lines under ## Facts.',
+    open: (n, all) => `${n} of ${all} facts still to check. Tick each one after checking it (put where under "source:"), or delete the line.`,
+    ready: '✓ Every fact is checked. The story will use only these.',
+    reject: ['Reject this idea?', 'It leaves the board. brief.md stays in output/ if you change your mind.'],
+  },
+};
+
+// Spoken words in "## Script": beat headings and their Facts/Picture/Sound lines don't count.
+function spokenWords(md) {
+  const script = /## Script\s*\n([\s\S]*?)(\n## |$)/.exec(md)?.[1] ?? '';
+  return script.split('\n').filter((l) => !/^###\s+Beat\b/i.test(l) && !/^(Facts|Picture|Sound):/i.test(l)).join(' ').trim().split(/\s+/).filter(Boolean).length;
+}
+
+function scriptEditor(d, kind = 'script') {
+  const R = REVIEW[kind];
   const job = d.job;
-  let saved = d.scriptMd;
-  const ta = h('textarea', { class: 'editor', spellcheck: 'true', 'aria-label': 'script.md' });
-  ta.value = d.scriptMd;
+  let saved = R.md(d);
+  const ta = h('textarea', { class: 'editor', spellcheck: 'true', 'aria-label': R.file });
+  ta.value = saved;
   const claimsList = h('ul', { class: 'claims' });
   const gate = h('p', { class: 'gate' });
   const progressFill = h('div', { class: 'progress-fill' });
@@ -439,53 +480,53 @@ function scriptEditor(d) {
   const dirtyPill = h('span', { class: 'dirty-pill is-saved' });
   const words = h('span');
   const saveBtn = h('button', { onclick: () => save() }, 'Save');
-  const approveBtn = h('button', { class: 'go', onclick: () => approve() }, 'Approve script');
+  const approveBtn = h('button', { class: 'go', onclick: () => approve() }, R.button);
 
   function paint() {
-    const claims = claimStates(ta.value);
+    const claims = claimStates(ta.value, R.section);
     claimsList.replaceChildren(...claims.map((c, i) =>
       h('li', {}, h('label', { class: c.done ? 'done' : 'open' },
         h('input', {
           type: 'checkbox',
           checked: c.done,
-          onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked); paint(); },
+          onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked, R.section); paint(); },
         }),
         h('span', { text: c.text })))));
     if (!claims.length) {
-      claimsList.replaceChildren(h('li', { class: 'meta', text: 'No claims listed. Read the script once more before approving.' }));
+      claimsList.replaceChildren(h('li', { class: 'meta', text: R.empty }));
     }
     const open = claims.filter((c) => !c.done).length;
     const done = claims.length - open;
+    const blocked = open > 0 || done < R.minTicked;
     const pct = claims.length ? Math.round((done / claims.length) * 100) : 100;
     progressFill.style.width = `${pct}%`;
-    progressFill.className = `progress-fill${open === 0 ? ' is-ok' : done > 0 ? ' is-mid' : ''}`;
+    progressFill.className = `progress-fill${!blocked ? ' is-ok' : done > 0 ? ' is-mid' : ''}`;
     claimRatio.textContent = `${done}/${claims.length}`;
-    claimRatio.className = `chip ${open === 0 ? 'uploaded' : 'scripted'}`;
+    claimRatio.className = `chip ${!blocked ? 'uploaded' : 'scripted'}`;
 
-    gate.className = `gate ${open ? 'blocked' : 'ok'}`;
-    gate.textContent = open
-      ? `${open} of ${claims.length} claims still to check. Tick each one after verifying it, or delete it with its sentence.`
-      : '✓ Every claim is ticked and ready to approve.';
+    gate.className = `gate ${blocked ? 'blocked' : 'ok'}`;
+    gate.textContent = open ? R.open(open, claims.length) : blocked ? R.empty : R.ready;
 
-    const script = /## Script\s*\n([\s\S]*?)(\n## |$)/.exec(ta.value)?.[1] ?? '';
-    const n = script.trim().split(/\s+/).filter(Boolean).length;
-    words.textContent = `${n} words · ~${minutesOf(n)} min narration`;
+    if (kind === 'script') {
+      const n = spokenWords(ta.value);
+      words.textContent = `${n} words · ~${minutesOf(n)} min narration`;
+    }
 
     const dirty = ta.value !== saved;
     dirtyPill.textContent = dirty ? 'Unsaved edits' : 'Saved';
     dirtyPill.className = `dirty-pill ${dirty ? 'is-dirty' : 'is-saved'}`;
     saveBtn.disabled = !dirty;
     saveBtn.textContent = dirty ? 'Save changes' : 'Save';
-    approveBtn.disabled = open > 0;
-    approveBtn.className = `go${open === 0 ? ' ready-glow' : ''}`;
+    approveBtn.disabled = blocked;
+    approveBtn.className = `go${!blocked ? ' ready-glow' : ''}`;
   }
 
   async function save() {
     try {
-      const r = await api('PUT', `/api/jobs/${job.id}/script`, { markdown: ta.value });
-      saved = r.scriptMd;
+      const r = await api('PUT', `/api/jobs/${job.id}/${R.put}`, { markdown: ta.value });
+      saved = r[R.field];
       paint();
-      toast('Saved to script.md');
+      toast(`Saved to ${R.file}`);
       return true;
     } catch (err) {
       toast(err.message, true);
@@ -495,7 +536,7 @@ function scriptEditor(d) {
 
   async function approve() {
     if (ta.value !== saved && !(await save())) return;
-    act('approve', { id: job.id }, approveBtn);
+    act(R.action, { id: job.id }, approveBtn);
   }
 
   ta.addEventListener('input', paint);
@@ -511,13 +552,13 @@ function scriptEditor(d) {
   return h('div', { class: 'split' },
     h('div', { class: 'editor-card' },
       h('div', { class: 'editor-bar' },
-        h('span', {}, h('code', { text: `output/${job.id}/script.md` }), ' · ⌘S saves'),
+        h('span', {}, h('code', { text: `output/${job.id}/${R.file}` }), ' · ⌘S saves'),
         h('div', { class: 'row', style: 'gap:8px' }, words, dirtyPill),
       ),
       ta,
     ),
     h('aside', { class: 'panel', 'aria-label': 'Review' },
-      h('div', { class: 'row between' }, h('h3', { text: 'Claims to check' }), claimRatio),
+      h('div', { class: 'row between' }, h('h3', { text: R.heading }), claimRatio),
       h('div', { class: 'progress-track' }, progressFill),
       claimsList,
       gate,
@@ -530,7 +571,7 @@ function scriptEditor(d) {
         h('button', {
           class: 'quiet danger sm',
           onclick: async (e) => {
-            if (await confirmBox('Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.', 'Reject')) {
+            if (await confirmBox(R.reject[0], R.reject[1], 'Reject')) {
               act('reject', { id: job.id }, e.currentTarget);
             }
           },
@@ -607,7 +648,7 @@ function renderSection(d, { canAttach }) {
 
   const failedScenes = L?.scenes.filter((s) => s.check && !s.check.passed) ?? [];
   const actions = h('div', { class: 'row', style: 'margin-top:16px' });
-  if (state.config.engine === 'local' && job.stage === 'approved' && !mine) {
+  if (job.stage === 'approved' && !mine) {
     actions.append(h('button', {
       class: L?.video ? '' : 'primary',
       disabled: Boolean(running),
@@ -724,13 +765,23 @@ async function jobView(id) {
             job.research?.score != null && h('span', { class: 'stat-pill is-blue' }, 'score', h('strong', { text: String(job.research.score) })),
             job.source?.views != null && h('span', { class: 'stat-pill' }, h('strong', { text: job.source.views.toLocaleString() }), 'past views'),
           ),
-          h('p', { class: 'lede', style: 'margin:0', text: `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
+          h('p', { class: 'lede', style: 'margin:0', text: state.config.format === 'story'
+            ? `Your model (${state.config.scriptModel}) first lists what it believes is documented about this story, for you to check. The story is written only from the facts you tick.`
+            : `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
           h('div', { class: 'row' },
-            h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
+            state.config.format === 'story'
+              ? h('button', { class: 'primary', onclick: (e) => act('brief', { id: job.id }, e.currentTarget) }, 'Write fact brief')
+              : h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
             h('button', { class: 'quiet danger', onclick: (e) => act('reject', { id: job.id }, e.currentTarget) }, 'Reject idea'),
           ),
         ),
       );
+      if (state.config.format === 'story') body.push(sourcesBox(d));
+      break;
+    case 'briefed':
+      if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `brief.md can't be read: ${d.parseError}` }));
+      else body.push(scriptEditor(d, 'brief'));
+      body.push(sourcesBox(d));
       break;
     case 'scripted':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `script.md can't be read: ${d.parseError}` }));
@@ -738,6 +789,7 @@ async function jobView(id) {
       break;
     case 'approved':
       if (d.parsed && 'opening' in d.parsed) body.push(openingBox(d));
+      if (d.sound) body.push(soundBox(d));
       body.push(musicBox(d));
       body.push(clipBox(d));
       body.push(renderSection(d, { canAttach: true }));
@@ -753,10 +805,15 @@ async function jobView(id) {
         h('div', { class: 'video-frame' },
           h('video', { controls: true, preload: 'metadata', src: `/files/${job.id}/video.mp4?v=${Date.now()}` }),
         ),
+        d.rightsProblems?.length > 0 && h('div', { class: 'error', style: 'margin-top:18px' },
+          h('p', { text: 'Not uploaded until every sound in the mix has a licence:' }),
+          h('ul', {}, d.rightsProblems.map((p) => h('li', { text: p }))),
+          h('p', { class: 'meta', text: 'Library tracks: wbp music licence <file> --licence \u201c\u2026\u201d --source \u201c\u2026\u201d. This video\u2019s own uploads: the licence boxes below. Or \u201cChange and render again\u201d to take the sound out.' })),
+        d.rightsProblems?.length > 0 && rightsList(d),
         h('div', { class: 'row', style: 'margin-top:18px' },
           h('button', {
             class: 'primary',
-            disabled: !state.config.youtubeUpload,
+            disabled: !state.config.youtubeUpload || d.rightsProblems?.length > 0,
             title: state.config.youtubeUpload ? '' : 'Add the YouTube OAuth client to .env and run wbp auth-youtube',
             onclick: async (e) => {
               if (await confirmBox('Upload to YouTube?', `“${title}” goes up as ${state.config.privacy}. You can change that in YouTube Studio afterwards.`, 'Upload')) {
@@ -764,6 +821,7 @@ async function jobView(id) {
               }
             },
           }, 'Upload to YouTube'),
+          h('button', { class: 'quiet', title: 'Back to approved: change the music, a picture or the opening, then render again', onclick: (e) => act('unattach', { id: job.id }, e.currentTarget) }, 'Change and render again'),
         ),
         !state.config.youtubeUpload && h('p', { class: 'note', style: 'margin-top:12px', text: 'Uploading needs YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET in .env, then wbp auth-youtube once in Terminal.' }),
       );
@@ -943,6 +1001,136 @@ function assistantView() {
   );
 }
 
+// ---------- the cue sheet: which music plays under each beat ----------
+
+function rightsForm(d, file) {
+  const r = d.rights?.[file] ?? {};
+  const input = (name, label, value, ph) => h('label', { class: 'clip-field' }, h('span', { text: label }), h('input', { name, value: value ?? '', placeholder: ph, 'aria-label': label }));
+  const form = h('form', { class: 'rights-form' },
+    h('div', { class: 'row' },
+      input('licence', 'Licence', r.licence, 'own recording · YouTube Audio Library · bought from …'),
+      input('source', 'Where it came from', r.source, 'recorded by …, 2026 · a URL'),
+      input('credit', 'Credit in the description', r.credit, 'optional')),
+    h('div', { class: 'row' },
+      h('button', { type: 'submit', class: r.licence ? '' : 'primary' }, r.licence ? 'Save licence' : 'Add licence'),
+      h('span', { class: r.licence ? 'chip uploaded' : 'chip failed', text: r.licence ? 'Licensed' : 'No licence: it blocks the upload' })));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = new FormData(form);
+    try {
+      await api('PUT', `/api/jobs/${d.job.id}/rights`, { file, licence: f.get('licence'), source: f.get('source'), credit: f.get('credit') });
+      toast('Licence saved');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  return form;
+}
+
+// Licence boxes for this video's own files, on the rendered page.
+function rightsList(d) {
+  const files = [d.media?.music && 'music.m4a', ...(d.media?.sources ?? []).map((x) => `uploads/${x.id}.m4a`)].filter(Boolean);
+  if (!files.length) return null;
+  return h('section', { class: 'opening-box' }, h('h2', { text: 'Licences of this video\u2019s uploads' }),
+    files.map((f) => h('div', {}, h('p', { class: 'label', text: f === 'music.m4a' ? 'Background music' : (d.media.sources.find((x) => f.includes(x.id))?.name ?? f) }), rightsForm(d, f))));
+}
+
+function soundBox(d) {
+  const id = d.job.id;
+  const { sheet, tracks, problems } = d.sound;
+  const usable = tracks.filter((t) => t.usable);
+  const beats = d.parsed.beats;
+  const hasVerse = Boolean(d.parsed.opening?.verse?.length);
+  const head = h('div', { class: 'row between' },
+    h('h2', { text: 'Music, beat by beat' }),
+    sheet ? h('span', { class: 'chip approved', text: sheet.planned?.by ? `Planned by ${sheet.planned.by}${sheet.edited ? ', edited' : ''}` : 'Cue sheet' }) : h('span', { class: 'chip', text: 'Not planned' }));
+  const intro = h('p', { class: 'meta', text: 'Each beat\u2019s Sound line says what it should feel like. The bed is the music under the narration; a cue is a motif or sting for one beat, under its words or alone in a pause after them. Only music with a licence can be picked.' });
+  const libNote = usable.length
+    ? h('p', { class: 'meta', text: `${usable.length} track(s) with a licence in the library.` })
+    : h('p', { class: 'note', text: 'The music library has no track with a licence yet. In Terminal: wbp music add <file> --licence "own recording" --source "\u2026". Or upload music for this video below and give it a licence.' });
+  const blocked = tracks.filter((t) => !t.usable);
+  const blockedNote = blocked.length > 0 && h('details', {}, h('summary', { class: 'meta', text: `${blocked.length} track(s) can\u2019t be used yet` }),
+    h('ul', {}, blocked.map((t) => h('li', { class: 'meta', text: `${t.file}: ${t.problems.join(', ')}` }))));
+  const plan = h('button', { class: sheet ? 'quiet' : 'primary', onclick: async (e) => {
+    if (sheet && !(await confirmBox('Plan the music again?', 'Your model writes a new cue sheet and your changes to this one are lost.', 'Plan again'))) return;
+    act('sound', { id }, e.currentTarget);
+  } }, sheet ? 'Plan again' : 'Plan the music');
+  if (!sheet) return h('section', { class: 'opening-box sound-box' }, head, intro, libNote, blockedNote, h('div', { class: 'row' }, plan));
+
+  const trackSelect = (value, label, onlyBeds) => {
+    const list = usable.filter((t) => !onlyBeds || t.role === 'bed');
+    const known = list.some((t) => t.file === value);
+    return h('select', { 'aria-label': label },
+      h('option', { value: '', text: 'none' }),
+      !known && value && h('option', { value, text: `${value} (can\u2019t be used)`, selected: true }),
+      list.map((t) => h('option', { value: t.file, text: `${t.title} \u00b7 ${t.role}${t.moods.length ? ` \u00b7 ${t.moods.join(', ')}` : ''}`, selected: t.file === value })));
+  };
+  const range = (value, label) => h('input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(value), 'aria-label': label });
+  const listen = (sel) => {
+    const audio = h('audio', { controls: true, preload: 'none', class: 'sound-preview' });
+    const set = () => {
+      const f = sel.value;
+      audio.hidden = !f;
+      if (f) audio.src = f.startsWith('local/') ? `/files/${id}/${f}` : `/music/${encodeURIComponent(f).replace(/%2F/g, '/')}`;
+    };
+    sel.addEventListener('change', set);
+    set();
+    return audio;
+  };
+
+  const bedSel = trackSelect(sheet.bed?.track ?? '', 'Bed under the narration', false);
+  const bedVol = range(sheet.bed?.volume ?? 0.25, 'Bed volume');
+  const verseBed = h('input', { type: 'checkbox', checked: Boolean(sheet.opening?.bed), 'aria-label': 'Bed plays under the verse' });
+  const rows = beats.map((bt, i) => {
+    const b = sheet.beats.find((x) => x.beat === i + 1) ?? { bed: true, cue: null };
+    const bed = h('input', { type: 'checkbox', checked: b.bed !== false, 'aria-label': `Bed under beat ${i + 1}` });
+    const cue = trackSelect(b.cue?.track ?? '', `Cue for beat ${i + 1}`, false);
+    const at = h('select', { 'aria-label': `When the cue of beat ${i + 1} plays` },
+      h('option', { value: 'under', text: 'under the words', selected: b.cue?.at !== 'after' }),
+      h('option', { value: 'after', text: 'alone, after the words', selected: b.cue?.at === 'after' }));
+    const vol = range(b.cue?.volume ?? 0.6, `Cue volume, beat ${i + 1}`);
+    const cueOpts = h('span', { class: 'row' }, at, vol);
+    const sync = () => { cueOpts.hidden = !cue.value; };
+    cue.addEventListener('change', sync);
+    sync();
+    const el = h('div', { class: 'cue-row' },
+      h('div', {},
+        h('p', { class: 'label', text: `Beat ${i + 1}${bt.kind ? ` \u00b7 ${bt.kind}` : ''}` }),
+        h('p', { class: 'meta', text: bt.sound ? `Sound: ${bt.sound}` : 'No sound note' }),
+        h('p', { class: 'meta cue-words', text: ((w) => (w.length > 14 ? `${w.slice(0, 14).join(' ')}\u2026` : w.join(' ')))(bt.narration.split(/\s+/)) })),
+      h('div', { class: 'cue-controls' },
+        h('label', { class: 'row' }, bed, h('span', { text: 'bed plays' })),
+        h('span', { class: 'row' }, cue, cueOpts),
+        listen(cue)));
+    return { el, read: () => ({ beat: i + 1, bed: bed.checked, cue: cue.value ? { track: cue.value, at: at.value, volume: Number(vol.value) } : null }) };
+  });
+  const save = h('button', { class: 'primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      await api('PUT', `/api/jobs/${id}/sound`, {
+        bed: bedSel.value ? { track: bedSel.value, volume: Number(bedVol.value) } : null,
+        opening: { bed: verseBed.checked },
+        beats: rows.map((r) => r.read()),
+      });
+      toast('Cue sheet saved. Render again to hear it.');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      save.disabled = false;
+    }
+  } }, 'Save cue sheet');
+  return h('section', { class: 'opening-box sound-box' }, head, intro, libNote, blockedNote,
+    problems.length > 0 && h('div', { class: 'error' }, h('p', { text: 'The cue sheet can\u2019t be used as it is:' }), h('ul', {}, problems.map((p) => h('li', { text: p })))),
+    h('div', { class: 'cue-row cue-bed' },
+      h('div', {}, h('p', { class: 'label', text: 'Bed' }), h('p', { class: 'meta', text: 'Loops under the narration and dips when the voice speaks.' })),
+      h('div', { class: 'cue-controls' }, h('span', { class: 'row' }, bedSel, bedVol), listen(bedSel),
+        hasVerse && h('label', { class: 'row' }, verseBed, h('span', { text: 'also under the recited verse' })))),
+    rows.map((r) => r.el),
+    h('div', { class: 'row' }, save, plan));
+}
+
 // ---------- your own files: opening recording, music, scene images ----------
 
 async function sendMedia(jobId, kind, file, n) {
@@ -984,6 +1172,61 @@ function pickButton(label, accept, onFile, cls = '') {
 
 const AUDIO_TYPES = 'audio/*,.mp3,.m4a,.wav,.aac,.ogg,.opus,.amr,.webm,.3gp';
 
+// What the fact brief is drawn from: passages a person trusts, and the
+// Wikipedia article if there is one. Without any, the brief comes from the
+// model's memory and every fact needs a source found for it.
+function sourcesBox(d) {
+  const id = d.job.id;
+  const list = d.sources ?? [];
+  const briefed = d.job.stage === 'briefed';
+  const label = h('input', { type: 'text', placeholder: 'What it is, e.g. \u201cInterview with the composer, 1998\u201d', 'aria-label': 'Source' });
+  const url = h('input', { type: 'url', placeholder: 'https://\u2026 (optional)', 'aria-label': 'Link' });
+  const text = h('textarea', { rows: 6, placeholder: 'Paste the passage about this story', 'aria-label': 'Text' });
+  const wikiTitle = h('input', { type: 'text', placeholder: 'Exact article title (optional)', 'aria-label': 'Wikipedia article' });
+  const add = async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api('POST', `/api/jobs/${id}/sources`, { label: label.value, url: url.value, text: text.value });
+      toast(briefed ? 'Source added. Write the brief again to use it.' : 'Source added');
+      route();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  return h('section', { class: 'opening-box sources-box' },
+    h('div', { class: 'row between' },
+      h('h2', { text: 'Sources' }),
+      h('span', { class: list.length ? 'chip uploaded' : 'chip', text: list.length ? `${list.length} source${list.length > 1 ? 's' : ''}` : 'Model\u2019s memory only' })),
+    h('p', { class: 'meta', text: 'The brief takes its facts from these first and says which one each fact came from, so you check it there. Paste the passage itself: an interview, a book page, liner notes.' }),
+    list.length > 0 && h('ul', { class: 'source-list' }, list.map((x) => h('li', {},
+      h('div', { class: 'row between' },
+        h('strong', { text: `${x.id} \u00b7 ${x.label}` }),
+        h('button', { class: 'quiet danger', onclick: async () => {
+          try {
+            await api('DELETE', `/api/jobs/${id}/sources/${x.id}`);
+            toast(`${x.id} removed`);
+            route();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        } }, 'Remove')),
+      h('p', { class: 'meta' }, `${x.kind} \u00b7 ${x.chars.toLocaleString()} characters`, x.url && ' \u00b7 ', x.url && h('a', { href: x.url, target: '_blank', rel: 'noopener', text: 'open' })),
+      h('p', { class: 'readonly', text: `${x.preview}${x.chars > x.preview.length ? '\u2026' : ''}` }),
+    ))),
+    h('details', {},
+      h('summary', { style: 'cursor:pointer;font-weight:600', text: 'Paste a source' }),
+      h('div', { class: 'stack', style: 'margin-top:10px;display:grid;gap:8px' }, label, url, text,
+        h('div', { class: 'row' }, h('button', { onclick: add }, 'Add source')))),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      wikiTitle,
+      h('button', { title: 'Finds the article about this song; with a title, takes that article', onclick: (e) => act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget) }, 'Look it up on Wikipedia'),
+      briefed && h('button', { class: 'primary', title: 'Your current brief, with its ticks, is kept as brief.prev.md', onclick: (e) => act('rebrief', { id }, e.currentTarget) }, 'Write the brief again')),
+  );
+}
+
 function musicBox(d) {
   const m = d.media?.music;
   return h('section', { class: 'opening-box music-box' },
@@ -991,7 +1234,9 @@ function musicBox(d) {
       h('h2', { text: 'Background music' }),
       m ? h('span', { class: 'chip uploaded', text: 'Under the whole video' }) : h('span', { class: 'chip', text: 'None' })),
     h('p', { class: 'meta', text: 'An mp3 or similar, played softly under the narration and dipping when the voice speaks. Use music you may monetize: your own, or a track from the YouTube Audio Library. Never the song itself.' }),
+    d.sound?.sheet && h('p', { class: 'note', text: 'This story has a cue sheet: this music plays only if you pick it there as the bed (\u201cMusic uploaded for this video\u201d).' }),
     m && h('audio', { controls: true, preload: 'none', src: `/files/${d.job.id}/${m}?v=${Date.now()}` }),
+    m && rightsForm(d, 'music.m4a'),
     h('div', { class: 'row' },
       pickButton(m ? 'Replace music' : 'Add music', AUDIO_TYPES, async (f) => {
         await sendMedia(d.job.id, 'music', f);
@@ -1027,7 +1272,11 @@ function clipBox(d) {
 
   const pick = h('select', { 'aria-label': 'Audio to clip from' }, sources.map((x) => h('option', { value: x.id, text: x.name })));
   const audio = h('audio', { controls: true, preload: 'metadata' });
-  const setSrc = () => { audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`; };
+  const rightsSlot = h('div');
+  const setSrc = () => {
+    audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`;
+    rightsSlot.replaceChildren(rightsForm(d, `uploads/${pick.value}.m4a`));
+  };
   pick.addEventListener('change', setSrc);
   setSrc();
   const fmt = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
@@ -1081,6 +1330,7 @@ function clipBox(d) {
   return h('section', { class: 'opening-box clip-box' }, ...parts,
     h('div', { class: 'row' }, pick, upload),
     audio,
+    rightsSlot,
     h('div', { class: 'row' }, st.el, en.el),
     h('div', { class: 'row' }, play, len),
     h('div', { class: 'row' }, where, volRow),

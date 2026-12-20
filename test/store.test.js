@@ -12,10 +12,10 @@ test('two stores on one folder never overwrite each other', () => {
   // A person approves in another process while cron is mid-run.
   const person = new Store(dir);
   person.update(a.id, { stage: 'approved' });
-  cron.update(b.id, { stage: 'rendering' });
+  cron.update(b.id, { stage: 'rendered' });
   const fresh = new Store(dir);
   assert.equal(fresh.get(a.id).stage, 'approved');
-  assert.equal(fresh.get(b.id).stage, 'rendering');
+  assert.equal(fresh.get(b.id).stage, 'rendered');
   assert.deepEqual(fresh.get(a.id).history.map((h) => h.to), ['approved']);
 });
 

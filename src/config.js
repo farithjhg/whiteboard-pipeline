@@ -29,31 +29,80 @@ export const DEFAULTS = {
     relevanceLanguage: 'en',
   },
   script: {
-    // claude: Claude API (paid per script). ollama: a local model (free).
-    provider: 'claude',
-    model: 'claude-opus-5-5',
-    effort: 'high',
+    // Scripts come from a local model served by Ollama, so they cost nothing.
+    // gemma4:31b is a 20 GB download and fits a 48 GB Mac with room for the
+    // image model; gemma4:12b suits 16-24 GB.
+    ollamaModel: 'gemma4:31b',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaNumCtx: 16384,
+    ollamaTemperature: 0.7,
     language: 'English',
     audience: 'curious adults with no background in the topic',
     channelVoice: 'calm, curious, precise; plain words; no hype',
     targetMinutes: 4,
     wordsPerMinute: 150,
-    // USD per million tokens, for the spend report.
-    priceInputPerMTok: 4,
-    priceOutputPerMTok: 20,
-    // Used when provider is "ollama". gemma4:31b is a 20 GB download and fits
-    // a 48 GB Mac with room for the image model; gemma4:12b suits 16-24 GB.
-    ollamaModel: 'gemma4:31b',
-    ollamaUrl: 'http://localhost:11434',
-    ollamaNumCtx: 16384,
-    ollamaTemperature: 0.7,
+    // A draft longer than targetMinutes x this is sent back once to be cut.
+    maxLengthRatio: 1.15,
+    // "explainer": idea -> script, claims ticked at the end (the original flow).
+    // "story": idea -> fact brief (you tick every fact) -> a story told in
+    // beats that uses only the ticked facts. See docs/pipeline-design.md.
+    format: 'explainer',
+  },
+  story: {
+    // The arc a story follows, by name. Song ideas (niche.mode "untold") use
+    // "song"; everything else uses defaultArc.
+    defaultArc: 'story',
+    arcs: {
+      song: [
+        { kind: 'hook', purpose: 'a moment or a question from the story that makes the viewer stay; no answer yet' },
+        { kind: 'setting', purpose: 'the place and the time, in concrete images' },
+        { kind: 'people', purpose: 'who wrote the song and who or what it was about' },
+        { kind: 'conflict', purpose: 'what went wrong or what was at stake' },
+        { kind: 'turn', purpose: 'how and when the song was written, the decision or the change' },
+        { kind: 'the song’s life', purpose: 'how it was recorded, who sang it, how it became known' },
+        { kind: 'legacy', purpose: 'why it still matters, to whom' },
+        { kind: 'close', purpose: 'a last image or line that answers the hook' },
+      ],
+      person: [
+        { kind: 'hook', purpose: 'a defining moment of this person, without the answer yet' },
+        { kind: 'origins', purpose: 'where and how they started' },
+        { kind: 'struggle', purpose: 'what stood in their way' },
+        { kind: 'breakthrough', purpose: 'what changed and why' },
+        { kind: 'peak', purpose: 'their best-known work or moment' },
+        { kind: 'legacy', purpose: 'what remains of them' },
+        { kind: 'close', purpose: 'a last image that answers the hook' },
+      ],
+      story: [
+        { kind: 'hook', purpose: 'a moment or a question that makes the viewer stay' },
+        { kind: 'setting', purpose: 'where and when, in concrete images' },
+        { kind: 'conflict', purpose: 'what was at stake' },
+        { kind: 'turn', purpose: 'what changed' },
+        { kind: 'outcome', purpose: 'what happened in the end' },
+        { kind: 'close', purpose: 'a last image or line that answers the hook' },
+      ],
+    },
+    // Ask for a source on every ticked fact before a story is written.
+    requireSources: false,
+  },
+  sources: {
+    // Look up each new idea on Wikipedia in this language ("es"), keep the
+    // article as its first source, and draw the brief from it. null: off.
+    // channel.json: "wikipedia": true uses its languageCode.
+    wikipedia: null,
+  },
+  sound: {
+    // The music the channel may use, each with its licence: music/library.json
+    // ("wbp music add"). "wbp sound <id>" plans which of it plays under each
+    // beat (output/<id>/sound.json); render mixes from that plan.
+    library: 'music/library.json',
+    bedVolume: 0.25, // music under the narration, before it dips for the voice
+    cueVolume: 0.6, // a melody or sting for one beat
+    interludeMax: 12, // seconds of melody, at most, in a pause after a beat
   },
   render: {
-    // golpo: wbp render sends approved scripts to Golpo.
-    // local: render with local/render.py on your own machine, then wbp attach.
-    engine: 'golpo',
-    // Used by "wbp ui" when engine is "local": the Python that has mflux and
-    // whiteboard-animator (docs/mac-mini-local.md, step 6), and the voice.
+    // local/render.py draws, voices and animates on this Mac. "wbp ui" runs
+    // it with this Python, the one that has mflux and whiteboard-animator
+    // (docs/mac-mini-local.md, step 6), and this voice.
     python: '~/wbp-local/bin/python',
     voice: null, // a name from `ollama show phonon`, e.g. "Hugh"
     // Or narrate in the voice of a short recording (docs/mac-mini-local.md,
@@ -80,26 +129,6 @@ export const DEFAULTS = {
   ui: {
     port: 4777,
   },
-  golpo: {
-    baseUrl: 'https://api.golpoai.com',
-    engine: 'golpo_sketch', // golpo_sketch | golpo_canvas | golpo_studio
-    styleVariant: 'improved(beta)',
-    narrationVoice: 'male-1',
-    narrationLanguage: 'en',
-    narrationInstructions: 'Warm, clear, unhurried explainer delivery.',
-    backgroundTrack: 'documentary',
-    enableColor: true,
-    orientation: 'horizontal',
-    scenePacing: 'normal',
-    penAnimationStyle: null, // canvas/studio only: stylus | marker | pen
-    // Longest video your Golpo plan allows (API Only: 10).
-    maxMinutes: 10,
-    maxConcurrentRenders: 3,
-    pollDeadlineMinutes: 60,
-    // API Only entry rate: 2 credits per second, 60 credits per USD.
-    creditsPerSecond: 2,
-    creditsPerUsd: 60,
-  },
   youtube: {
     categoryId: '27', // Education
     defaultLanguage: 'en',
@@ -113,7 +142,7 @@ export const DEFAULTS = {
     // is not. Set true if your videos depict realistic people or events.
     containsSyntheticMedia: false,
     disclosureLine:
-      'Script researched and written with AI assistance and checked by a person. Animation and narration made with Golpo AI.',
+      'Script researched and written with AI assistance and checked by a person. Drawings, narration and animation generated with AI.',
     defaultTags: [],
   },
   review: {
@@ -136,20 +165,60 @@ export function loadConfig(dir = process.cwd()) {
   if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
   const file = process.env.WBP_CONFIG ?? path.join(dir, 'wbp.config.json');
   const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
-  const cfg = merge(DEFAULTS, user);
+  for (const note of retiredSettings(user)) console.warn(`${path.basename(file)}: ${note}`);
+  const channelFile = path.join(dir, 'channel.json');
+  const channel = fs.existsSync(channelFile) ? JSON.parse(fs.readFileSync(channelFile, 'utf8')) : null;
+  const cfg = merge(DEFAULTS, channel ? merge(user, channelSettings(channel)) : user);
+  cfg.channel = channel;
   cfg.paths = {
     root: dir,
     data: path.join(dir, 'data'),
     output: path.join(dir, 'output'),
+    library: null,
     configFile: file,
   };
+  cfg.paths.library = path.resolve(dir, cfg.sound.library);
   cfg.env = {
-    golpoApiKey: process.env.GOLPO_API_KEY,
     youtubeApiKey: process.env.YOUTUBE_API_KEY,
     youtubeClientId: process.env.YOUTUBE_CLIENT_ID,
     youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
   };
   return cfg;
+}
+
+// channel.json, the channel profile: who the channel is, in one place. Its
+// fields win over the same settings in wbp.config.json.
+//   name, language ("Spanish"), languageCode ("es"), region ("CO"), audience,
+//   voice (how the narration sounds), format ("story" | "explainer"),
+//   arc (default story arc), arcs (more or replaced arcs), look, motifs,
+//   wikipedia (true: look ideas up in languageCode's Wikipedia; or "es")
+export function channelSettings(c) {
+  const out = { niche: {}, script: {}, story: {}, render: {}, youtube: {}, sources: {} };
+  if (c.language) out.script.language = c.language;
+  if (c.languageCode) {
+    out.niche.relevanceLanguage = c.languageCode;
+    out.youtube.defaultLanguage = c.languageCode;
+  }
+  if (c.region) out.niche.regionCode = c.region;
+  if (c.audience) out.script.audience = c.audience;
+  if (c.voice) out.script.channelVoice = c.voice;
+  if (c.format) out.script.format = c.format;
+  if (c.arc) out.story.defaultArc = c.arc;
+  if (c.arcs) out.story.arcs = c.arcs;
+  if (c.wikipedia) out.sources.wikipedia = c.wikipedia === true ? c.languageCode ?? 'en' : String(c.wikipedia);
+  if (c.look) out.render.look = c.look;
+  if (c.motifs) out.render.motifs = c.motifs;
+  return out;
+}
+
+// Claude and Golpo were removed: everything runs on local models now. Say so
+// rather than ignore a config that still asks for them.
+export function retiredSettings(user) {
+  const notes = [];
+  if (user.golpo) notes.push('the "golpo" section is ignored; videos are rendered locally with local/render.py.');
+  if (user.script?.provider && user.script.provider !== 'ollama') notes.push(`script.provider "${user.script.provider}" is no longer supported; scripts come from Ollama (script.ollamaModel).`);
+  if (user.render?.engine && user.render.engine !== 'local') notes.push(`render.engine "${user.render.engine}" is no longer supported; videos are rendered locally.`);
+  return notes;
 }
 
 export function need(value, name, hint) {

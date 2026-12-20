@@ -68,11 +68,35 @@ export function isStoryOf(rival, song, storyWords) {
 //   "untold": popular songs (or any popular video), scored down by how many
 //     videos already tell their story: saturationQuery results, any date, whose
 //     titles have one of titleMustInclude's words.
-export async function findIdeas({ yt, cfg, queries, skipSourceIds = new Set(), now = Date.now(), log = () => {} }) {
-  const n = cfg.niche;
+// What an idea is about, to tell repeats apart. In untold mode a title's
+// parts, e.g. ["cancion uno", "artista"] for both "Canción Uno, Artista -
+// Video Letra" and "Artista - Canción Uno (Audio Oficial)": which part is the
+// song is not known, so the parts are compared as a set. Otherwise the
+// cleaned-up title.
+export function subjectKey(title, mode) {
+  if (mode !== 'untold') return [fold(topicQuery(title)).split(' ').filter(Boolean).slice(0, 6).join(' ')].filter(Boolean);
+  const clean = title.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/#\S+/g, ' ');
+  return clean
+    .split(/,|\s[-|–—]\s|\|/)
+    .map((x) => fold(x).replace(MUSIC_NOISE, ' ').replace(/[^a-z0-9ñ ]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter((x) => x.length >= 3)
+    .slice(0, 2);
+}
+
+// Two titles name the same subject when their parts are the same set, or one
+// has a single part (most often just the song) that the other has. Two songs
+// by one artist share only the artist, so they stay apart.
+export function sameSubject(a, b) {
+  if (!a?.length || !b?.length) return false;
+  if (a.length === 1 || b.length === 1) return a.some((x) => b.includes(x));
+  return [...a].sort().join('|') === [...b].sort().join('|');
+}
+
+export async function findIdeas({ yt, cfg, niche, queries, skipSourceIds = new Set(), skipKeys = [], now = Date.now(), log = () => {} }) {
+  const n = niche ?? cfg.niche;
   const untold = n.mode === 'untold';
   const found = new Map();
-  const songs = new Set();
+  const songs = [];
   for (const q of queries) {
     const ids = await yt.search({
       q,
@@ -87,11 +111,13 @@ export async function findIdeas({ yt, cfg, queries, skipSourceIds = new Set(), n
     let kept = 0;
     for (const v of videos) {
       if (v.views < n.minViews || !v.seconds || v.seconds > n.maxSourceSeconds) continue;
-      if (untold) {
-        const key = songKey(v.title);
-        if (songs.has(key)) continue;
-        songs.add(key);
-      } else if (!titleMatches(v.title, n.titleMustInclude)) continue;
+      if (!untold && !titleMatches(v.title, n.titleMustInclude)) continue;
+      // One idea per subject: not a second upload of the same song, and not
+      // a subject the channel already has as an idea or a video.
+      const key = subjectKey(v.title, n.mode);
+      if (!key.length || [...songs, ...skipKeys].some((k) => sameSubject(k, key))) continue;
+      songs.push(key);
+      v.key = key;
       if (!found.has(v.id)) found.set(v.id, { ...v, query: q });
       kept++;
     }

@@ -9,12 +9,12 @@ const MAX_HISTORY = 40;
 const TOOLS = [
   {
     name: 'list_jobs',
-    description: 'Every job in the pipeline with its id, stage, title and any error. Stages: idea, scripted (waiting for review), approved, rendered, uploaded, rejected, failed.',
+    description: 'Every job in the pipeline with its id, stage, title and any error. Stages: idea, briefed (a fact brief waiting for the person to check), scripted (waiting for review), approved, rendered, uploaded, rejected, failed.',
     parameters: { type: 'object', properties: {} },
   },
   {
     name: 'read_job',
-    description: 'One job: its stage, the full script.md the person edits, which claims are still unticked, and for a local render the drawing prompt and check result of every scene.',
+    description: 'One job: its stage, its fact brief (brief.md) and which facts are still unticked, the full script.md the person edits, which claims are still unticked, and for a local render the drawing prompt and check result of every scene.',
     parameters: { type: 'object', properties: { id: { type: 'string', description: 'Job id, like v20261218-250225' } }, required: ['id'] },
   },
   {
@@ -42,22 +42,26 @@ function systemPrompt(cfg, focusJob) {
   return `You are the studio assistant in "wbp ui", a local app that makes whiteboard explainer videos for one YouTube channel. You run on this Mac.
 
 The pipeline, in order:
-1. research: find old popular videos in the niche (YouTube API) -> ideas
-2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
-3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)
+1. research: find old popular videos in each of the channel's niches (channel.json "niches"; YouTube API) -> ideas, one per subject, tagged with their niche
+${cfg.script.format === 'story' ? `1b. sources: passages the person pastes (Sources box on the idea page) and, if on, the Wikipedia article research found (or the wikipedia action) -> output/<id>/sources/S1.md... The brief takes facts from them first and names the source of each; facts "from the model's memory" still need one found. After adding a source to a briefed job, rebrief writes the brief again (the old one, with its ticks, stays as brief.prev.md).
+2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
+3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
+3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)`}
 4. approve: refuses while any claim is unticked -> "approved"
-5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
-6. the person watches the video, then attach -> "rendered"
-7. upload: to YouTube as ${cfg.youtube.privacyStatus}
+${cfg.script.format === 'story' ? `4b. sound: the local model plans which licensed music plays under each beat (bed, silence, a motif under or after a beat) from the beats' Sound lines -> output/<id>/sound.json, which the person adjusts by ear on the job page
+` : ''}5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
+6. the person watches the video, then attach -> "rendered" (unattach puts it back to "approved" to change and render again)
+7. upload: to YouTube as ${cfg.youtube.privacyStatus}; refused while any sound in the mix has no licence
 
 Rules:
 - Use the tools to look things up; never guess a job id, a stage or what a script says.
 - You cannot run actions. To offer one, call propose_action; the person decides. Say "I've put a button below" rather than claiming it ran.
-- Never tick claims or approve on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
+- Never tick facts or claims, or approve, on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
 - When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
 - For a render, read_job shows each scene's check. A scene that never passed is worth a look: suggest rewriting its "drawing" in scenes.json with fewer, simpler objects.
+- Never suggest music without a licence, or using the song's own recording or melody.
 - Be brief and plain. Short paragraphs, no headings.
-Settings: scripts by ${cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model}; render engine ${cfg.render.engine}; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
+Settings: scripts by ${cfg.script.ollamaModel}; rendered on this Mac; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
 }
 
 function runTool(app, name, args, proposals) {
@@ -71,6 +75,8 @@ function runTool(app, name, args, proposals) {
         id: d.job.id,
         stage: d.job.stage,
         inspiredBy: d.job.source?.title,
+        briefMd: d.briefMd,
+        uncheckedFacts: d.brief ? d.brief.facts.filter((f) => !f.done).map((f) => `${f.id} ${f.text}`) : null,
         scriptMd: d.scriptMd,
         uncheckedClaims: d.parsed?.unchecked ?? null,
         render: d.local && {

@@ -3,14 +3,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fromMarkdown } from '../review.js';
+import { briefFromMarkdown, briefProblems } from '../brief.js';
 import { mediaInfo } from './media.js';
+import { readRights, rightsProblems } from '../music.js';
+import { readSound, availableTracks, soundProblems } from '../sound.js';
+import { listSources } from '../sources.js';
 
 // ---- what the page shows for one job ----
 
 export function jobDetail(cfg, job) {
   const dir = path.join(cfg.paths.output, job.id);
   const md = path.join(dir, 'script.md');
-  const out = { job, scriptMd: null, parsed: null, parseError: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
+  const out = { job, scriptMd: null, parsed: null, parseError: null, briefMd: null, brief: null, briefProblems: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
+  const briefFile = path.join(dir, 'brief.md');
+  if (fs.existsSync(briefFile)) {
+    out.briefMd = fs.readFileSync(briefFile, 'utf8');
+    try {
+      out.brief = briefFromMarkdown(out.briefMd);
+      out.briefProblems = briefProblems(out.brief, cfg.story);
+    } catch (err) {
+      out.parseError = err.message;
+    }
+  }
   if (fs.existsSync(md)) {
     out.scriptMd = fs.readFileSync(md, 'utf8');
     try {
@@ -33,6 +47,22 @@ export function jobDetail(cfg, job) {
       };
     } catch {}
   }
+  // Sources the brief is drawn from: shown before and while it is checked.
+  if (['idea', 'briefed'].includes(job.stage)) {
+    out.sources = listSources(cfg, job.id).map(({ text, ...x }) => ({ ...x, chars: text.length, preview: text.slice(0, 280) }));
+    out.wikipedia = cfg.sources?.wikipedia ?? null;
+  }
+  out.rights = readRights(cfg, job.id);
+  if (out.parsed?.beats && ['approved', 'rendered', 'uploaded'].includes(job.stage)) {
+    try {
+      const sheet = readSound(cfg, job.id);
+      const tracks = availableTracks(cfg, job.id);
+      out.sound = { sheet, tracks, problems: sheet ? soundProblems(cfg, job.id, sheet, out.parsed.beats) : [] };
+    } catch (err) {
+      out.sound = { sheet: null, tracks: [], problems: [err.message] };
+    }
+  }
+  if (job.stage === 'rendered') out.rightsProblems = rightsProblems(cfg, job.id);
   return out;
 }
 
@@ -40,11 +70,16 @@ export function jobDetail(cfg, job) {
 
 export const ACTIONS = {
   research: { label: 'Find topics', needsId: false },
+  brief: { label: 'Write fact brief', needsId: true },
+  rebrief: { label: 'Write the brief again', needsId: true },
+  wikipedia: { label: 'Look it up on Wikipedia', needsId: true },
   draft: { label: 'Write script', needsId: true },
   approve: { label: 'Approve script', needsId: true },
   reject: { label: 'Reject', needsId: true },
+  sound: { label: 'Plan the music', needsId: true },
   render: { label: 'Render video', needsId: true },
   attach: { label: 'Use this video', needsId: true },
+  unattach: { label: 'Change and render again', needsId: true },
   upload: { label: 'Upload to YouTube', needsId: true },
   retry: { label: 'Retry', needsId: true },
 };

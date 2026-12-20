@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { readRights, setRights, dropRights, hasLicence } from '../music.js';
 
 const KINDS = {
   'opening-voice': /^(audio|video)\//,
@@ -90,6 +91,10 @@ export function mediaRoutes({ app, HttpError, send, jobDetail, readJson }) {
     const cut = ['-ss', start.toFixed(2), '-t', len.toFixed(2), '-i', src, '-vn', '-ac', '2', '-ar', '44100', '-af', af, '-c:a', 'aac', '-b:a', '192k'];
     if (body.target === 'music') {
       await ffmpeg(app, [...cut, path.join(dir, 'music.m4a')]);
+      // The clip is covered by its source's licence, or by none.
+      const r = readRights(cfg, id)[`uploads/${body.source}.m4a`];
+      if (r) setRights(cfg, id, 'music.m4a', r);
+      else dropRights(cfg, id, 'music.m4a');
     } else {
       const vol = num(body.volume);
       const volume = vol >= 0.05 && vol <= 1 ? vol : 0.5;
@@ -122,7 +127,27 @@ export function mediaRoutes({ app, HttpError, send, jobDetail, readJson }) {
     return { job, kind, dir, n };
   }
 
+  // A licence given with an upload; a new file without one has none.
+  function rightsFrom(url, id, file) {
+    const q = (k) => String(url.searchParams.get(k) ?? '').trim();
+    if (hasLicence(q('licence'))) setRights(cfg, id, file, { licence: q('licence'), source: q('source'), credit: q('credit') });
+    else dropRights(cfg, id, file);
+  }
+
   return async function route(req, res, pathname, url) {
+    const r = /^\/api\/jobs\/([A-Za-z0-9_-]{1,64})\/rights$/.exec(pathname);
+    if (r && req.method === 'PUT') {
+      const job = app.ctx().store.get(r[1]);
+      if (!['approved', 'rendered'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}`);
+      const body = await readJson(req);
+      const file = String(body.file ?? '');
+      if (file !== 'music.m4a' && !/^uploads\/source-\d{8,20}\.m4a$/.test(file)) throw new HttpError(400, 'file is music.m4a or an uploaded source');
+      if (!fs.existsSync(path.join(cfg.paths.output, job.id, 'local', file))) throw new HttpError(404, `No ${file} for this video`);
+      if (!hasLicence(body.licence)) throw new HttpError(400, 'Say under what licence you may use it');
+      if (!String(body.source ?? '').trim()) throw new HttpError(400, 'Say where it came from');
+      setRights(cfg, job.id, file, { licence: String(body.licence).trim(), source: String(body.source).trim(), credit: String(body.credit ?? '').trim() });
+      return send(res, 200, jobDetail(cfg, app.ctx().store.get(job.id))), true;
+    }
     const c = /^\/api\/jobs\/([A-Za-z0-9_-]{1,64})\/clips$/.exec(pathname);
     if (c && req.method === 'POST') return clip(req, res, c[1], url);
     if (c && req.method === 'DELETE') {
@@ -169,8 +194,10 @@ export function mediaRoutes({ app, HttpError, send, jobDetail, readJson }) {
         await ffmpeg(app, ['-i', original, '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'aac', '-b:a', '192k', path.join(uploads, `source-${stamp}.m4a`)]);
         const name = String(url.searchParams.get('name') ?? '').replace(/[^\p{L}\p{N} ._()-]/gu, '').slice(0, 80);
         fs.writeFileSync(path.join(uploads, `source-${stamp}.json`), JSON.stringify({ name: name || `Audio ${stamp}` }));
+        rightsFrom(url, job.id, `uploads/source-${stamp}.m4a`);
       } else if (kind === 'music') {
         await ffmpeg(app, ['-i', original, '-vn', '-ac', '2', '-ar', '44100', '-af', 'loudnorm=I=-16:TP=-2', '-c:a', 'aac', '-b:a', '192k', path.join(dir, 'music.m4a')]);
+        rightsFrom(url, job.id, 'music.m4a');
       } else {
         // On a white 1280x720 board, whole picture visible.
         await ffmpeg(app, ['-i', original, '-frames:v', '1', '-vf', 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:white', path.join(dir, `${sceneFile(n)}.png`)]);
@@ -189,6 +216,7 @@ export function mediaRoutes({ app, HttpError, send, jobDetail, readJson }) {
         dropOpeningAudio(dir); // the cloned voice speaks it again
       } else if (kind === 'music') {
         fs.rmSync(path.join(dir, 'music.m4a'), { force: true });
+        dropRights(cfg, job.id, 'music.m4a');
       } else {
         // Back to a generated drawing on the next render.
         fs.rmSync(path.join(dir, `${sceneFile(n)}.png`), { force: true });

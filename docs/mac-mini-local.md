@@ -1,6 +1,6 @@
 # Running wbp fully local on a Mac mini (M5 Pro, 48 GB)
 
-This replaces both paid services. **Ollama** writes the scripts instead of Claude. Drawing, voice and animation run on the Mac instead of Golpo. YouTube research and upload still use Google's free API.
+Everything runs on the Mac: **Ollama** writes the scripts, and drawing, voice and animation run locally too. Only YouTube research and upload go online, through Google's free API.
 
 ```
 wbp research ─> wbp draft ─> you edit + tick claims ─> wbp approve ─> python local/render.py ─> you watch ─> wbp attach ─> wbp upload
@@ -97,7 +97,7 @@ npm test                    # all tests should pass
 
 The render commands in steps 7 and 8 use `~/whiteboard-pipeline/local/render.py`. If you cloned somewhere else, such as an external drive, use that folder instead. `npm link` points `wbp` at whichever folder you ran it in, so `git pull` there updates both.
 
-## 4. Make a channel folder and switch wbp to local
+## 4. Make a channel folder
 
 ```bash
 mkdir ~/my-channel && cd ~/my-channel
@@ -117,16 +117,14 @@ Make `wbp.config.json` look like this. Change the queries, audience and voice to
     "maxSourceSeconds": 600
   },
   "script": {
-    "provider": "ollama",
     "ollamaModel": "gemma4:31b",
     "targetMinutes": 4,
     "audience": "curious adults with no background in the topic",
     "channelVoice": "calm, curious, precise; plain words; no hype"
   },
-  "render": { "engine": "local" },
+  "render": { "python": "~/wbp-local/bin/python", "voice": null },
   "youtube": {
     "privacyStatus": "private",
-    "disclosureLine": "Script written with AI assistance and checked by a person. Drawings, narration and animation made with AI tools.",
     "schedule": { "enabled": false, "timesUtc": ["15:00"], "minDaysFromNow": 1 },
     "defaultTags": []
   },
@@ -134,13 +132,13 @@ Make `wbp.config.json` look like this. Change the queries, audience and voice to
 }
 ```
 
-- `"provider": "ollama"`: `wbp draft` asks your local model, and the script costs $0.
-- `"engine": "local"`: `wbp approve` points you to `local/render.py`, and `wbp render` / `wbp run` don't call Golpo.
-- `disclosureLine`: the default mentions Golpo, which you no longer use.
+- `ollamaModel`: the model `wbp draft` asks for scripts.
+- `render.python` and `render.voice`: the Python from step 6 and a voice from step 2, used by `wbp render` and `wbp ui`.
+- An older config with `"provider": "claude"`, `"engine": "golpo"` or a `"golpo"` section still loads, with a warning: those services were removed.
 
 ## 5. Set up YouTube (free)
 
-Open `.env` (`open -e .env`). Leave `ANTHROPIC_API_KEY` and `GOLPO_API_KEY` empty. For YouTube, follow step 3 of the main README's *Setup*: an API key for research and a Desktop-app OAuth client for uploads. Then run this once:
+Open `.env` (`open -e .env`). For YouTube, follow step 3 of the main README's *Setup*: an API key for research and a Desktop-app OAuth client for uploads. Then run this once:
 
 ```bash
 wbp auth-youtube
@@ -191,7 +189,7 @@ wbp draft --top 1           # gemma4:31b writes output/<id>/script.md
 wbp review                  # shows the id and the file
 ```
 
-Open `output/<id>/script.md`. Read it, fix it, check every claim and tick it `- [x]`, or delete the claim along with its sentence. A local model gets more facts wrong than Claude, so check carefully. Then:
+Open `output/<id>/script.md`. Read it, fix it, check every claim and tick it `- [x]`, or delete the claim along with its sentence. Local models get facts wrong, so check carefully. Then:
 
 ```bash
 wbp approve <id>
@@ -213,7 +211,7 @@ wbp approve <id>
 source ~/wbp-local/bin/activate
 caffeinate -i python ~/whiteboard-pipeline/local/render.py output/<id> --voice Hugh
 open output/<id>/local/video.mp4       # watch all of it
-wbp attach <id> output/<id>/local/video.mp4
+wbp attach <id>              # takes output/<id>/local/video.mp4
 wbp upload                   # private by default
 ```
 
@@ -242,7 +240,7 @@ Useful options (`python local/render.py --help` lists them all):
 
 **How long a 4-minute video takes:** about 18–20 scenes. Published mflux timings for Z-Image Turbo on M4 Pro-class Macs range from about 20 seconds to over a minute per 1024 px image, and the M5 Pro should be at least as fast. Count on **roughly 15 to 45 minutes**, depending on redraws. This is an estimate from those figures; the script prints the real time when it finishes.
 
-**Cron:** `wbp run` still drafts and uploads, but with `"engine": "local"` it doesn't render: it lists the approved scripts waiting for `local/render.py`. Render by hand, because you need to watch each video before you attach it.
+**Cron:** `wbp run` drafts (with `--draft N`) and uploads, but doesn't render: it says how many approved scripts are waiting. `wbp render` prints the exact command for each. Render by hand or from `wbp ui`, because you need to watch each video before you attach it.
 
 ### The same steps in the browser: `wbp ui`
 
@@ -258,7 +256,7 @@ The **Assistant** is `gemma4:31b` with read access to your jobs, scripts, scene 
 For the page, set the voice and the Python in `wbp.config.json` rather than on the command line:
 
 ```json
-"render": { "engine": "local", "voice": "Hugh", "python": "~/wbp-local/bin/python", "extraArgs": [] }
+"render": { "voice": "Hugh", "python": "~/wbp-local/bin/python", "extraArgs": [] }
 ```
 
 `extraArgs` takes any other `render.py` option, such as `["--quantize", "4"]`. The page listens only on 127.0.0.1 and refuses requests from other websites. It runs one render at a time and keeps the Mac awake while it runs.
@@ -292,7 +290,7 @@ Then tell `wbp.config.json` to use it, and set the script language:
 
 ```json
 "script": { "language": "Spanish", ... },
-"render": { "engine": "local", "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es", "engine": "voxcpm2", "takes": 2 } }
+"render": { "clone": { "refAudio": "voice/mi_voz_ref.wav", "refText": "voice/mi_voz_ref.txt", "lang": "es", "engine": "voxcpm2", "takes": 2 } }
 ```
 
 `wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --tts-engine voxcpm2 --tts-takes 2 --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
@@ -344,7 +342,7 @@ Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 
 **Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
 
 - **Opening recording:** the verse sung or spoken by you, in place of the cloned voice. It is levelled to match the narration.
-- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library.
+- **Background music:** played softly under the whole video, dipping while the voice speaks (`render.py --music-volume`, default 0.25). Use only music you may monetize: your own, or the YouTube Audio Library. Give it a licence in the box under it, or the upload is held back. For a story with a cue sheet (`wbp sound`, README "Sound"), it plays only where the cue sheet picks it as the bed.
 - **Clip music:** upload audio you have the rights to (YouTube Audio Library, your own recording, a licensed track), set a start and end by ear ("Set from player", "Play the cut"), and send the piece to the background music or under one scene. A scene clip starts with its scene, is cut with a short fade when the scene ends, and dips under the voice; its volume is set per clip. Clips live in `local/clips/` and are named in `scenes.json`, so they follow their scene through re-renders. There is no YouTube downloader: taking audio from other people's videos breaks YouTube's terms and draws Content ID claims.
 - **Replace image:** a picture of your own for one scene, set on a white 1280x720 board. Line drawings animate best; a photo is "drawn" all at once. "Draw it instead" brings back the generated drawing.
 

@@ -13,7 +13,7 @@ const SOURCE = { id: 'abc', title: 'Why do we shiver', channelTitle: 'x', views:
 
 async function setup({ fetchImpl, spawnImpl, stage = 'scripted' } = {}) {
   const root = tmpDir();
-  const cfg = makeCfg(root, { render: { engine: 'local', python: process.execPath, voice: 'Hugh' } });
+  const cfg = makeCfg(root, { render: { python: process.execPath, voice: 'Hugh' } });
   const store = new Store(cfg.paths.data);
   let job = store.create({ source: SOURCE, research: { score: 3 } });
   job = store.update(job.id, { stage, script: scriptJson({ script: 'Short words here.' }), scriptMeta: { words: 3 } });
@@ -47,7 +47,7 @@ test('state lists jobs and the page is served', async () => {
     const r = await s.call('GET', '/api/state');
     assert.equal(r.status, 200);
     assert.equal(r.json.jobs[0].id, s.job.id);
-    assert.equal(r.json.config.engine, 'local');
+    assert.equal(r.json.config.scriptModel, 'gemma4:31b');
     const page = await s.call('GET', '/');
     assert.match(page.text, /wbp studio/);
   } finally {
@@ -564,6 +564,43 @@ test('characters: edit how one looks, and only their scenes are drawn again', as
   }
 });
 
+test('story format: the brief action, its page data and saving brief.md', async () => {
+  const brief = {
+    subject: 'Una canción', summary: 's', open_questions: [],
+    facts: [{ text: 'Un hecho', confidence: 'high', disputed: false }, { text: 'Otro hecho', confidence: 'low', disputed: false }],
+  };
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(brief) }, done_reason: 'stop' }) });
+  const s = await setup({ fetchImpl, stage: 'idea' });
+  s.cfg.script.format = 'story';
+  try {
+    const state = await s.call('GET', '/api/state');
+    assert.equal(state.json.config.format, 'story');
+    assert.ok(state.json.actions.brief);
+
+    const r = await s.call('POST', '/api/run', { action: 'brief', id: s.job.id });
+    assert.equal(r.status, 202);
+    const t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.equal(s.store.get(s.job.id).stage, 'briefed');
+    assert.equal((await s.call('GET', '/api/state')).json.jobs[0].facts, 2);
+
+    let d = (await s.call('GET', `/api/jobs/${s.job.id}`)).json;
+    assert.match(d.briefMd, /- \[ \] F1 · Un hecho/);
+    assert.equal(d.brief.facts.length, 2);
+    assert.match(d.briefProblems[0], /2 fact\(s\) not ticked/);
+
+    const ticked = d.briefMd.replaceAll('- [ ]', '- [x]');
+    const put = await s.call('PUT', `/api/jobs/${s.job.id}/brief`, { markdown: ticked });
+    assert.equal(put.status, 200);
+    assert.deepEqual(put.json.briefProblems, []);
+    assert.equal(fs.readFileSync(path.join(s.cfg.paths.output, s.job.id, 'brief.md'), 'utf8'), ticked);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/brief`, { markdown: '# no facts section' })).status, 400);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/script`, { markdown: ticked })).status, 409, 'a brief is not a script');
+  } finally {
+    await s.close();
+  }
+});
+
 test('render: setting and "New characters and drawings" reach render.py', async () => {
   const { renderCommand } = await import('../src/ui/server.js');
   const cfg = makeCfg('/ch', { render: { engine: 'local', python: '/py', look: 'color', setting: 'the Colombian Caribbean coast' } });
@@ -575,4 +612,116 @@ test('render: setting and "New characters and drawings" reach render.py', async 
   cfg.render.sceneWords = 15;
   const sw = renderCommand(cfg, 'v1')[1];
   assert.equal(sw[sw.indexOf('--scene-words') + 1], '15');
+});
+
+test('sources: paste one, list it, write the brief again from it, remove it', async () => {
+  const brief = { subject: 'S', summary: 's', open_questions: [], facts: [{ text: 'Un hecho', confidence: 'high', disputed: false, source: 'S1' }] };
+  const bodies = [];
+  const fetchImpl = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(brief) }, done_reason: 'stop' }) };
+  };
+  const s = await setup({ fetchImpl, stage: 'idea' });
+  s.cfg.script.format = 'story';
+  const text = 'Un pasaje inventado para la prueba, lo bastante largo para contar como fuente.';
+  try {
+    let r = await s.call('POST', `/api/jobs/${s.job.id}/sources`, { label: 'Entrevista inventada', url: 'https://example.org/x', text });
+    assert.equal(r.status, 200, r.text);
+    assert.deepEqual(r.json.sources.map((x) => [x.id, x.label, x.chars]), [['S1', 'Entrevista inventada', text.length]]);
+    assert.equal((await s.call('POST', `/api/jobs/${s.job.id}/sources`, { label: 'x', text: 'corto' })).status, 400);
+
+    let t = await s.waitTask((await s.call('POST', '/api/run', { action: 'brief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.match(bodies[0].messages.at(-1).content, /\[S1\] Entrevista inventada/);
+    assert.match((await s.call('GET', `/api/jobs/${s.job.id}`)).json.briefMd, /source: S1 · Entrevista inventada/);
+
+    t = await s.waitTask((await s.call('POST', '/api/run', { action: 'brief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'failed', 'a second brief needs rebrief');
+    t = await s.waitTask((await s.call('POST', '/api/run', { action: 'rebrief', id: s.job.id })).json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.ok(fs.existsSync(path.join(s.cfg.paths.output, s.job.id, 'brief.prev.md')));
+
+    r = await s.call('DELETE', `/api/jobs/${s.job.id}/sources/S1`);
+    assert.deepEqual(r.json.sources, []);
+    assert.equal((await s.call('DELETE', `/api/jobs/${s.job.id}/sources/S1`)).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test('sound: plan the cue sheet, edit it by ear, listen to library tracks, give uploads a licence', async () => {
+  const plan = { bed: 'music/fondo.m4a', opening_bed: true, beats: [{ beat: 1, bed: true, cue: 'music/motivo.m4a', at: 'after' }, { beat: 2, bed: false, cue: 'none', at: 'under' }] };
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(plan) }, done_reason: 'stop' }) });
+  const calls = [];
+  const s = await setup({ fetchImpl, stage: 'approved', spawnImpl: fakeFfmpeg(calls) });
+  const beats = [
+    { kind: 'hook', facts: [], picture: 'p', sound: 'one accordion phrase', narration: 'Una noche.' },
+    { kind: 'close', facts: [], picture: 'q', sound: 'silence', narration: 'Al final.' },
+  ];
+  const job = s.store.update(s.job.id, { script: scriptJson({ script: 'Una noche. Al final.', beats }) });
+  fs.writeFileSync(path.join(s.cfg.paths.output, job.id, 'script.md'), toMarkdown(job));
+  fs.mkdirSync(path.join(s.cfg.paths.root, 'music'), { recursive: true });
+  for (const f of ['fondo.m4a', 'motivo.m4a', 'otra.m4a']) fs.writeFileSync(path.join(s.cfg.paths.root, 'music', f), 'audio');
+  fs.writeFileSync(s.cfg.paths.library, JSON.stringify({ tracks: [
+    { file: 'music/fondo.m4a', role: 'bed', licence: 'own recording', source: 'me' },
+    { file: 'music/motivo.m4a', role: 'motif', licence: 'own recording', source: 'me' },
+    { file: 'music/otra.m4a', role: 'bed', source: 'found it' },
+  ] }));
+  const base = `http://127.0.0.1:${s.port}`;
+  try {
+    let d = (await s.call('GET', `/api/jobs/${job.id}`)).json;
+    assert.equal(d.sound.sheet, null);
+    assert.deepEqual(d.sound.tracks.map((t) => [t.file, t.usable]), [['music/fondo.m4a', true], ['music/motivo.m4a', true], ['music/otra.m4a', false]]);
+
+    const r = await s.call('POST', '/api/run', { action: 'sound', id: job.id });
+    const t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.ok(t.log.some((l) => /beat 2 · close \(no bed\)/.test(l)));
+    d = (await s.call('GET', `/api/jobs/${job.id}`)).json;
+    assert.equal(d.sound.sheet.beats[0].cue.at, 'after');
+    assert.deepEqual(d.sound.problems, []);
+
+    let put = await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: { track: 'music/fondo.m4a', volume: 0.3 }, opening: { bed: false }, beats: [{ beat: 1, bed: false, cue: null }, { beat: 2, bed: true, cue: { track: 'music/motivo.m4a', at: 'under', volume: 0.4 } }] });
+    assert.equal(put.status, 200, put.json?.error);
+    const saved = JSON.parse(fs.readFileSync(path.join(s.cfg.paths.output, job.id, 'sound.json'), 'utf8'));
+    assert.deepEqual(saved.beats.map((b) => [b.beat, b.kind, b.bed, b.cue?.volume ?? null]), [[1, 'hook', false, null], [2, 'close', true, 0.4]]);
+    assert.equal(saved.planned.by, 'gemma4:31b', 'who planned it is kept');
+    put = await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: { track: 'music/otra.m4a' }, beats: [] });
+    assert.equal(put.status, 400);
+    assert.match(put.json.error, /otra\.m4a: no licence/);
+
+    assert.equal((await s.call('GET', '/music/music/motivo.m4a')).status, 200);
+    assert.equal((await s.call('GET', '/music/wbp.config.json')).status, 404, 'only library tracks are served');
+    assert.equal((await s.call('GET', '/music/..%2F..%2Fetc%2Fpasswd')).status, 404);
+
+    // Music uploaded with a licence; a clip for the bed inherits its source's.
+    const up = (q) => fetch(`${base}/api/jobs/${job.id}/media?${q}`, { method: 'POST', headers: { 'Content-Type': 'audio/mpeg' }, body: Buffer.alloc(2000, 1) });
+    d = await (await up('kind=music&ext=mp3&licence=YouTube%20Audio%20Library&source=studio&credit=Tema%20%E2%80%94%20Artista')).json();
+    assert.deepEqual(d.rights['music.m4a'], { licence: 'YouTube Audio Library', source: 'studio', credit: 'Tema — Artista' });
+    assert.ok(d.sound.tracks.find((x) => x.file === 'local/music.m4a').usable);
+    d = await (await up('kind=music&ext=mp3')).json();
+    assert.equal(d.rights['music.m4a'], undefined, 'a new file without a licence has none');
+    d = await (await up('kind=clip-source&ext=mp3&name=x')).json();
+    const src = d.media.sources[0].id;
+    assert.equal((await s.call('PUT', `/api/jobs/${job.id}/rights`, { file: `uploads/${src}.m4a`, licence: '', source: 'x' })).status, 400);
+    assert.equal((await s.call('PUT', `/api/jobs/${job.id}/rights`, { file: '../../x', licence: 'mine', source: 'x' })).status, 400);
+    d = (await s.call('PUT', `/api/jobs/${job.id}/rights`, { file: `uploads/${src}.m4a`, licence: 'bought', source: 'receipt 7' })).json;
+    assert.equal(d.rights[`uploads/${src}.m4a`].licence, 'bought');
+    d = (await s.call('POST', `/api/jobs/${job.id}/clips`, { source: src, start: 0, end: 10, target: 'music' })).json;
+    assert.equal(d.rights['music.m4a'].licence, 'bought');
+    d = (await s.call('DELETE', `/api/jobs/${job.id}/media?kind=music`)).json;
+    assert.equal(d.rights['music.m4a'], undefined);
+
+    s.store.update(job.id, { stage: 'rendered' });
+    fs.writeFileSync(path.join(s.cfg.paths.output, job.id, 'local', 'sounds.json'), JSON.stringify({ sounds: [{ file: 'music/otra.m4a', where: 'library', use: 'bed' }] }));
+    d = (await s.call('GET', `/api/jobs/${job.id}`)).json;
+    assert.deepEqual(d.rightsProblems, ['music/otra.m4a (bed) has no licence']);
+    assert.equal((await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: null, beats: [] })).status, 409);
+    const u = await s.call('POST', '/api/run', { action: 'unattach', id: job.id });
+    assert.equal((await s.waitTask(u.json.id)).status, 'done');
+    assert.equal(s.store.get(job.id).stage, 'approved', 'back to approved to change the music');
+    assert.equal((await s.call('PUT', `/api/jobs/${job.id}/sound`, { bed: { track: 'music/fondo.m4a' }, beats: [] })).status, 200);
+  } finally {
+    await s.close();
+  }
 });

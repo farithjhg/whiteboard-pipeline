@@ -16,7 +16,10 @@ Steps, each saved under output/<id>/local/ so a re-run skips finished work:
      Ollama vision model for "line art, main subject recognizable, no stray text". Failures are
      redrawn with a new seed, up to --tries times.
   6. whiteboard-animator draws each picture in time with its narration and
-     joins the scenes into video.mp4.
+     joins the scenes into video.mp4. Music comes from output/<id>/sound.json
+     (wbp sound: a bed that drops out per beat, motifs under or after a beat),
+     or else local/music.m4a; local/sounds.json lists what was mixed in, for
+     the licence check at upload.
 
 Delete a scene_NN.png (or edit its prompt in scenes.json and delete the png)
 and run again to redo just that scene. Then: wbp attach <id> <video.mp4>.
@@ -108,7 +111,67 @@ def read_script_md(text: str) -> dict:
     if "Script" not in sections:
         raise SystemExit('script.md has no "## Script" section')
     get = lambda k: "\n".join(sections.get(k, [])).strip()
-    return {"title": title, "script": get("Script"), "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+    beats = parse_beats(get("Script"))
+    narration = "\n\n".join(bt["narration"] for bt in beats) if beats else get("Script")
+    return {"title": title, "script": narration, "beats": beats, "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+
+
+# ---------- beats: "### Beat N · kind" blocks in "## Script" (src/review.js) ----------
+
+BEAT_RE = re.compile(r"^###\s+Beat\s+\d+\s*(?:[·:.\-–—]\s*(.*?))?\s*$", re.I)
+FIELD_RE = re.compile(r"^(Facts|Picture|Sound):\s*(.*)$", re.I)
+
+
+def parse_beats(text: str) -> list[dict] | None:
+    """[{"kind", "picture", "sound", "narration"}], or None for a script without beats."""
+    if not any(BEAT_RE.match(l) for l in text.splitlines()):
+        return None
+    beats, cur = [], None
+    for line in text.splitlines():
+        m = BEAT_RE.match(line)
+        if m:
+            cur = {"kind": (m.group(1) or "").strip(), "picture": "", "sound": "", "lines": []}
+            beats.append(cur)
+            continue
+        if cur is None:
+            if line.strip():
+                raise SystemExit('Text before the first "### Beat" heading in "## Script"; move it into a beat')
+            continue
+        f = FIELD_RE.match(line)
+        if f and not any(l.strip() for l in cur["lines"]):
+            key, val = f.group(1).lower(), f.group(2).strip()
+            if key != "facts":
+                cur[key] = "" if val.lower() in ("none", "-") else val
+        else:
+            cur["lines"].append(line)
+    out = []
+    for bt in beats:
+        narration = "\n".join(bt.pop("lines")).strip()
+        if narration:
+            out.append({**bt, "narration": narration})
+    return out
+
+
+def plan_scenes(script: dict, target_words: int, lang: str) -> list[dict]:
+    """Every scene to make, in order: {"narration"} plus, from a beat, "beat",
+    "kind", "picture" and "sound", or "opening" for the recited verse.
+
+    A beat is split into scenes on its own, so a scene never spans two beats.
+    The verse comes right after the hook when the story starts with one,
+    otherwise first.
+    """
+    if script["beats"]:
+        scenes = [{"narration": chunk, "beat": i + 1, "kind": bt["kind"], "picture": bt["picture"], "sound": bt["sound"]}
+                  for i, bt in enumerate(script["beats"]) for chunk in split_scenes(bt["narration"], target_words)]
+    else:
+        scenes = [{"narration": chunk} for chunk in split_scenes(script["script"], target_words)]
+    o = script["opening"]
+    if o:
+        at = 0
+        if script["beats"] and script["beats"][0]["kind"].lower().startswith("hook"):
+            at = sum(1 for sc in scenes if sc.get("beat") == 1)
+        scenes.insert(at, {"narration": opening_narration(o, lang), "opening": {"song": o["song"], "composer": o["composer"]}})
+    return scenes
 
 
 # ---------- "## Opening": the song's first lines, recited ----------
@@ -145,46 +208,203 @@ def wav_seconds(path: Path) -> float:
         return w.getnframes() / w.getframerate()
 
 
-def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
-    """Lay music under the video's voice and write `out`.
+FFENV = lambda: {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
 
-    `music` loops under the whole video, faded in and out. `clips` are
-    (file, start_seconds, length_seconds, volume): each plays from its scene's
-    start and is cut, with a short fade, when the scene ends. Everything is
-    pushed down (sidechain compression) while the voice speaks.
+
+def audio_seconds(path: Path) -> float:
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                           capture_output=True, text=True, env=FFENV())
+    try:
+        return float(probe.stdout.strip())
+    except ValueError:
+        raise SystemExit(f"Could not read the length of {path}: {probe.stderr.strip()[-200:]}")
+
+
+def mix_layers(video: Path, out: Path, layers: list[dict]) -> None:
+    """Lay sound layers under the video's voice and write `out`.
+
+    Each layer: {"file", "at" (seconds into the video), "length" (None: to the
+    end), "volume", "offset" (seconds into the file), "loop", "fade_in",
+    "fade_out"}. Everything is pushed down (sidechain compression) while the
+    voice speaks.
     """
-    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
-                           capture_output=True, text=True, env=env)
-    length = float(probe.stdout.strip() or 0)
-    inputs, beds, parts = ["-i", str(video)], [], []
-    if music:
-        inputs += ["-stream_loop", "-1", "-i", str(music)]
-        parts.append(f"[1:a]volume={volume},afade=t=in:d=2,afade=t=out:st={max(0.0, length - 3):.2f}:d=3[m]")
-        beds.append("[m]")
-    for i, (f, at, dur, vol) in enumerate(clips or []):
-        k = len(inputs) // 2
-        inputs += ["-i", str(f)]
-        ms = int(at * 1000)
-        parts.append(f"[{k}:a]atrim=0:{dur:.2f},afade=t=out:st={max(0.0, dur - 0.6):.2f}:d=0.6,volume={vol},"
-                     f"aformat=channel_layouts=stereo,adelay={ms}|{ms}[c{i}]")
-        beds.append(f"[c{i}]")
-    if not beds:
+    length = audio_seconds(video)
+    if not layers:
         shutil.copyfile(video, out)
         return
+    inputs, parts, beds = ["-i", str(video)], [], []
+    for i, ly in enumerate(layers):
+        if ly.get("loop"):
+            inputs += ["-stream_loop", "-1"]
+        inputs += ["-i", str(ly["file"])]
+        at = float(ly.get("at", 0.0))
+        dur = max(0.05, (ly["length"] if ly.get("length") is not None else length - at))
+        fin, fout = float(ly.get("fade_in", 0.0)), min(float(ly.get("fade_out", 0.6)), dur)
+        ms = int(at * 1000)
+        chain = [f"atrim=start={float(ly.get('offset', 0.0)):.3f}:duration={dur:.3f}", "asetpts=PTS-STARTPTS"]
+        if fin:
+            chain.append(f"afade=t=in:d={min(fin, dur):.2f}")
+        chain += [f"afade=t=out:st={max(0.0, dur - fout):.2f}:d={fout:.2f}", f"volume={ly['volume']}",
+                  "aresample=44100", "aformat=channel_layouts=stereo", f"adelay={ms}|{ms}"]
+        parts.append(f"[{i + 1}:a]{','.join(chain)}[c{i}]")
+        beds.append(f"[c{i}]")
     bed = beds[0] if len(beds) == 1 else "[bed]"
     if len(beds) > 1:
         parts.append(f"{''.join(beds)}amix=inputs={len(beds)}:duration=longest:dropout_transition=0:normalize=0[bed]")
     parts += [
-        "[0:a]asplit=2[v][key]",
+        "[0:a]aresample=44100,aformat=channel_layouts=stereo,asplit=2[v][key]",
         f"{bed}[key]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[duck]",
         "[v][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]",
     ]
     r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *inputs,
                         "-filter_complex", ";".join(parts), "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=env)
+                        "-t", f"{length:.2f}", str(out)], capture_output=True, text=True, env=FFENV())
     if r.returncode != 0:
         raise SystemExit(f"Mixing the music failed: {r.stderr.strip()[-400:]}")
+
+
+def mix_music(video: Path, music: Path | None, out: Path, volume: float = 0.25, clips: list | None = None) -> None:
+    """Music looped under the whole video, faded in and out, plus `clips`:
+    (file, start_seconds, length_seconds, volume), each cut with a short fade
+    when its scene ends. The mix used without a cue sheet."""
+    layers = [{"file": music, "at": 0.0, "length": None, "volume": volume, "loop": True, "fade_in": 2.0, "fade_out": 3.0}] if music else []
+    layers += [{"file": f, "at": at, "length": dur, "volume": vol, "fade_out": 0.6} for f, at, dur, vol in clips or []]
+    mix_layers(video, out, layers)
+
+
+# ---------- the cue sheet: output/<id>/sound.json (src/sound.js) ----------
+
+def load_cue_sheet(job_dir: Path) -> dict | None:
+    f = job_dir / "sound.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def resolve_track(job_dir: Path, root: Path, track: str) -> tuple[Path, dict]:
+    """The file a cue names, and how the ledger lists it. "local/..." is the
+    job's own upload; anything else is in the channel's music library."""
+    if track.startswith("local/"):
+        f, entry = job_dir / track, {"file": track[len("local/"):], "where": "job"}
+    else:
+        f, entry = root / track, {"file": track, "where": "library"}
+    if not f.exists():
+        raise SystemExit(f"sound.json names {track}, but {f} is missing. Fix the cue sheet (wbp ui) or the library.")
+    return f, entry
+
+
+def interludes(sheet: dict, scenes: list[dict], job_dir: Path, root: Path, length=audio_seconds) -> dict[int, float]:
+    """{scene n: seconds of silence after it} for each beat whose cue plays
+    "after": the last scene of the beat holds while the melody plays alone."""
+    most = float(sheet.get("interludeMax", 12))
+    last = {}
+    for sc in scenes:
+        if sc.get("beat"):
+            last[sc["beat"]] = sc["n"]
+    out = {}
+    for b in sheet.get("beats", []):
+        cue = b.get("cue")
+        if cue and cue.get("at") == "after" and b.get("beat") in last:
+            f, _ = resolve_track(job_dir, root, cue["track"])
+            out[last[b["beat"]]] = round(min(length(f), float(cue.get("length", most)), most), 2)
+    return out
+
+
+NO_LICENCE = re.compile(r"^\s*(|unknown|none|\?+|tbd|todo)\s*$", re.I)  # src/music.js
+
+
+def licence_warnings(sheet: dict | None, job_dir: Path, root: Path, library: Path, scenes: list[dict]) -> list[str]:
+    """Sounds this render will mix in that have no licence. wbp upload holds
+    such a video back, so say it before the render rather than after."""
+    work = job_dir / "local"
+    try:
+        lib = {t.get("file"): t for t in json.loads(library.read_text()).get("tracks", [])} if library.exists() else {}
+    except (ValueError, AttributeError):
+        return [f"{library} is not valid JSON"]
+    try:
+        own = json.loads((work / "rights.json").read_text()) if (work / "rights.json").exists() else {}
+    except ValueError:
+        own = {}
+    ok = lambda r: bool(r) and not NO_LICENCE.match(str(r.get("licence") or r.get("license") or ""))
+    used = []
+    if sheet:
+        if (sheet.get("bed") or {}).get("track"):
+            used.append(("bed", sheet["bed"]["track"]))
+        used += [(f"beat {b.get('beat')}", b["cue"]["track"]) for b in sheet.get("beats", []) if (b.get("cue") or {}).get("track")]
+    elif (work / "music.m4a").exists():
+        used.append(("bed", "local/music.m4a"))
+    out = []
+    for where, track in used:
+        if track.startswith("local/"):
+            if not ok(own.get(track[len("local/"):])):
+                out.append(f"{where}: {track} has no licence (give it one on the job page, or: wbp rights {job_dir.name} {track[len('local/'):]} --licence ...)")
+        elif track not in lib:
+            out.append(f"{where}: {track} is not in the music library")
+        elif not ok(lib[track]):
+            out.append(f"{where}: {track} has no licence (wbp music licence {track} --licence ... --source ...)")
+    for sc in scenes:
+        c = sc.get("clip")
+        if c and not ok(own.get(c["file"]) or own.get(f"uploads/{c.get('source', '')}.m4a")):
+            out.append(f"scene {sc['n']}: its clip ({c['file']}) has no licence")
+    return out
+
+
+def pad_wav(src: Path, dest: Path, seconds: float) -> None:
+    with wave.open(str(src)) as w:
+        params, frames = w.getparams(), w.readframes(w.getnframes())
+    with wave.open(str(dest), "wb") as o:
+        o.setparams(params)
+        o.writeframes(frames + b"\0" * int(seconds * params.framerate) * params.sampwidth * params.nchannels)
+
+
+def sheet_layers(sheet: dict, scenes: list[dict], durations: list[float], pads: dict[int, float],
+                 job_dir: Path, root: Path, length=audio_seconds) -> tuple[list[dict], list[dict]]:
+    """The mix layers the cue sheet asks for, and the ledger of what they are.
+
+    The bed plays through every run of scenes whose beat keeps it, and drops
+    out (with a fade) where a beat says no bed and during interludes. It is
+    offset to where it would be had it never stopped, so it doesn't restart.
+    """
+    beats = {b["beat"]: b for b in sheet.get("beats", []) if isinstance(b.get("beat"), int)}
+    times, at = [], 0.0
+    for sc, d in zip(scenes, durations):
+        times.append((at, at + d - pads.get(sc["n"], 0.0)))
+        at += d
+    total = at
+    layers, ledger = [], []
+    bed = sheet.get("bed")
+    if bed and bed.get("track"):
+        f, entry = resolve_track(job_dir, root, bed["track"])
+        on = lambda sc: sheet.get("opening", {}).get("bed", True) if sc.get("opening") else beats.get(sc.get("beat"), {}).get("bed", True)
+        runs, used = [], []
+        for sc, (s, e) in zip(scenes, times):
+            if not on(sc):
+                continue
+            if (sc.get("beat") or "verse") not in used:
+                used.append(sc.get("beat") or "verse")
+            if runs and abs(runs[-1][1] - s) < 0.01:
+                runs[-1][1] = e
+            else:
+                runs.append([s, e])
+        for s, e in runs:
+            layers.append({"file": f, "at": s, "length": e - s, "offset": s, "loop": True, "volume": float(bed.get("volume", 0.25)),
+                           "fade_in": 2.0 if s < 0.01 else 1.5, "fade_out": 3.0 if e > total - 0.01 else 1.5})
+        if runs:
+            ledger.append({**entry, "use": "bed", "beats": used})
+    for n, b in sorted(beats.items()):
+        cue = b.get("cue")
+        idx = [i for i, sc in enumerate(scenes) if sc.get("beat") == n]
+        if not cue or not idx:
+            continue
+        f, entry = resolve_track(job_dir, root, cue["track"])
+        start, end = times[idx[0]][0], times[idx[-1]][1]
+        if cue.get("at") == "after":
+            span_at, span = end, pads.get(scenes[idx[-1]]["n"], 0.0)
+        else:
+            span_at, span = start, min(length(f), end - start)
+        if span <= 0:
+            continue
+        layers.append({"file": f, "at": span_at, "length": span, "volume": float(cue.get("volume", 0.6)), "fade_in": 0.3, "fade_out": min(1.5, span / 3)})
+        ledger.append({**entry, "use": f"beat {n} {'after' if cue.get('at') == 'after' else 'under'}"})
+    return layers, ledger
 
 
 def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
@@ -254,7 +474,7 @@ def split_old_voices(work: Path, old: dict, scenes: list[dict]) -> dict[int, Pat
             continue
         parts = []
         for sc in scenes:
-            if sc.get("was") or sc.get("opening") or sc["narration"] == o["narration"]:
+            if sc.get("was") or sc.get("was_voice") or sc.get("opening") or sc["narration"] == o["narration"]:
                 continue
             at = o["narration"].find(sc["narration"])
             if at >= 0:
@@ -292,7 +512,9 @@ def split_old_voices(work: Path, old: dict, scenes: list[dict]) -> dict[int, Pat
 def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
     """Renumber kept scenes' files ("was" -> "n") and delete everything else.
 
-    Each scene's "was" is its old number, or None for a new scene.
+    Each scene's "was" is its old number, or None for a new scene. A new
+    scene with "was_voice" (its words are unchanged, only its picture is new)
+    keeps that old scene's voice.
     """
     staged = {}
     for f in work.glob("scene_*.*"):
@@ -303,8 +525,10 @@ def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
             staged[(int(m.group(1)), m.group(2))] = tmp
     for sc in scenes:
         was = sc.pop("was", None)
+        voice = sc.pop("was_voice", None)  # same words, new picture: keep the voice
         for ext in ("png", "wav"):
-            src = staged.pop((was, ext), None) if was else None
+            old = was or (voice if ext == "wav" else None)
+            src = staged.pop((old, ext), None) if old else None
             if src:
                 src.rename(work / f"scene_{sc['n']:02d}.{ext}")
     for tmp in work.glob("_old_scene_*"):
@@ -511,9 +735,13 @@ def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str 
 
 def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
                    look: str = "sketch", motifs: list[str] | None = None,
-                   cast: list[dict] | None = None, setting: str | None = None) -> list[dict]:
-    """One drawing per scene: {"drawing": str, "cast": [names of cast members in it]}."""
-    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+                   cast: list[dict] | None = None, setting: str | None = None,
+                   pictures: list[str] | None = None) -> list[dict]:
+    """One drawing per scene: {"drawing": str, "cast": [names of cast members in it]}.
+    `pictures` are the story beats' "Picture:" lines, the writer's own idea
+    for each scene, where there is one."""
+    hint = lambda i: f"\n   (the script's picture for this scene: {pictures[i]})" if pictures and pictures[i] else ""
+    numbered = "\n".join(f"{i + 1}. {s}{hint(i)}" for i, s in enumerate(scenes))
     if look == "color":
         how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
                "a yellow shirt), so the scene reads at a glance. People are expressive cartoon characters with "
@@ -534,7 +762,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
-        "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
+        "while it is spoken. Where the script gives a picture for a scene, draw that, made concrete. "
+        "Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Show a moment that is happening, caught in the middle of an "
         "action (he scratches out a line and stares at the page), never people posing or presenting to the "
         "viewer. Where it fits, add one or two small, specific, lived-in details of "
@@ -713,7 +942,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--draw-fraction", type=float, default=0.55, help="part of each scene spent drawing; the finished drawing stays for the rest")
     ap.add_argument("--draw-max", type=float, default=4.0, help="longest a drawing takes to appear, in seconds")
-    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a), 0-1; it dips further while someone speaks")
+    ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a) when there is no sound.json, 0-1; it dips further while someone speaks")
+    ap.add_argument("--music-root", type=Path, default=None, help="the channel folder that sound.json's library paths start from; default: two levels above job_dir")
+    ap.add_argument("--library", type=Path, default=None, help="the music library, for the licence warning; default: <music-root>/music/library.json")
     a = ap.parse_args(argv)
 
     md = a.job_dir / "script.md"
@@ -727,53 +958,70 @@ def main(argv: list[str] | None = None) -> None:
     ol = Ollama(a.ollama)
     t0 = time.time()
 
-    # 1-2. Scenes and drawing prompts (kept if the narration has not changed).
-    scenes = split_scenes(script["script"], a.scene_words)
-    opening = script["opening"]
-    if opening:
-        scenes = [opening_narration(opening, a.lang)] + scenes
+    # Licences first: a render with an unlicensed sound can't be uploaded.
+    root = (a.music_root or a.job_dir.resolve().parent.parent).expanduser()
+    sheet = load_cue_sheet(a.job_dir)
+    old_scenes = json.loads(manifest_path.read_text())["scenes"] if manifest_path.exists() else []
+    unlicensed = licence_warnings(sheet, a.job_dir, root, a.library or root / "music" / "library.json", old_scenes)
+    if unlicensed:
+        print("Warning: wbp upload will hold this video back until these have a licence:")
+        for w in unlicensed:
+            print(f"  - {w}")
+
+    # 1-2. Scenes and drawing prompts. A scene whose narration and picture
+    # are unchanged keeps its drawing, voice and check.
+    planned = plan_scenes(script, a.scene_words, a.lang)
+    key = lambda sc: (sc["narration"], sc.get("picture", ""))
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
     if manifest and a.redraw_prompts:
         # New cast and drawing descriptions for every scene; voices are kept.
         print("Rewriting the cast and every drawing description (--redraw-prompts)...")
         body_idx = [i for i, sc in enumerate(manifest["scenes"]) if not sc.get("opening")]
-        body = [manifest["scenes"][i]["narration"] for i in body_idx]
-        cast = write_cast(ol, a.model, script["title"], body, a.look, a.setting)
+        body = [manifest["scenes"][i] for i in body_idx]
+        cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in body], a.look, a.setting)
         for c in cast:
             print(f"  {c['name']}: {c['look']}")
-        new = write_drawings(ol, a.model, script["title"], script["visual"], body, a.look, a.motif, cast, a.setting)
+        new = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in body],
+                             a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in body])
         manifest["cast"] = cast
         for i, d in zip(body_idx, new):
             sc = manifest["scenes"][i]
             sc.update(drawing=d["drawing"], cast=d["cast"], check=None)
             (work / f"scene_{sc['n']:02d}.png").unlink(missing_ok=True)
-        (work / "scenes.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
-    if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
-        old = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
+        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    if not manifest or [key(sc) for sc in manifest["scenes"]] != [key(sc) for sc in planned]:
+        old = {key(sc): sc for sc in (manifest or {}).get("scenes", [])}
+        old_words = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
         # An existing cast is kept (and may have been edited by hand).
         cast = manifest.get("cast") if manifest and "cast" in manifest else None
-        new_body = [s for i, s in enumerate(scenes) if s not in old and not (opening and i == 0)]
+        new_body = [sc for sc in planned if key(sc) not in old and not sc.get("opening")]
         fresh = {}
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
             if cast is None:
                 print("Writing the cast: who recurs and how they look...")
-                cast = write_cast(ol, a.model, script["title"], [s for i, s in enumerate(scenes) if not (opening and i == 0)], a.look, a.setting)
+                cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in planned if not sc.get("opening")], a.look, a.setting)
                 for c in cast:
                     print(f"  {c['name']}: {c['look']}")
-            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif, cast, a.setting)))
+            drawings = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in new_body],
+                                      a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in new_body])
+            fresh = {key(sc): d for sc, d in zip(new_body, drawings)}
         manifest = {"title": script["title"], "cast": cast or [], "scenes": []}
-        for i, s in enumerate(scenes):
-            if s in old:  # unchanged narration: keep its drawing, voice and check
-                sc = {k: v for k, v in old[s].items() if k != "opening"}
-            elif opening and i == 0:
-                sc = {"narration": s, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
+        for i, p in enumerate(planned):
+            spec = {k: v for k, v in p.items() if k != "opening"}
+            if key(p) in old:
+                sc = {k: v for k, v in old[key(p)].items() if k != "opening"}
+                sc.update(spec)
+            elif p.get("opening"):
+                sc = {**spec, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
             else:
-                sc = {"narration": s, "drawing": fresh[s]["drawing"], "cast": fresh[s]["cast"], "seed": a.seed + i * 100, "check": None}
+                sc = {**spec, "drawing": fresh[key(p)]["drawing"], "cast": fresh[key(p)]["cast"], "seed": a.seed + i * 100, "check": None}
+                if p["narration"] in old_words:
+                    sc["was_voice"] = old_words[p["narration"]]["n"]
             sc["was"] = sc.get("n")
             sc["n"] = i + 1
-            if opening and i == 0:
-                sc["opening"] = {"song": opening["song"], "composer": opening["composer"]}
+            if p.get("opening"):
+                sc["opening"] = p["opening"]
             manifest["scenes"].append(sc)
         split = split_old_voices(work, old, manifest["scenes"])
         reuse_scene_files(work, manifest["scenes"])
@@ -783,7 +1031,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Cut {len(split)} shorter scenes out of the existing narration (no new voice needed)")
         kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
         if kept:
-            print(f"Kept {kept} unchanged scenes; making {len(scenes) - kept} new ones")
+            print(f"Kept {kept} unchanged scenes; making {len(planned) - kept} new ones")
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     save()
 
@@ -837,28 +1085,59 @@ def main(argv: list[str] | None = None) -> None:
                 caption(png, sc["opening"]["song"], sc["opening"]["composer"])
                 print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
 
-    # 6. Animate and join.
+    # 6. Animate and join. A cue sheet (wbp sound) plans the music beat by
+    # beat; without one, local/music.m4a plays under everything.
     try:
         import whiteboard_animator  # noqa: F401
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
     out = work / "video.mp4"
     music = work / "music.m4a"
-    extras = music.exists() or any(sc.get("clip") for sc in manifest["scenes"])
+    for f in work.glob("pad_*.wav"):
+        f.unlink()
+    pads = interludes(sheet, manifest["scenes"], a.job_dir, root) if sheet else {}
+    audio = {}
+    for sc in manifest["scenes"]:
+        wav = work / f"scene_{sc['n']:02d}.wav"
+        if pads.get(sc["n"]):
+            pad_wav(wav, work / f"pad_{sc['n']:02d}.wav", pads[sc["n"]])
+            wav = work / f"pad_{sc['n']:02d}.wav"
+        audio[sc["n"]] = wav
+    clipped = any(sc.get("clip") for sc in manifest["scenes"])
+    extras = bool(sheet and (sheet.get("bed") or any(b.get("cue") for b in sheet.get("beats", [])))) or (not sheet and music.exists()) or clipped
     voice_only = work / "video_voice.mp4" if extras else out
     print(f"Animating (each drawing takes {a.draw_fraction:.0%} of its scene, at most {a.draw_max:g} s)...")
     durations = paced_render_video(
-        [(work / f"scene_{sc['n']:02d}.png", work / f"scene_{sc['n']:02d}.wav") for sc in manifest["scenes"]],
+        [(work / f"scene_{sc['n']:02d}.png", audio[sc["n"]]) for sc in manifest["scenes"]],
         voice_only, a.quality, a.draw_fraction, a.draw_max,
     )
+    if not durations or len(durations) != len(manifest["scenes"]):
+        durations = [wav_seconds(audio[sc["n"]]) for sc in manifest["scenes"]]
+    layers, ledger = [], []
+    if sheet:
+        layers, ledger = sheet_layers(sheet, manifest["scenes"], durations, pads, a.job_dir, root)
+        if music.exists() and not any(e["where"] == "job" and e["file"] == "music.m4a" for e in ledger):
+            print("  local/music.m4a is not in sound.json, so it is left out")
+    elif music.exists():
+        layers.append({"file": music, "at": 0.0, "length": None, "volume": a.music_volume, "loop": True, "fade_in": 2.0, "fade_out": 3.0})
+        ledger.append({"file": "music.m4a", "where": "job", "use": "bed"})
+    clips = scene_clips(work, manifest["scenes"], durations)
+    layers += [{"file": f, "at": at, "length": dur, "volume": vol, "fade_out": 0.6} for f, at, dur, vol in clips]
+    for sc in manifest["scenes"]:
+        c = sc.get("clip")
+        if c and (work / c["file"]).exists():
+            ledger.append({"file": c["file"], "where": "job", "use": f"scene {sc['n']}", "from": f"uploads/{c.get('source', '')}.m4a"})
     if extras:
-        clips = scene_clips(work, manifest["scenes"], durations or [])
-        print(f"Mixing in the music{f' and {len(clips)} scene clip(s)' if clips else ''}...")
-        mix_music(voice_only, music if music.exists() else None, out, a.music_volume, clips)
+        print(f"Mixing in {len(layers)} sound layer(s){f' with {len(pads)} interlude(s)' if pads else ''}...")
+        mix_layers(voice_only, out, layers)
+    # What the mix holds, for the rights check at upload (src/music.js).
+    (work / "sounds.json").write_text(json.dumps({"sounds": ledger, "cueSheet": bool(sheet)}, indent=2, ensure_ascii=False))
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:
         print(f"Scenes that never passed the check: {flagged}. Watch them, or delete their png and run again.")
+    if unlicensed:
+        print(f"Not uploadable yet: {len(unlicensed)} sound(s) without a licence (listed at the start).")
     print(f"Watch it, then: wbp attach {job_id} {out}")
 
 

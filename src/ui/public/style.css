@@ -368,7 +368,7 @@ main {
   transition: width 0.5s var(--ease);
 }
 .pipeline-bar .seg-idea { background: var(--tray-dark); }
-.pipeline-bar .seg-scripted { background: var(--red); }
+.pipeline-bar .seg-scripted, .pipeline-bar .seg-briefed { background: var(--red); }
 .pipeline-bar .seg-approved { background: var(--blue); }
 .pipeline-bar .seg-rendered { background: #2d8bc9; }
 .pipeline-bar .seg-uploaded { background: var(--green); }
@@ -474,7 +474,7 @@ main {
   flex: none;
 }
 .col.stage-idea { --stage-color: var(--tray-dark); }
-.col.stage-scripted { --stage-color: var(--red); }
+.col.stage-scripted, .col.stage-briefed { --stage-color: var(--red); }
 .col.stage-approved { --stage-color: var(--blue); }
 .col.stage-rendered { --stage-color: #2d8bc9; }
 .col.stage-uploaded { --stage-color: var(--green); }
@@ -492,7 +492,7 @@ main {
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
 }
-.col.stage-scripted .count.has-items { background: var(--red-wash); color: var(--red); }
+.col.stage-scripted .count.has-items, .col.stage-briefed .count.has-items { background: var(--red-wash); color: var(--red); }
 .col.stage-approved .count.has-items { background: var(--blue-wash); color: var(--blue); }
 .col.stage-rendered .count.has-items { background: #e6f4fb; color: #196b9d; }
 .col.stage-uploaded .count.has-items { background: var(--green-wash); color: var(--green); }
@@ -557,8 +557,8 @@ main {
 .magnet:active { transform: translateY(-1px) scale(0.995); }
 
 .magnet.idea { --dot: var(--tray-dark); }
-.magnet.scripted { --dot: var(--red); border-color: #f0ccc7; }
-.magnet.scripted:hover { border-color: var(--red); }
+.magnet.scripted, .magnet.briefed { --dot: var(--red); border-color: #f0ccc7; }
+.magnet.scripted:hover, .magnet.briefed:hover { border-color: var(--red); }
 .magnet.approved { --dot: var(--blue); }
 .magnet.approved:hover { border-color: #93b0f1; }
 .magnet.rendered { --dot: #2d8bc9; }
@@ -601,7 +601,7 @@ main {
   background: var(--wall);
   color: var(--ink-soft);
 }
-.magnet.scripted .badge { background: var(--red-wash); color: var(--red); }
+.magnet.scripted .badge, .magnet.briefed .badge { background: var(--red-wash); color: var(--red); }
 .magnet.approved .badge { background: var(--blue-wash); color: var(--blue); }
 .magnet.rendered .badge { background: #e6f4fb; color: #196b9d; }
 .magnet.uploaded .badge { background: var(--green-wash); color: var(--green); }
@@ -724,7 +724,7 @@ button.sm { padding: 6px 11px; font-size: var(--step--2); border-radius: 8px; }
   background: var(--wall);
   color: var(--ink-soft);
 }
-.chip.scripted, .chip.failed { background: var(--red-wash); color: var(--red); }
+.chip.scripted, .chip.briefed, .chip.failed { background: var(--red-wash); color: var(--red); }
 .chip.approved { background: var(--blue-wash); color: var(--blue); }
 .chip.rendered { background: #e6f4fb; color: #196b9d; }
 .chip.uploaded { background: var(--green-wash); color: var(--green); }
@@ -1379,3 +1379,17 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .cast-row .meta { grid-column: 1; }
 .cast-row textarea { grid-column: 2; grid-row: 1 / span 2; }
 @media (max-width: 640px) { .cast-row { grid-template-columns: 1fr; } .cast-row textarea { grid-column: 1; grid-row: auto; } }
+
+/* ---- the cue sheet ---- */
+.sound-box { display: grid; gap: 12px; }
+.cue-row { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(260px, 1.4fr); gap: 16px; padding: 12px 0; border-top: 1px dashed var(--line-strong); }
+.cue-row .label { font-weight: 650; margin: 0; }
+.cue-row .meta { margin: 2px 0 0; }
+.cue-words { font-style: italic; }
+.cue-controls { display: grid; gap: 8px; align-content: start; }
+.cue-controls select { max-width: 100%; min-width: 0; }
+.cue-controls input[type=range] { width: 110px; }
+.sound-preview { width: 100%; max-width: 420px; height: 34px; }
+@media (max-width: 760px) { .cue-row { grid-template-columns: 1fr; } }
+.rights-form { display: grid; gap: 8px; margin-top: 8px; }
+.rights-form input { font: inherit; border: 1px solid var(--line-strong); border-radius: 10px; padding: 6px 10px; background: #fff; color: var(--ink); min-width: 0; width: 15em; }

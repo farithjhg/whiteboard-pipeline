@@ -11,9 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { context } from '../context.js';
 import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
+import { briefFromMarkdown } from '../brief.js';
 import * as P from '../pipeline.js';
+import { addSource, removeSource } from '../sources.js';
 import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
+import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSound } from '../sound.js';
+import { loadLibrary } from '../music.js';
 import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
@@ -93,7 +97,9 @@ export function renderCommand(cfg, id, { redraw = false } = {}) {
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
   const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...(r.extraArgs ?? [])];
+  // render.py finds music/library.json on its own; a library elsewhere is named.
+  const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...library, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
@@ -124,12 +130,12 @@ function startAction(app, body) {
   const { cfg } = app;
   const label = `${spec.label}${id ? ` ${id}` : ''}`;
   if (action === 'render') {
-    if (cfg.render.engine !== 'local') throw new HttpError(400, 'render.engine is not "local"; run wbp render for Golpo');
     const busy = app.tasks.running('render');
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
   }
+  if (action === 'sound' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
   return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
     const ctx = app.ctx(append);
@@ -139,10 +145,25 @@ function startAction(app, body) {
         for (const j of created) append(`${j.id}  score ${j.research.score}  "${j.source.title}"`);
         return;
       }
+      case 'brief':
+        return void (await P.brief(ctx, { ids: [id] }));
+      case 'rebrief':
+        return void (await P.brief(ctx, { ids: [id], again: true }));
+      case 'wikipedia': {
+        const job = ctx.store.get(id);
+        const r = await P.wikipediaSource(ctx, job, { title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined });
+        if (!r) throw new Error(`No Wikipedia article is clearly about "${job.source?.title}". If there is one, type its exact title.`);
+        return append(`${id}: ${r.source.id} ${r.source.label} (${r.source.text.length.toLocaleString()} characters)`);
+      }
       case 'draft':
         return void (await P.draft(ctx, { ids: [id] }));
       case 'approve':
         return void P.approve(ctx, id, { force: false });
+      case 'sound': {
+        const sheet = await planSound(ctx, id, { again: true });
+        for (const l of describeSheet(sheet)) append(l);
+        return;
+      }
       case 'reject':
         P.reject(ctx, id, reason ?? '');
         return append(`${id} rejected`);
@@ -153,6 +174,9 @@ function startAction(app, body) {
         P.attach(ctx, id, video);
         return append(`${id}: video attached; ready to upload`);
       }
+      case 'unattach':
+        P.unattach(ctx, id);
+        return append(`${id} is back in approved; change it and render again`);
       case 'upload': {
         const release = ctx.store.lock();
         try {
@@ -164,7 +188,7 @@ function startAction(app, body) {
         return;
       }
       case 'retry':
-        P.retry(ctx, id, { force: Boolean(force) });
+        P.retry(ctx, id);
         return append(`${id} is back in ${ctx.store.get(id).stage}`);
     }
   });
@@ -253,16 +277,15 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       return send(res, 200, {
         channel: path.basename(cfg.paths.root),
         config: {
-          provider: cfg.script.provider,
-          scriptModel: cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model,
-          engine: cfg.render.engine,
+          scriptModel: cfg.script.ollamaModel,
+          format: cfg.script.format,
           voice: cfg.render.clone ? `cloned from ${path.basename(cfg.render.clone.refAudio)}` : cfg.render.voice,
           reviewRequired: cfg.review.required,
           privacy: cfg.youtube.privacyStatus,
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),
           youtubeUpload: Boolean(cfg.env.youtubeClientId && cfg.env.youtubeClientSecret),
         },
-        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, words: j.scriptMeta?.words ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
+        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, niche: j.research?.niche ?? null, documented: Boolean(j.research?.documented), words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
         tasks: app.tasks.list(),
         actions: ACTIONS,
       });
@@ -271,6 +294,33 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     if (req.method === 'GET' && (g = m(/^\/api\/jobs\/([^/]+)$/))) {
       if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
       return send(res, 200, jobDetail(cfg, app.ctx().store.get(g[1])));
+    }
+
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/brief$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'briefed') throw new HttpError(409, `${job.id} is ${job.stage}; only briefs waiting to be checked can be edited here`);
+      const { markdown } = await readJson(req);
+      if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
+      briefFromMarkdown(markdown); // refuse a file draft could not read
+      fs.writeFileSync(path.join(cfg.paths.output, job.id, 'brief.md'), markdown);
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    if (req.method === 'POST' && (g = m(/^\/api\/jobs\/([^/]+)\/sources$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (!['idea', 'briefed'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; sources feed the brief, before the script`);
+      const { label, url, text } = await readJson(req);
+      addSource(cfg, job.id, { label, url, text, now: Date.now() });
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    if (req.method === 'DELETE' && (g = m(/^\/api\/jobs\/([^/]+)\/sources\/(S\d+)$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      removeSource(cfg, job.id, g[2]);
+      return send(res, 200, jobDetail(cfg, job));
     }
 
     if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/script$/))) {
@@ -282,6 +332,42 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       fromMarkdown(markdown); // refuse a file approve could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
       return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // The cue sheet, as edited by ear on the job page.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/sound$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}; the music can only change before the video is made`);
+      if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      const body = await readJson(req);
+      const beats = storyBeats(cfg, job.id);
+      if (!beats) throw new HttpError(400, 'Only a story in beats has a cue sheet');
+      const vol = (v, d) => (typeof v === 'number' ? Math.round(v * 100) / 100 : d);
+      const track = (t) => (typeof t === 'string' && t ? t : null);
+      const given = new Map((Array.isArray(body.beats) ? body.beats : []).map((b) => [Number(b?.beat), b]));
+      const sheet = {
+        bed: track(body.bed?.track) ? { track: body.bed.track, volume: vol(body.bed.volume, cfg.sound.bedVolume) } : null,
+        opening: { bed: Boolean(body.opening?.bed) },
+        beats: beats.map((bt, i) => {
+          const b = given.get(i + 1) ?? {};
+          const cue = track(b.cue?.track) ? { track: b.cue.track, at: b.cue.at === 'after' ? 'after' : 'under', volume: vol(b.cue.volume, cfg.sound.cueVolume) } : null;
+          return { beat: i + 1, kind: bt.kind, sound: bt.sound, bed: b.bed !== false, cue };
+        }),
+        planned: readSound(cfg, job.id)?.planned ?? null,
+        edited: new Date().toISOString(),
+      };
+      const problems = soundProblems(cfg, job.id, sheet, beats);
+      if (problems.length) throw new HttpError(400, problems.join('; '));
+      writeSound(cfg, job.id, sheet);
+      return send(res, 200, jobDetail(cfg, job));
+    }
+
+    // A library track, to listen to while choosing.
+    if (req.method === 'GET' && (g = m(/^\/music\/(.+)$/))) {
+      const rel = decodeURIComponent(g[1]);
+      if (!loadLibrary(cfg).tracks.some((t) => t.file === rel)) throw new HttpError(404, 'Not in the music library');
+      return serveFile(req, res, inside(cfg.paths.root, rel));
     }
 
     // The opening quote can still be written after approval: it's a short,

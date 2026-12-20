@@ -197,6 +197,61 @@ class VoiceWindow(unittest.TestCase):
         self.assertEqual(voice_prep.pick_window([]), (0, 0))
 
 
+class Beats(unittest.TestCase):
+    MD = (
+        "# T\n## Opening\nSong: La canción\nComposer: Alguien\n> primera línea\n\n"
+        "## Script\n"
+        "### Beat 1 · hook\nFacts: F1\nPicture: a man at a table\nSound: one accordion phrase\n"
+        "Una noche. Nadie sabía nada.\n\n"
+        "### Beat 2 · setting\nFacts: -\nPicture: a town by a river\nSound: none\n"
+        + " ".join(f"Frase número {i}." for i in range(1, 16)) + "\n"
+    )
+
+    def test_beats_are_read_and_their_narration_is_the_script(self):
+        s = render.read_script_md(self.MD)
+        self.assertEqual([b["kind"] for b in s["beats"]], ["hook", "setting"])
+        self.assertEqual(s["beats"][0]["picture"], "a man at a table")
+        self.assertEqual(s["beats"][1]["sound"], "")
+        self.assertTrue(s["script"].startswith("Una noche. Nadie sabía nada.\n\nFrase número 1."))
+        self.assertNotIn("Picture", s["script"])
+        self.assertIsNone(render.read_script_md("# T\n## Script\nHola.")["beats"])
+        with self.assertRaises(SystemExit):
+            render.parse_beats("suelto\n### Beat 1 · hook\nTexto")
+
+    def test_scenes_follow_beats_and_the_verse_comes_after_the_hook(self):
+        plan = render.plan_scenes(render.read_script_md(self.MD), target_words=12, lang="es")
+        self.assertEqual(plan[0]["kind"], "hook")
+        self.assertEqual(plan[0]["picture"], "a man at a table")
+        self.assertIn("opening", plan[1])
+        self.assertTrue(plan[1]["narration"].endswith("La canción, de Alguien."))
+        rest = plan[2:]
+        self.assertGreater(len(rest), 1, "a long beat is split into several scenes")
+        self.assertTrue(all(sc["beat"] == 2 and sc["picture"] == "a town by a river" for sc in rest))
+        spoken = " ".join(sc["narration"] for sc in plan if "opening" not in sc)
+        self.assertEqual(spoken.split(), render.read_script_md(self.MD)["script"].split(), "every word is spoken once, in order")
+
+    def test_without_a_hook_or_beats_the_verse_comes_first(self):
+        md = self.MD.replace("Beat 1 · hook", "Beat 1 · setting")
+        self.assertIn("opening", render.plan_scenes(render.read_script_md(md), 12, "es")[0])
+        plain = "# T\n## Opening\nSong: S\nComposer: C\n> l\n## Script\nUna frase. Otra frase."
+        plan = render.plan_scenes(render.read_script_md(plain), 12, "es")
+        self.assertIn("opening", plan[0])
+        self.assertNotIn("beat", plan[1])
+
+    def test_beat_pictures_reach_the_drawing_prompt(self):
+        class Recorder:
+            prompt = None
+
+            def chat_json(self, model, messages, schema):
+                Recorder.prompt = messages[0]["content"]
+                return {"scenes": [{"index": 1, "drawing": "d1"}, {"index": 2, "drawing": "d2"}]}
+
+        out = render.write_drawings(Recorder(), "m", "T", "", ["uno", "dos"], pictures=["a hat", ""])
+        self.assertEqual([d["drawing"] for d in out], ["d1", "d2"])
+        self.assertIn("1. uno\n   (the script's picture for this scene: a hat)", Recorder.prompt)
+        self.assertIn("2. dos\n", Recorder.prompt)
+
+
 class Opening(unittest.TestCase):
     """"## Opening": a short quote of the song, recited first and credited on the board."""
 
@@ -236,6 +291,84 @@ class Opening(unittest.TestCase):
             self.assertTrue(0.005 < (bottom < 128).mean() < 0.3, "letters were written")
             self.assertTrue((out[600:640, 100:200] > 128).mean() > 0.9, "the stray mark is wiped")
             self.assertTrue(render.pixel_check(png)[0])
+
+
+class CueSheet(unittest.TestCase):
+    """sound.json (src/sound.js) -> mix layers, interludes and the ledger."""
+    scenes = [{"n": 1, "beat": 1}, {"n": 2, "opening": {"song": "s", "composer": "c"}}, {"n": 3, "beat": 2}, {"n": 4, "beat": 2}, {"n": 5, "beat": 3}]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.job = self.root / "output" / "v1"
+        (self.job / "local").mkdir(parents=True)
+        (self.root / "music").mkdir()
+        for f in ("bed.m4a", "motif.m4a"):
+            (self.root / "music" / f).write_bytes(b"x")
+        (self.job / "local" / "music.m4a").write_bytes(b"x")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sheet(self, **kw):
+        return {"bed": {"track": "music/bed.m4a", "volume": 0.2}, "opening": {"bed": False},
+                "beats": [{"beat": 1, "bed": True, "cue": None},
+                          {"beat": 2, "bed": True, "cue": {"track": "music/motif.m4a", "at": "after", "volume": 0.7}},
+                          {"beat": 3, "bed": False, "cue": None}], **kw}
+
+    def test_an_after_cue_pauses_the_beats_last_scene(self):
+        pads = render.interludes(self.sheet(), self.scenes, self.job, self.root, length=lambda f: 30.0)
+        self.assertEqual(pads, {4: 12.0}, "the last scene of beat 2, capped at interludeMax")
+        pads = render.interludes(self.sheet(interludeMax=5), self.scenes, self.job, self.root, length=lambda f: 3.0)
+        self.assertEqual(pads, {4: 3.0}, "no longer than the motif")
+
+    def test_the_bed_drops_out_for_the_verse_the_interlude_and_a_silent_beat(self):
+        durations = [4.0, 3.0, 4.0, 9.0, 4.0]  # scene 4: 4 s of words + 5 s interlude
+        layers, ledger = render.sheet_layers(self.sheet(), self.scenes, durations, {4: 5.0}, self.job, self.root, length=lambda f: 30.0)
+        beds = [(ly["at"], ly["length"], ly["offset"]) for ly in layers if ly["file"].name == "bed.m4a"]
+        self.assertEqual(beds, [(0.0, 4.0, 0.0), (7.0, 8.0, 7.0)], "beat 1, then beat 2's words; not the verse, the interlude or beat 3")
+        motif = [ly for ly in layers if ly["file"].name == "motif.m4a"]
+        self.assertEqual([(ly["at"], ly["length"]) for ly in motif], [(15.0, 5.0)], "alone in the pause")
+        self.assertEqual(ledger, [{"file": "music/bed.m4a", "where": "library", "use": "bed", "beats": [1, 2]},
+                                  {"file": "music/motif.m4a", "where": "library", "use": "beat 2 after"}])
+
+    def test_an_under_cue_plays_from_its_beat_start_and_the_jobs_own_music_is_a_bed(self):
+        sheet = {"bed": {"track": "local/music.m4a", "volume": 0.3},
+                 "beats": [{"beat": 2, "bed": True, "cue": {"track": "music/motif.m4a", "at": "under", "volume": 0.5}}]}
+        layers, ledger = render.sheet_layers(sheet, self.scenes, [4.0, 3.0, 4.0, 4.0, 4.0], {}, self.job, self.root, length=lambda f: 6.0)
+        self.assertEqual([(ly["at"], ly["length"]) for ly in layers if ly["file"].name == "motif.m4a"], [(7.0, 6.0)])
+        self.assertEqual([(ly["at"], ly["length"]) for ly in layers if ly["file"].name == "music.m4a"], [(0.0, 19.0)], "one unbroken bed")
+        self.assertEqual(ledger[0], {"file": "music.m4a", "where": "job", "use": "bed", "beats": [1, "verse", 2, 3]})
+
+    def test_a_missing_track_stops_the_render(self):
+        with self.assertRaises(SystemExit) as e:
+            render.sheet_layers({"bed": {"track": "music/gone.m4a"}, "beats": []}, self.scenes, [1.0] * 5, {}, self.job, self.root)
+        self.assertIn("music/gone.m4a", str(e.exception))
+
+    def test_unlicensed_sounds_are_named_before_the_render(self):
+        lib = self.root / "music" / "library.json"
+        lib.write_text(json.dumps({"tracks": [{"file": "music/bed.m4a", "licence": "own recording", "source": "me"},
+                                              {"file": "music/motif.m4a", "licence": "unknown", "source": "?"}]}))
+        sheet = {"bed": {"track": "music/bed.m4a"}, "beats": [{"beat": 2, "cue": {"track": "music/motif.m4a"}},
+                                                             {"beat": 3, "cue": {"track": "local/music.m4a"}},
+                                                             {"beat": 4, "cue": {"track": "music/gone.m4a"}}]}
+        scenes = [{"n": 1, "clip": {"file": "clips/c.m4a", "source": "source-1"}}, {"n": 2, "clip": {"file": "clips/d.m4a", "source": "source-2"}}]
+        (self.job / "local" / "rights.json").write_text(json.dumps({"uploads/source-1.m4a": {"licence": "bought", "source": "r"}}))
+        warns = render.licence_warnings(sheet, self.job, self.root, lib, scenes)
+        self.assertEqual(len(warns), 4, warns)
+        self.assertIn("beat 2: music/motif.m4a has no licence (wbp music licence", warns[0])
+        self.assertIn("beat 3: local/music.m4a has no licence", warns[1])
+        self.assertIn("beat 4: music/gone.m4a is not in the music library", warns[2])
+        self.assertIn("scene 2: its clip", warns[3])
+        self.assertEqual(render.licence_warnings({"bed": {"track": "music/bed.m4a"}, "beats": []}, self.job, self.root, lib, []), [])
+        # without a cue sheet, the job's own music is the bed
+        self.assertEqual(len(render.licence_warnings(None, self.job, self.root, lib, [])), 1)
+
+    def test_pad_wav_adds_silence(self):
+        src = self.root / "a.wav"
+        render.write_wav(src, b"\x10\x00" * 24000, pad_seconds=0)
+        render.pad_wav(src, self.root / "b.wav", 2.5)
+        self.assertAlmostEqual(render.wav_seconds(self.root / "b.wav"), render.wav_seconds(src) + 2.5, places=2)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
@@ -279,6 +412,31 @@ class SceneClips(unittest.TestCase):
             self.assertLess(loud(0.5), -60, "scene 1 is quiet")
             self.assertGreater(loud(2.5), -40, "scene 2 has the clip")
             self.assertLess(loud(4.8), -60, "scene 3 is quiet again")
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class LayersMix(unittest.TestCase):
+    def test_the_bed_stops_where_a_layer_ends_and_a_cue_plays_in_the_gap(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            run = lambda *a: subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+            run("-f", "lavfi", "-i", "color=white:s=320x180:d=9", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "9",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(t / "voice.mp4"))
+            run("-f", "lavfi", "-i", "sine=f=330:d=2", "-c:a", "aac", str(t / "bed.m4a"))
+            run("-f", "lavfi", "-i", "sine=f=880:d=10", "-c:a", "aac", str(t / "motif.m4a"))
+            render.mix_layers(t / "voice.mp4", t / "out.mp4", [
+                {"file": t / "bed.m4a", "at": 0.0, "length": 3.0, "offset": 0.0, "loop": True, "volume": 1.0, "fade_in": 0.2, "fade_out": 0.3},
+                {"file": t / "motif.m4a", "at": 6.0, "length": 2.0, "volume": 1.0, "fade_out": 0.3},
+            ])
+            def loud(ss):
+                r = subprocess.run([ff, "-hide_banner", "-ss", str(ss), "-t", "0.8", "-i", str(t / "out.mp4"), "-af", "volumedetect", "-f", "null", "-"],
+                                   capture_output=True, text=True)
+                return float(re.search(r"mean_volume: (-?[\d.]+|-inf)", r.stderr).group(1).replace("-inf", "-200"))
+            self.assertGreater(loud(1.0), -40, "the bed, looped past its 2 s")
+            self.assertLess(loud(4.0), -60, "the bed has stopped")
+            self.assertGreater(loud(6.5), -40, "the cue")
+            self.assertLess(loud(8.4), -60, "the cue has ended")
 
 
 class SpokenSpanish(unittest.TestCase):
@@ -513,6 +671,10 @@ class DrawerSave(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
 class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        FakeDrawer.seeds.clear()
+        FakeOllama.calls.clear()
+
     def test_render_then_rerun_skips_finished_work(self):
         try:
             import whiteboard_animator  # noqa: F401
@@ -583,6 +745,91 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("- the composer", chats[1])
                 self.assertIn("never describe their clothes", chats[1])
                 self.assertIn("Do not draw maps", chats[1])
+        finally:
+            render.Drawer = real
+            server.shutdown()
+
+    def test_a_story_in_beats_renders_and_a_changed_picture_redraws_only_its_beat(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        real = render.Drawer
+        render.Drawer = FakeDrawer
+        md = (
+            "# A story\n## Opening\nSong: The Song\nComposer: Someone\n> first line\n\n## Script\n"
+            "### Beat 1 · hook\nFacts: F1\nPicture: a man at a table\nSound: none\nOne night he could not sleep. He sat down to write.\n\n"
+            "### Beat 2 · setting\nFacts: -\nPicture: a town by a river\nSound: none\nThe town was small. The river was wide. Everyone knew everyone.\n"
+        )
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                job = Path(d) / "v20261220-beats1"
+                job.mkdir()
+                (job / "script.md").write_text(md)
+                args = [str(job), "--ollama", url, "--scene-words", "25", "--quality", "low", "--no-vision-check"]
+                render.main(args)
+                work = job / "local"
+                scenes = json.loads((work / "scenes.json").read_text())["scenes"]
+                self.assertEqual([sc.get("beat") for sc in scenes], [1, None, 2])
+                self.assertIn("opening", scenes[1])
+                self.assertEqual(scenes[2]["picture"], "a town by a river")
+                # The first chat is the cast list; then the drawing descriptions.
+                prompts = [c for c in FakeOllama.calls if c[1] == "/api/chat" and "For every scene" in json.dumps(c[2])]
+                self.assertIn("the script's picture for this scene: a man at a table", json.dumps(prompts[0][2]))
+                self.assertTrue((work / "video.mp4").exists())
+
+                FakeOllama.calls.clear()
+                drawn = len(FakeDrawer.seeds)
+                (job / "script.md").write_text(md.replace("a town by a river", "a river with a canoe"))
+                render.main(args)
+                self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only the changed beat's scene is redrawn")
+                self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "its words did not change, so no new voice")
+        finally:
+            render.Drawer = real
+            server.shutdown()
+
+
+    def test_a_cue_sheet_adds_an_interlude_and_writes_the_ledger(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        real = render.Drawer
+        render.Drawer = FakeDrawer
+        md = (
+            "# A story\n## Script\n"
+            "### Beat 1 · hook\nPicture: a man at a table\nSound: soft accordion\nOne night he could not sleep. He sat down to write.\n\n"
+            "### Beat 2 · close\nPicture: a town by a river\nSound: silence\nThe town was small. The river was wide.\n"
+        )
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                job = root / "output" / "v20261220-sound1"
+                job.mkdir(parents=True)
+                (root / "music").mkdir()
+                run = lambda *a: subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *a], check=True)
+                run("-f", "lavfi", "-i", "sine=f=330:d=3", "-c:a", "aac", str(root / "music" / "bed.m4a"))
+                run("-f", "lavfi", "-i", "sine=f=880:d=2", "-c:a", "aac", str(root / "music" / "motif.m4a"))
+                (job / "script.md").write_text(md)
+                (job / "sound.json").write_text(json.dumps({
+                    "bed": {"track": "music/bed.m4a", "volume": 0.25},
+                    "beats": [{"beat": 1, "bed": True, "cue": {"track": "music/motif.m4a", "at": "after", "volume": 0.6}},
+                              {"beat": 2, "bed": False, "cue": None}]}))
+                args = [str(job), "--ollama", url, "--scene-words", "25", "--quality", "low", "--no-vision-check"]
+                render.main(args)
+                work = job / "local"
+                wavs = sum(render.wav_seconds(p) for p in sorted(work.glob("scene_*.wav")))
+                dur = render.audio_seconds(work / "video.mp4")
+                self.assertAlmostEqual(dur, wavs + 2.0, delta=1.0, msg="the motif's 2 s pause after beat 1")
+                ledger = json.loads((work / "sounds.json").read_text())
+                self.assertEqual([(s["file"], s["use"]) for s in ledger["sounds"]], [("music/bed.m4a", "bed"), ("music/motif.m4a", "beat 1 after")])
+                self.assertEqual(ledger["sounds"][0]["beats"], [1])
         finally:
             render.Drawer = real
             server.shutdown()
