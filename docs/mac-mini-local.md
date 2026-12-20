@@ -327,6 +327,10 @@ The first scene recites the lines, then says the song and its composer while the
 ]
 ```
 
+**Characters, moments, lived-in details.** Before the drawings, gemma4 writes a cast: the people who come back in several scenes, each described once like an ordinary person (age, build, skin, hair, a mark or two, one slightly worn outfit; never "handsome"). Each scene lists who is in it, and the image model gets that description right after the person's name, so the same face and clothes come back and each person keeps their role. Drawings show a moment in the middle of an action rather than a pose, with one or two small lived-in details of `render.setting` (for example `"the Colombian Caribbean coast (Valledupar, La Guajira, Barranquilla)"`). Any `render.motifs` object mentioned in a drawing is spelled out the same way.
+
+On the video page, **Characters** shows the cast: change a description and the scenes that person is in are drawn again on the next render. **New characters and drawings** writes a new cast and new descriptions for every scene and redraws them, keeping the narration (`render.py --redraw-prompts`).
+
 **Steady voice, names and numbers, polish.** On the Voice page:
 
 - **Seeds.** Each test shows its seed. "Keep this take" saves it in `render.clone.seed`, and every scene then starts from it: the voice stays the same through the video, and a re-render sounds the same (the same seed gives identical audio). "Try a new seed" hears another take.

@@ -1374,3 +1374,8 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .say-rows { display: grid; gap: 6px; }
 .say-row input { flex: 1 1 180px; }
 .grid-tight { display: grid; gap: 6px; }
+.cast-box { margin-top: 16px; }
+.cast-row { display: grid; grid-template-columns: minmax(120px, 180px) 1fr; gap: 4px 12px; align-items: start; }
+.cast-row .meta { grid-column: 1; }
+.cast-row textarea { grid-column: 2; grid-row: 1 / span 2; }
+@media (max-width: 640px) { .cast-row { grid-template-columns: 1fr; } .cast-row textarea { grid-column: 1; grid-row: auto; } }

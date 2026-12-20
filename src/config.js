@@ -69,6 +69,9 @@ export const DEFAULTS = {
     // How to draw recurring objects, so the image model gets them right, e.g.
     // "sombrero vueltiao: cream woven hat with black stripe bands".
     motifs: [],
+    // Where the stories happen, for small lived-in details in the drawings,
+    // e.g. "the Colombian Caribbean coast".
+    setting: null,
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {

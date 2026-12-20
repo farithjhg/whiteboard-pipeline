@@ -540,3 +540,36 @@ test('voice: keep the seed of a test take, a delivery hint, and how to say names
     await s.close();
   }
 });
+
+test('characters: edit how one looks, and only their scenes are drawn again', async () => {
+  const s = await setup({ stage: 'approved' });
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', cast: [{ name: 'the composer', look: 'thin, yellow shirt' }, { name: 'the singer', look: 'red dress' }],
+    scenes: [{ n: 1, narration: 'Uno.', drawing: 'a', cast: ['the composer'], check: { passed: true } }, { n: 2, narration: 'Dos.', drawing: 'b', cast: ['the singer'], check: { passed: true } }] }));
+  for (const n of [1, 2]) fs.writeFileSync(path.join(local, `scene_0${n}.png`), 'png');
+  try {
+    let r = await s.call('GET', `/api/jobs/${s.job.id}`);
+    assert.equal(r.json.local.cast.length, 2);
+    assert.deepEqual(r.json.local.scenes[0].cast, ['the composer']);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/cast`, { cast: [{ name: 'the composer', look: 'thin, yellow shirt, a frayed vueltiao' }, { name: 'the singer', look: 'red dress' }] });
+    assert.equal(r.status, 200, r.json?.error);
+    assert.equal(r.json.redrawn, 1);
+    assert.ok(!fs.existsSync(path.join(local, 'scene_01.png')), 'the composer\'s scene is redrawn');
+    assert.ok(fs.existsSync(path.join(local, 'scene_02.png')), 'the singer\'s is kept');
+    assert.equal(r.json.local.cast[0].look, 'thin, yellow shirt, a frayed vueltiao');
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/cast`, { cast: 'x' })).status, 400);
+  } finally {
+    await s.close();
+  }
+});
+
+test('render: setting and "New characters and drawings" reach render.py', async () => {
+  const { renderCommand } = await import('../src/ui/server.js');
+  const cfg = makeCfg('/ch', { render: { engine: 'local', python: '/py', look: 'color', setting: 'the Colombian Caribbean coast' } });
+  const args = renderCommand(cfg, 'v1', { redraw: true })[1];
+  const i = args.indexOf('--setting');
+  assert.equal(args[i + 1], 'the Colombian Caribbean coast');
+  assert.ok(args.includes('--redraw-prompts'));
+  assert.ok(!renderCommand(cfg, 'v1')[1].includes('--redraw-prompts'));
+});

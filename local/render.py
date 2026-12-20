@@ -65,7 +65,8 @@ DRAWINGS_SCHEMA = {
             "items": {
                 "type": "object",
                 "required": ["index", "drawing"],
-                "properties": {"index": {"type": "integer"}, "drawing": {"type": "string"}},
+                "properties": {"index": {"type": "integer"}, "drawing": {"type": "string"},
+                               "cast": {"type": "array", "items": {"type": "string"}}},
             },
         }
     },
@@ -374,8 +375,51 @@ class Ollama:
             pass
 
 
+CAST_SCHEMA = {
+    "type": "object",
+    "required": ["characters"],
+    "properties": {
+        "characters": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "look"],
+                "properties": {"name": {"type": "string"}, "look": {"type": "string"}},
+            },
+        }
+    },
+}
+
+
+def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str = "sketch",
+               setting: str | None = None) -> list[dict]:
+    """The people who come back in several scenes, each described once, the
+    same way every time, so the image model draws the same person."""
+    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+    color = ("Name the colors of skin, hair and each piece of clothing. " if look == "color"
+             else "Do not mention colors. ")
+    prompt = (
+        f'CAST LIST for a hand-drawn explainer video titled "{title}"'
+        f"{f', set in {setting}' if setting else ''}.\n\nNarration, split into {len(scenes)} scenes:\n{numbered}\n\n"
+        "List the people who appear in more than one scene (at most 5), men and women, named or not (the "
+        "young woman he leaves behind counts). Give each a short English name "
+        "for reference (\"the composer\", \"the young singer\") and describe how to draw them in one or two "
+        "sentences, the same way every time: age, build, skin, hair, one or two specific marks (a thin "
+        "moustache, a gap in the teeth, glasses), and one ordinary, slightly worn outfit (a faded shirt "
+        f"with a missing button, a frayed hat). {color}Describe them like ordinary people you would sit "
+        "next to on a bus, never as beautiful, handsome or model-like. Real people from the story are drawn "
+        "as simple cartoon characters, not as likenesses. Return an empty list if nobody recurs."
+    )
+    out = ol.chat_json(model, [{"role": "user", "content": prompt}], CAST_SCHEMA)
+    cast = [{"name": c["name"].strip(), "look": c["look"].strip()} for c in out.get("characters", [])
+            if c.get("name", "").strip() and c.get("look", "").strip()]
+    return cast[:5]
+
+
 def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
-                   look: str = "sketch", motifs: list[str] | None = None) -> list[str]:
+                   look: str = "sketch", motifs: list[str] | None = None,
+                   cast: list[dict] | None = None, setting: str | None = None) -> list[dict]:
+    """One drawing per scene: {"drawing": str, "cast": [names of cast members in it]}."""
     numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
     if look == "color":
         how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
@@ -386,22 +430,61 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     if motifs:
         how += ("Whenever one of these appears, draw it exactly as described here:\n"
                 + "\n".join(f"- {m}" for m in motifs) + "\n")
+    if cast:
+        how += ("These characters recur. Refer to them by these names only, without describing their looks "
+                "again (that is added for you), and list in \"cast\" the names of the ones in each scene:\n"
+                + "\n".join(f"- {c['name']}" for c in cast) + "\n")
+    place = setting or "the place and culture of the story"
     prompt = (
         f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
         "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
-        "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
-        f"scenes. Write every description in English, whatever the narration's language. {how}"
+        "arrangement, in one to three sentences. Show a moment that is happening, caught in the middle of an "
+        "action (he scratches out a line and stares at the page), never people posing or presenting to the "
+        "viewer. Where it fits, add one or two small, specific, lived-in details of "
+        f"{place} (a worn object, something left on a table), never a full background. Keep recurring "
+        f"characters and motifs the same across scenes. Write every description in English, whatever the "
+        f"narration's language. {how}"
         "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "
         f"or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
     )
+    names = {c["name"].lower(): c["name"] for c in cast or []}
     for _ in range(2):
         out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA)
-        items = {int(x["index"]): x["drawing"].strip() for x in out.get("scenes", []) if x.get("drawing", "").strip()}
+        items = {}
+        for x in out.get("scenes", []):
+            d = x.get("drawing", "").strip()
+            if not d:
+                continue
+            listed = [names[n.strip().lower()] for n in x.get("cast") or [] if n.strip().lower() in names]
+            # Also catch a name used in the text but left off the list.
+            listed += [n for k, n in names.items() if k in d.lower() and n not in listed]
+            items[int(x["index"])] = {"drawing": d, "cast": listed}
         if all(i + 1 in items for i in range(len(scenes))):
             return [items[i + 1] for i in range(len(scenes))]
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
+
+
+def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | None = None) -> str:
+    """What the image model gets: the drawing, with each character's looks
+    right after their name (so they stay tied to what that person does), how
+    any listed motif looks, and the style."""
+    text = sc["drawing"]
+    extra = []
+    for c in cast:
+        if c["name"] not in (sc.get("cast") or []):
+            continue
+        hit = re.search(re.escape(c["name"]), text, re.IGNORECASE)
+        if hit:
+            text = f"{text[:hit.end()]} ({c['look'].rstrip('.')}){text[hit.end():]}"
+        else:
+            extra.append(f"{c['name'][0].upper() + c['name'][1:]}: {c['look']}")
+    for m in motifs or []:
+        key, _, look = m.partition(":")
+        if look.strip() and key.strip() and re.search(rf"\b{re.escape(key.strip())}", text, re.IGNORECASE):
+            extra.append(f"The {key.strip()} is {look.strip().rstrip('.')}.")
+    return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 
 def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str, look: str = "sketch") -> dict:
@@ -507,6 +590,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
     ap.add_argument("--steps", type=int, default=9)
     ap.add_argument("--look", default="sketch", choices=sorted(LOOKS), help="sketch: black marker line art; color: ink outlines with flat marker colour")
+    ap.add_argument("--redraw-prompts", action="store_true", help="write a new cast and drawing descriptions for every scene (their drawings are redone; voices are kept)")
+    ap.add_argument("--setting", default=None, help="where the stories happen, for lived-in details, e.g. \"the Colombian Caribbean coast\"")
     ap.add_argument("--motif", action="append", default=[], help="how to draw a recurring object, e.g. \"button accordion: round buttons, no piano keys\"; repeatable")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
@@ -534,21 +619,43 @@ def main(argv: list[str] | None = None) -> None:
     if opening:
         scenes = [opening_narration(opening, a.lang)] + scenes
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+    if manifest and a.redraw_prompts:
+        # New cast and drawing descriptions for every scene; voices are kept.
+        print("Rewriting the cast and every drawing description (--redraw-prompts)...")
+        body_idx = [i for i, sc in enumerate(manifest["scenes"]) if not sc.get("opening")]
+        body = [manifest["scenes"][i]["narration"] for i in body_idx]
+        cast = write_cast(ol, a.model, script["title"], body, a.look, a.setting)
+        for c in cast:
+            print(f"  {c['name']}: {c['look']}")
+        new = write_drawings(ol, a.model, script["title"], script["visual"], body, a.look, a.motif, cast, a.setting)
+        manifest["cast"] = cast
+        for i, d in zip(body_idx, new):
+            sc = manifest["scenes"][i]
+            sc.update(drawing=d["drawing"], cast=d["cast"], check=None)
+            (work / f"scene_{sc['n']:02d}.png").unlink(missing_ok=True)
+        (work / "scenes.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
         old = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
+        # An existing cast is kept (and may have been edited by hand).
+        cast = manifest.get("cast") if manifest and "cast" in manifest else None
         new_body = [s for i, s in enumerate(scenes) if s not in old and not (opening and i == 0)]
         fresh = {}
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
-            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif)))
-        manifest = {"title": script["title"], "scenes": []}
+            if cast is None:
+                print("Writing the cast: who recurs and how they look...")
+                cast = write_cast(ol, a.model, script["title"], [s for i, s in enumerate(scenes) if not (opening and i == 0)], a.look, a.setting)
+                for c in cast:
+                    print(f"  {c['name']}: {c['look']}")
+            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif, cast, a.setting)))
+        manifest = {"title": script["title"], "cast": cast or [], "scenes": []}
         for i, s in enumerate(scenes):
             if s in old:  # unchanged narration: keep its drawing, voice and check
                 sc = {k: v for k, v in old[s].items() if k != "opening"}
             elif opening and i == 0:
                 sc = {"narration": s, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
             else:
-                sc = {"narration": s, "drawing": fresh[s], "seed": a.seed + i * 100, "check": None}
+                sc = {"narration": s, "drawing": fresh[s]["drawing"], "cast": fresh[s]["cast"], "seed": a.seed + i * 100, "check": None}
             sc["was"] = sc.get("n")
             sc["n"] = i + 1
             if opening and i == 0:
@@ -589,7 +696,7 @@ def main(argv: list[str] | None = None) -> None:
             png = work / f"scene_{sc['n']:02d}.png"
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + attempt - 1
-                drawer.draw(f"{sc['drawing']}\n\n{LOOKS[a.look]}", seed, png)
+                drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
                 ok, why = pixel_check(png)
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
