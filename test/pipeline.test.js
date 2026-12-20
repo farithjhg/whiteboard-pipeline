@@ -145,7 +145,7 @@ test('review.required false approves without a person, and says so', async () =>
 test('reject only drops ideas and scripts', () => {
   const ctx = makeCtx(tmpDir());
   const j = approvedJob(ctx);
-  assert.throws(() => P.reject(ctx, j.id), /only ideas and scripts/);
+  assert.throws(() => P.reject(ctx, j.id), /only ideas, briefs and scripts/);
   const k = ctx.store.create({});
   assert.equal(P.reject(ctx, k.id, 'off-topic').stage, 'rejected');
 });

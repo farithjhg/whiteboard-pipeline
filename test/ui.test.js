@@ -540,3 +540,40 @@ test('voice: keep the seed of a test take, a delivery hint, and how to say names
     await s.close();
   }
 });
+
+test('story format: the brief action, its page data and saving brief.md', async () => {
+  const brief = {
+    subject: 'Una canción', summary: 's', open_questions: [],
+    facts: [{ text: 'Un hecho', confidence: 'high', disputed: false }, { text: 'Otro hecho', confidence: 'low', disputed: false }],
+  };
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ model: 'gemma4:31b', message: { content: JSON.stringify(brief) }, done_reason: 'stop' }) });
+  const s = await setup({ fetchImpl, stage: 'idea' });
+  s.cfg.script.format = 'story';
+  try {
+    const state = await s.call('GET', '/api/state');
+    assert.equal(state.json.config.format, 'story');
+    assert.ok(state.json.actions.brief);
+
+    const r = await s.call('POST', '/api/run', { action: 'brief', id: s.job.id });
+    assert.equal(r.status, 202);
+    const t = await s.waitTask(r.json.id);
+    assert.equal(t.status, 'done', t.error);
+    assert.equal(s.store.get(s.job.id).stage, 'briefed');
+    assert.equal((await s.call('GET', '/api/state')).json.jobs[0].facts, 2);
+
+    let d = (await s.call('GET', `/api/jobs/${s.job.id}`)).json;
+    assert.match(d.briefMd, /- \[ \] F1 · Un hecho/);
+    assert.equal(d.brief.facts.length, 2);
+    assert.match(d.briefProblems[0], /2 fact\(s\) not ticked/);
+
+    const ticked = d.briefMd.replaceAll('- [ ]', '- [x]');
+    const put = await s.call('PUT', `/api/jobs/${s.job.id}/brief`, { markdown: ticked });
+    assert.equal(put.status, 200);
+    assert.deepEqual(put.json.briefProblems, []);
+    assert.equal(fs.readFileSync(path.join(s.cfg.paths.output, s.job.id, 'brief.md'), 'utf8'), ticked);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/brief`, { markdown: '# no facts section' })).status, 400);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/script`, { markdown: ticked })).status, 409, 'a brief is not a script');
+  } finally {
+    await s.close();
+  }
+});

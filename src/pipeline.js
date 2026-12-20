@@ -3,7 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas } from './research.js';
-import { writeScript, estimateMinutes } from './scriptwriter.js';
+import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
+import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { cleanMetadata, videoResource } from './youtube.js';
 
@@ -34,25 +35,87 @@ export async function research(ctx, queries) {
 
 // ---- scripts ----
 
-export async function draft(ctx, { ids, top = 1 } = {}) {
+// ---- fact briefs (script.format "story") ----
+
+const briefFile = (cfg, id) => path.join(cfg.paths.output, id, 'brief.md');
+
+export function readBrief(cfg, id) {
+  const file = briefFile(cfg, id);
+  if (!fs.existsSync(file)) throw new Error(`${id} has no brief.md; run: wbp brief ${id}`);
+  return briefFromMarkdown(fs.readFileSync(file, 'utf8'));
+}
+
+const byScore = (a, b) => (b.research?.score ?? 0) - (a.research?.score ?? 0);
+
+export async function brief(ctx, { ids, top = 1 } = {}) {
   const { cfg, store, log } = ctx;
-  const ideas = ids?.length
-    ? ids.map((id) => store.get(id))
-    : store.inStage('idea').sort((a, b) => (b.research?.score ?? 0) - (a.research?.score ?? 0)).slice(0, top);
+  const ideas = ids?.length ? ids.map((id) => store.get(id)) : store.inStage('idea').sort(byScore).slice(0, top);
   const done = [];
   for (const idea of ideas) {
     if (idea.stage !== 'idea') throw new Error(`${idea.id} is ${idea.stage}, not an idea`);
-    const avoidTitles = store.all().map((j) => j.script?.title).filter(Boolean);
-    log(`Writing a script for ${idea.id}: inspired by "${idea.source.title}"`);
+    log(`Writing the fact brief for ${idea.id}: "${idea.idea?.subject ?? idea.source?.title}"`);
     let res;
     try {
-      res = await writeScript({
-        idea,
-        cfg,
-        avoidTitles,
-        fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch,
-        log,
+      res = await writeBrief({ idea, cfg, fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch });
+    } catch (err) {
+      store.fail(idea.id, 'brief', err);
+      log(`  failed: ${err.message}`);
+      continue;
+    }
+    const file = briefFile(cfg, idea.id);
+    jobDir(cfg, idea.id);
+    fs.writeFileSync(file, briefToMarkdown(idea, res.brief));
+    const job = store.update(idea.id, { stage: 'briefed', briefMeta: { facts: res.brief.facts.length, model: res.model, usage: res.usage } });
+    log(`  ${res.brief.facts.length} facts to check -> ${path.relative(cfg.paths.root, file)}`);
+    done.push(job);
+  }
+  return done;
+}
+
+// ---- scripts ----
+
+export async function draft(ctx, { ids, top = 1 } = {}) {
+  const { cfg, store, log } = ctx;
+  const story = cfg.script.format === 'story';
+  if (!story && cfg.script.format !== 'explainer') throw new Error(`script.format must be "story" or "explainer", not "${cfg.script.format}"`);
+  const from = story ? 'briefed' : 'idea';
+  let ideas;
+  if (ids?.length) ideas = ids.map((id) => store.get(id));
+  else {
+    // Only briefs a person has finished checking are ready for a story.
+    ideas = store.inStage(from).sort(byScore);
+    if (story) {
+      ideas = ideas.filter((j) => {
+        try {
+          return !briefProblems(readBrief(cfg, j.id), cfg.story).length;
+        } catch {
+          return false;
+        }
       });
+      if (!ideas.length) log('No checked briefs yet: tick every fact in output/<id>/brief.md first');
+    }
+    ideas = ideas.slice(0, top);
+  }
+  const done = [];
+  for (const idea of ideas) {
+    if (idea.stage !== from) {
+      throw new Error(story && idea.stage === 'idea' ? `${idea.id} has no checked facts yet; run: wbp brief ${idea.id}` : `${idea.id} is ${idea.stage}, not ${story ? 'briefed' : 'an idea'}`);
+    }
+    let checked;
+    if (story) {
+      const file = briefFile(cfg, idea.id);
+      const md = fs.readFileSync(file, 'utf8');
+      checked = briefFromMarkdown(md);
+      const problems = briefProblems(checked, cfg.story);
+      if (problems.length) throw new Error(`${path.relative(cfg.paths.root, file)}: ${problems.join('; ')}`);
+      fs.writeFileSync(file, numberFacts(md)); // fact ids stay fixed from here on
+    }
+    const avoidTitles = store.all().map((j) => j.script?.title).filter(Boolean);
+    log(`Writing a ${story ? 'story' : 'script'} for ${idea.id}: ${story ? `"${checked.subject}", from ${checked.facts.length} checked facts` : `inspired by "${idea.source.title}"`}`);
+    let res;
+    try {
+      const args = { idea, cfg, avoidTitles, fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch, log };
+      res = story ? await writeStory({ ...args, brief: checked }) : await writeScript(args);
     } catch (err) {
       store.fail(idea.id, 'script', err);
       log(`  failed: ${err.message}`);
@@ -60,11 +123,11 @@ export async function draft(ctx, { ids, top = 1 } = {}) {
     }
     let job = store.update(
       idea.id,
-      { stage: 'scripted', script: res.script, scriptMeta: { words: res.words, model: res.model, usage: res.usage } },
+      { stage: 'scripted', script: res.script, scriptMeta: { words: res.words, model: res.model, usage: res.usage, ...(res.arc ? { arc: res.arc } : {}) } },
     );
     const file = path.join(jobDir(cfg, job.id), 'script.md');
     fs.writeFileSync(file, toMarkdown(job));
-    log(`  ${res.words} words by ${res.model} -> ${path.relative(cfg.paths.root, file)}`);
+    log(`  ${res.words} words${res.script.beats ? ` in ${res.script.beats.length} beats` : ''} by ${res.model} -> ${path.relative(cfg.paths.root, file)}`);
     if (!cfg.review.required) {
       job = store.update(job.id, { stage: 'approved', approvedBy: 'auto' }, 'review.required is false');
       log('  approved without review (review.required is false)');
@@ -72,6 +135,18 @@ export async function draft(ctx, { ids, top = 1 } = {}) {
     done.push(job);
   }
   return done;
+}
+
+// A story's beats may only name facts that are ticked in its brief.
+export function beatFactProblems(cfg, id, beats) {
+  if (!beats?.length || !fs.existsSync(briefFile(cfg, id))) return [];
+  const ticked = new Set(readBrief(cfg, id).facts.filter((f) => f.done).map((f) => f.id));
+  const out = [];
+  beats.forEach((b, i) => {
+    const bad = b.facts.filter((f) => !ticked.has(f));
+    if (bad.length) out.push(`beat ${i + 1} (${b.kind}) uses ${bad.join(', ')}, which brief.md does not have ticked`);
+  });
+  return out;
 }
 
 export function approve(ctx, id, { force = false } = {}) {
@@ -88,6 +163,8 @@ export function approve(ctx, id, { force = false } = {}) {
   if (!parsed.script) throw new Error(`The "## Script" section of ${path.relative(cfg.paths.root, file)} is empty`);
   const opening = openingProblems(parsed.opening);
   if (opening.length) throw new Error(`${path.relative(cfg.paths.root, file)}: ${opening.join('; ')}.`);
+  const facts = beatFactProblems(cfg, id, parsed.beats);
+  if (facts.length) throw new Error(`${path.relative(cfg.paths.root, file)}: ${facts.join('; ')}. Tick the fact in brief.md, or take it out of the beat.`);
   const minutes = estimateMinutes(parsed.script, cfg.script.wordsPerMinute);
   const { unchecked, ...script } = parsed;
   const updated = store.update(id, { stage: 'approved', script, approvedBy: 'person', approvedAt: new Date(ctx.now()).toISOString() });
@@ -97,7 +174,7 @@ export function approve(ctx, id, { force = false } = {}) {
 
 export function reject(ctx, id, reason = '') {
   const job = ctx.store.get(id);
-  if (!['idea', 'scripted'].includes(job.stage)) throw new Error(`${id} is ${job.stage}; only ideas and scripts can be rejected`);
+  if (!['idea', 'briefed', 'scripted'].includes(job.stage)) throw new Error(`${id} is ${job.stage}; only ideas, briefs and scripts can be rejected`);
   return ctx.store.update(id, { stage: 'rejected', rejectReason: reason }, reason || 'rejected');
 }
 
@@ -197,7 +274,8 @@ export function retry(ctx, id) {
   const { store } = ctx;
   const job = store.get(id);
   if (job.stage !== 'failed') throw new Error(`${id} is ${job.stage}, not failed`);
-  const back = { script: 'idea', render: 'approved', upload: 'rendered' }[job.failedStage];
+  const hasBrief = fs.existsSync(briefFile(ctx.cfg, id));
+  const back = { brief: 'idea', script: hasBrief ? 'briefed' : 'idea', render: 'approved', upload: 'rendered' }[job.failedStage];
   if (!back) throw new Error(`Don't know how to retry stage ${job.failedStage}`);
   return store.update(id, { stage: back, lastError: null }, 'retry');
 }

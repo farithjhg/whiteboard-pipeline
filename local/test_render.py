@@ -190,6 +190,61 @@ class VoiceWindow(unittest.TestCase):
         self.assertEqual(voice_prep.pick_window([]), (0, 0))
 
 
+class Beats(unittest.TestCase):
+    MD = (
+        "# T\n## Opening\nSong: La canción\nComposer: Alguien\n> primera línea\n\n"
+        "## Script\n"
+        "### Beat 1 · hook\nFacts: F1\nPicture: a man at a table\nSound: one accordion phrase\n"
+        "Una noche. Nadie sabía nada.\n\n"
+        "### Beat 2 · setting\nFacts: -\nPicture: a town by a river\nSound: none\n"
+        + " ".join(f"Frase número {i}." for i in range(1, 16)) + "\n"
+    )
+
+    def test_beats_are_read_and_their_narration_is_the_script(self):
+        s = render.read_script_md(self.MD)
+        self.assertEqual([b["kind"] for b in s["beats"]], ["hook", "setting"])
+        self.assertEqual(s["beats"][0]["picture"], "a man at a table")
+        self.assertEqual(s["beats"][1]["sound"], "")
+        self.assertTrue(s["script"].startswith("Una noche. Nadie sabía nada.\n\nFrase número 1."))
+        self.assertNotIn("Picture", s["script"])
+        self.assertIsNone(render.read_script_md("# T\n## Script\nHola.")["beats"])
+        with self.assertRaises(SystemExit):
+            render.parse_beats("suelto\n### Beat 1 · hook\nTexto")
+
+    def test_scenes_follow_beats_and_the_verse_comes_after_the_hook(self):
+        plan = render.plan_scenes(render.read_script_md(self.MD), target_words=12, lang="es")
+        self.assertEqual(plan[0]["kind"], "hook")
+        self.assertEqual(plan[0]["picture"], "a man at a table")
+        self.assertIn("opening", plan[1])
+        self.assertTrue(plan[1]["narration"].endswith("La canción, de Alguien."))
+        rest = plan[2:]
+        self.assertGreater(len(rest), 1, "a long beat is split into several scenes")
+        self.assertTrue(all(sc["beat"] == 2 and sc["picture"] == "a town by a river" for sc in rest))
+        spoken = " ".join(sc["narration"] for sc in plan if "opening" not in sc)
+        self.assertEqual(spoken.split(), render.read_script_md(self.MD)["script"].split(), "every word is spoken once, in order")
+
+    def test_without_a_hook_or_beats_the_verse_comes_first(self):
+        md = self.MD.replace("Beat 1 · hook", "Beat 1 · setting")
+        self.assertIn("opening", render.plan_scenes(render.read_script_md(md), 12, "es")[0])
+        plain = "# T\n## Opening\nSong: S\nComposer: C\n> l\n## Script\nUna frase. Otra frase."
+        plan = render.plan_scenes(render.read_script_md(plain), 12, "es")
+        self.assertIn("opening", plan[0])
+        self.assertNotIn("beat", plan[1])
+
+    def test_beat_pictures_reach_the_drawing_prompt(self):
+        class Recorder:
+            prompt = None
+
+            def chat_json(self, model, messages, schema):
+                Recorder.prompt = messages[0]["content"]
+                return {"scenes": [{"index": 1, "drawing": "d1"}, {"index": 2, "drawing": "d2"}]}
+
+        out = render.write_drawings(Recorder(), "m", "T", "", ["uno", "dos"], pictures=["a hat", ""])
+        self.assertEqual(out, ["d1", "d2"])
+        self.assertIn("1. uno\n   (the script's picture for this scene: a hat)", Recorder.prompt)
+        self.assertIn("2. dos\n", Recorder.prompt)
+
+
 class Opening(unittest.TestCase):
     """"## Opening": a short quote of the song, recited first and credited on the board."""
 
@@ -457,6 +512,10 @@ class DrawerSave(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
 class EndToEnd(unittest.TestCase):
+    def setUp(self):
+        FakeDrawer.seeds.clear()
+        FakeOllama.calls.clear()
+
     def test_render_then_rerun_skips_finished_work(self):
         try:
             import whiteboard_animator  # noqa: F401
@@ -501,6 +560,47 @@ class EndToEnd(unittest.TestCase):
                 render.main(args)
                 self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only the deleted scene is redrawn")
                 self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
+        finally:
+            render.Drawer = real
+            server.shutdown()
+
+    def test_a_story_in_beats_renders_and_a_changed_picture_redraws_only_its_beat(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        real = render.Drawer
+        render.Drawer = FakeDrawer
+        md = (
+            "# A story\n## Opening\nSong: The Song\nComposer: Someone\n> first line\n\n## Script\n"
+            "### Beat 1 · hook\nFacts: F1\nPicture: a man at a table\nSound: none\nOne night he could not sleep. He sat down to write.\n\n"
+            "### Beat 2 · setting\nFacts: -\nPicture: a town by a river\nSound: none\nThe town was small. The river was wide. Everyone knew everyone.\n"
+        )
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                job = Path(d) / "v20261220-beats1"
+                job.mkdir()
+                (job / "script.md").write_text(md)
+                args = [str(job), "--ollama", url, "--scene-words", "25", "--quality", "low", "--no-vision-check"]
+                render.main(args)
+                work = job / "local"
+                scenes = json.loads((work / "scenes.json").read_text())["scenes"]
+                self.assertEqual([sc.get("beat") for sc in scenes], [1, None, 2])
+                self.assertIn("opening", scenes[1])
+                self.assertEqual(scenes[2]["picture"], "a town by a river")
+                prompts = [c for c in FakeOllama.calls if c[1] == "/api/chat"]
+                self.assertIn("the script's picture for this scene: a man at a table", json.dumps(prompts[0][2]))
+                self.assertTrue((work / "video.mp4").exists())
+
+                FakeOllama.calls.clear()
+                drawn = len(FakeDrawer.seeds)
+                (job / "script.md").write_text(md.replace("a town by a river", "a river with a canoe"))
+                render.main(args)
+                self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only the changed beat's scene is redrawn")
+                self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "its words did not change, so no new voice")
         finally:
             render.Drawer = real
             server.shutdown()

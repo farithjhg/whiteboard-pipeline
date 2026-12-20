@@ -9,12 +9,12 @@ const MAX_HISTORY = 40;
 const TOOLS = [
   {
     name: 'list_jobs',
-    description: 'Every job in the pipeline with its id, stage, title and any error. Stages: idea, scripted (waiting for review), approved, rendered, uploaded, rejected, failed.',
+    description: 'Every job in the pipeline with its id, stage, title and any error. Stages: idea, briefed (a fact brief waiting for the person to check), scripted (waiting for review), approved, rendered, uploaded, rejected, failed.',
     parameters: { type: 'object', properties: {} },
   },
   {
     name: 'read_job',
-    description: 'One job: its stage, the full script.md the person edits, which claims are still unticked, and for a local render the drawing prompt and check result of every scene.',
+    description: 'One job: its stage, its fact brief (brief.md) and which facts are still unticked, the full script.md the person edits, which claims are still unticked, and for a local render the drawing prompt and check result of every scene.',
     parameters: { type: 'object', properties: { id: { type: 'string', description: 'Job id, like v20261218-250225' } }, required: ['id'] },
   },
   {
@@ -43,8 +43,9 @@ function systemPrompt(cfg, focusJob) {
 
 The pipeline, in order:
 1. research: find old popular videos in the niche (YouTube API) -> ideas
-2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
-3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)
+${cfg.script.format === 'story' ? `2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
+3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
+3. the person reads and edits the script and ticks every claim "- [x]" after checking it (Script page)`}
 4. approve: refuses while any claim is unticked -> "approved"
 5. render: local/render.py draws, voices and animates it on this Mac (10-40 minutes)
 6. the person watches the video, then attach -> "rendered"
@@ -53,7 +54,7 @@ The pipeline, in order:
 Rules:
 - Use the tools to look things up; never guess a job id, a stage or what a script says.
 - You cannot run actions. To offer one, call propose_action; the person decides. Say "I've put a button below" rather than claiming it ran.
-- Never tick claims or approve on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
+- Never tick facts or claims, or approve, on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
 - When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
 - For a render, read_job shows each scene's check. A scene that never passed is worth a look: suggest rewriting its "drawing" in scenes.json with fewer, simpler objects.
 - Be brief and plain. Short paragraphs, no headings.
@@ -71,6 +72,8 @@ function runTool(app, name, args, proposals) {
         id: d.job.id,
         stage: d.job.stage,
         inspiredBy: d.job.source?.title,
+        briefMd: d.briefMd,
+        uncheckedFacts: d.brief ? d.brief.facts.filter((f) => !f.done).map((f) => `${f.id} ${f.text}`) : null,
         scriptMd: d.scriptMd,
         uncheckedClaims: d.parsed?.unchecked ?? null,
         render: d.local && {

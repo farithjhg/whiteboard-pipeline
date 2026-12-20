@@ -76,7 +76,7 @@ function validate(out) {
 
 // Ollama's /api/chat with "format" set to a JSON schema constrains the reply
 // to that schema. Runs on your own machine.
-async function askOllama({ fetchImpl, s, prompt }) {
+export async function askOllama({ fetchImpl, s, prompt, system = SYSTEM, schema = SCRIPT_SCHEMA, temperature = s.ollamaTemperature }) {
   const url = `${s.ollamaUrl.replace(/\/$/, '')}/api/chat`;
   let res;
   try {
@@ -86,11 +86,11 @@ async function askOllama({ fetchImpl, s, prompt }) {
       body: JSON.stringify({
         model: s.ollamaModel,
         stream: false,
-        format: SCRIPT_SCHEMA,
+        format: schema,
         ...(s.ollamaThink === undefined ? {} : { think: s.ollamaThink }),
-        options: { num_ctx: s.ollamaNumCtx, temperature: s.ollamaTemperature },
+        options: { num_ctx: s.ollamaNumCtx, temperature },
         messages: [
-          { role: 'system', content: SYSTEM },
+          { role: 'system', content: system },
           { role: 'user', content: prompt },
         ],
       }),
@@ -110,6 +110,124 @@ async function askOllama({ fetchImpl, s, prompt }) {
     model: `ollama/${msg.model ?? s.ollamaModel}`,
     usage: { input_tokens: msg.prompt_eval_count ?? 0, output_tokens: msg.eval_count ?? 0 },
   };
+}
+
+// ---- stories: told in beats, from a checked fact brief ----
+
+export const STORY_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title', 'angle', 'beats', 'visual_instructions', 'description', 'tags', 'claims_to_verify'],
+  properties: {
+    title: { type: 'string', description: 'YouTube title, under 70 characters, accurate to the story' },
+    angle: { type: 'string', description: 'One sentence: the story this video tells' },
+    beats: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'facts', 'picture', 'sound', 'narration'],
+        properties: {
+          kind: { type: 'string', description: 'The beat of the arc this is, e.g. hook, setting, conflict' },
+          facts: { type: 'array', items: { type: 'string' }, description: 'Ids of the brief facts this beat uses, e.g. ["F2", "F5"]' },
+          picture: { type: 'string', description: 'In English: what the whiteboard drawing for this beat shows, concrete objects and people' },
+          sound: { type: 'string', description: 'In English: what the viewer hears besides the voice, e.g. "music drops out; one slow accordion phrase", or "none"' },
+          narration: { type: 'string', description: 'The words spoken in this beat, exactly as they should be said' },
+        },
+      },
+    },
+    visual_instructions: { type: 'string', description: 'Recurring characters and motifs across the drawings' },
+    description: { type: 'string', description: 'YouTube description, two or three short paragraphs' },
+    tags: { type: 'array', items: { type: 'string' } },
+    claims_to_verify: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Every specific claim in the narration that is NOT one of the brief facts; ideally none',
+    },
+  },
+};
+
+const STORY_SYSTEM = `You are a storyteller (a cuentero) for a whiteboard-animation YouTube channel. A drawing appears for each part of the story while a voice tells it, so you write for the ear: short sentences, concrete images, people with names and places with smells and sounds.
+
+Rules:
+- Tell a true story. Use only the facts you are given, by their ids. Do not add names, dates, places, numbers, quotes or anecdotes that are not in them. If something would make the story better but is not a fact, leave it out, or say plainly that it is not known.
+- You may describe feelings and scenes only as far as the facts support them, and say "dicen que" / "it is said" for anything disputed.
+- Follow the arc you are given, one beat per step, in that order. A beat may be short.
+- The hook comes first and must make a viewer stay without promising what the story does not deliver.
+- narration is spoken text only: no headings, stage directions, markdown, bracketed notes, emoji or URLs. No calls to like, subscribe or comment.
+- Never put a song's lyrics in the narration; the video quotes the song separately.
+- The title and description must describe the story honestly.`;
+
+export function arcFor(idea, cfg) {
+  const arcs = cfg.story.arcs;
+  const name = idea.research?.mode === 'untold' && arcs.song ? 'song' : cfg.story.defaultArc;
+  const arc = arcs[name];
+  if (!arc?.length) throw new Error(`No story arc "${name}" in story.arcs`);
+  return { name, arc };
+}
+
+export function storyPrompt({ idea, brief, cfg, avoidTitles = [], feedback }) {
+  const s = cfg.script;
+  const { target: words, max } = wordLimits(s);
+  const { arc } = arcFor(idea, cfg);
+  const facts = brief.facts.filter((f) => f.done);
+  const lines = [
+    `Subject: ${brief.subject}`,
+    ...(brief.summary ? [`What is known, in short: ${brief.summary}`] : []),
+    `Facts you may use (checked by a person):\n${facts.map((f) => `${f.id}: ${f.text}`).join('\n')}`,
+    ...(brief.openQuestions.length ? [`Not known; do not claim any of these:\n${brief.openQuestions.map((q) => `- ${q}`).join('\n')}`] : []),
+    ...(brief.notes ? [`Notes from the channel: ${brief.notes}`] : []),
+    `Arc, one beat each, in order:\n${arc.map((b, i) => `${i + 1}. ${b.kind}: ${b.purpose}`).join('\n')}`,
+    `Audience: ${s.audience}`,
+    `Channel voice: ${s.channelVoice}`,
+    `Language of the narration, title and description: ${s.language}`,
+    `Length: about ${words} words of narration in all beats together (${s.targetMinutes} minutes at ${s.wordsPerMinute} words per minute). Never go over ${max} words.`,
+  ];
+  if (avoidTitles.length) lines.push(`The channel already has these videos; do not repeat them:\n${avoidTitles.map((t) => `- ${t}`).join('\n')}`);
+  if (feedback) lines.push(`A previous draft had this problem; fix it: ${feedback}`);
+  return lines.join('\n\n');
+}
+
+// The narration of all beats, one paragraph each: what is spoken.
+export function beatsNarration(beats) {
+  return beats.map((b) => b.narration.trim()).filter(Boolean).join('\n\n');
+}
+
+function validateStory(out, brief) {
+  for (const key of STORY_SCHEMA.required) {
+    if (out[key] === undefined) throw new Error(`Story JSON is missing "${key}"`);
+  }
+  const beats = (out.beats ?? []).filter((b) => b.narration?.trim());
+  if (!beats.length) throw new Error('Story has no narration');
+  const known = new Set(brief.facts.filter((f) => f.done).map((f) => f.id));
+  for (const b of beats) b.facts = (b.facts ?? []).map((f) => String(f).trim().toUpperCase()).filter((f) => known.has(f));
+  return { ...out, beats };
+}
+
+export async function writeStory({ idea, brief, cfg, avoidTitles, fetchImpl = globalThis.fetch, log = () => {} }) {
+  const s = cfg.script;
+  const { max: maxWords, target } = wordLimits(s);
+  let feedback;
+  const usage = { input_tokens: 0, output_tokens: 0 };
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const prompt = storyPrompt({ idea, brief, cfg, avoidTitles, feedback });
+    const reply = await askOllama({ fetchImpl, s, prompt, system: STORY_SYSTEM, schema: STORY_SCHEMA });
+    usage.input_tokens += reply.usage.input_tokens;
+    usage.output_tokens += reply.usage.output_tokens;
+    let parsed;
+    try {
+      parsed = JSON.parse(reply.text);
+    } catch {
+      throw new Error(`${reply.model} returned text that is not JSON: ${reply.text.slice(0, 200)}`);
+    }
+    const out = validateStory(parsed, brief);
+    const script = { ...out, script: beatsNarration(out.beats) };
+    const words = wordCount(script.script);
+    if (words <= maxWords) return { script, words, model: reply.model, usage, arc: arcFor(idea, cfg).name };
+    feedback = `it was ${words} words; aim for ${target} and never exceed ${maxWords}.`;
+    log(`Draft ran long (${words} words); asking for a shorter one`);
+  }
+  throw new Error(`Story still over ${maxWords} words after a retry`);
 }
 
 export async function writeScript({ idea, cfg, avoidTitles, fetchImpl = globalThis.fetch, log = () => {} }) {

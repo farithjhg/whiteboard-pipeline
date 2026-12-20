@@ -29,7 +29,7 @@ npm install
 npm link              # optional: puts "wbp" on your PATH
 ollama pull gemma4:31b && ollama pull phonon
 mkdir ~/my-channel && cd ~/my-channel
-wbp init              # writes wbp.config.json and .env.example
+wbp init              # writes wbp.config.json, .env.example and channel.example.json
 cp .env.example .env  # then fill in the YouTube keys
 ```
 
@@ -73,6 +73,35 @@ Optional: drop a `thumbnail.jpg` or `thumbnail.png` (1280×720) into `output/<id
 ```
 
 Rendering stays a manual step, because someone has to watch each video before it is attached.
+
+## Story format: facts first, then a story in beats
+
+For a storytelling channel (the true story behind a song, a person, an event), set `"format": "story"` in `channel.json` or under `script` in `wbp.config.json`. Each idea then goes through a fact check before anything is written:
+
+```bash
+wbp brief --top 1            # the local model lists what it believes is documented -> output/<id>/brief.md
+# Open brief.md. Tick each fact once you have checked it ("- [x]") and put where after "source:".
+# Fix or delete the rest. Add facts you know as new "- [x]" lines.
+wbp draft <id>               # refuses while a fact is unticked; tells the story from the ticked facts only
+# Read output/<id>/script.md: the story, beat by beat. Edit freely.
+wbp approve <id>             # also refuses a beat that names a fact brief.md doesn't have ticked
+```
+
+The story follows an **arc**, one beat per step. Song ideas (`niche.mode: "untold"`) use the `song` arc: hook, setting, people, conflict, turn, the song's life, legacy, close. Other ideas use `story.defaultArc`. Arcs live in `story.arcs` (see `src/config.js`), and `channel.json` can add or replace them.
+
+In `script.md` each beat looks like this, and only the lines under it are spoken:
+
+```markdown
+### Beat 4 · conflict
+Facts: F2, F5
+Picture: a man alone at a table with a blank sheet and an accordion beside him
+Sound: music drops out; one slow accordion phrase
+Esa noche no podía dormir...
+```
+
+`local/render.py` turns each beat into one or more scenes, never mixing two beats in one drawing, and uses the beat's `Picture:` as the idea for its drawing. Change a beat's picture and only its scenes are redrawn; its voice is kept. The song's recited lines (`## Opening`) come right after the hook. `Sound:` is kept in `scenes.json` for the sound stage that comes next ([docs/pipeline-design.md](docs/pipeline-design.md)).
+
+**Channel profile.** `channel.json`, next to `wbp.config.json`, says who the channel is in one place: `language`, `languageCode`, `region`, `audience`, `voice` (how the narration sounds), `format`, `arc`, `arcs`, `look` and `motifs`. Its values win over the same settings in `wbp.config.json`. `wbp init` writes `channel.example.json` to start from.
 
 ## When something fails
 

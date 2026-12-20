@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fromMarkdown } from '../review.js';
+import { briefFromMarkdown, briefProblems } from '../brief.js';
 import { mediaInfo } from './media.js';
 
 // ---- what the page shows for one job ----
@@ -10,7 +11,17 @@ import { mediaInfo } from './media.js';
 export function jobDetail(cfg, job) {
   const dir = path.join(cfg.paths.output, job.id);
   const md = path.join(dir, 'script.md');
-  const out = { job, scriptMd: null, parsed: null, parseError: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
+  const out = { job, scriptMd: null, parsed: null, parseError: null, briefMd: null, brief: null, briefProblems: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
+  const briefFile = path.join(dir, 'brief.md');
+  if (fs.existsSync(briefFile)) {
+    out.briefMd = fs.readFileSync(briefFile, 'utf8');
+    try {
+      out.brief = briefFromMarkdown(out.briefMd);
+      out.briefProblems = briefProblems(out.brief, cfg.story);
+    } catch (err) {
+      out.parseError = err.message;
+    }
+  }
   if (fs.existsSync(md)) {
     out.scriptMd = fs.readFileSync(md, 'utf8');
     try {
@@ -39,6 +50,7 @@ export function jobDetail(cfg, job) {
 
 export const ACTIONS = {
   research: { label: 'Find topics', needsId: false },
+  brief: { label: 'Write fact brief', needsId: true },
   draft: { label: 'Write script', needsId: true },
   approve: { label: 'Approve script', needsId: true },
   reject: { label: 'Reject', needsId: true },

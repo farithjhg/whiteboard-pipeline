@@ -105,7 +105,67 @@ def read_script_md(text: str) -> dict:
     if "Script" not in sections:
         raise SystemExit('script.md has no "## Script" section')
     get = lambda k: "\n".join(sections.get(k, [])).strip()
-    return {"title": title, "script": get("Script"), "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+    beats = parse_beats(get("Script"))
+    narration = "\n\n".join(bt["narration"] for bt in beats) if beats else get("Script")
+    return {"title": title, "script": narration, "beats": beats, "visual": get("Visual instructions"), "opening": parse_opening(get("Opening"))}
+
+
+# ---------- beats: "### Beat N · kind" blocks in "## Script" (src/review.js) ----------
+
+BEAT_RE = re.compile(r"^###\s+Beat\s+\d+\s*(?:[·:.\-–—]\s*(.*?))?\s*$", re.I)
+FIELD_RE = re.compile(r"^(Facts|Picture|Sound):\s*(.*)$", re.I)
+
+
+def parse_beats(text: str) -> list[dict] | None:
+    """[{"kind", "picture", "sound", "narration"}], or None for a script without beats."""
+    if not any(BEAT_RE.match(l) for l in text.splitlines()):
+        return None
+    beats, cur = [], None
+    for line in text.splitlines():
+        m = BEAT_RE.match(line)
+        if m:
+            cur = {"kind": (m.group(1) or "").strip(), "picture": "", "sound": "", "lines": []}
+            beats.append(cur)
+            continue
+        if cur is None:
+            if line.strip():
+                raise SystemExit('Text before the first "### Beat" heading in "## Script"; move it into a beat')
+            continue
+        f = FIELD_RE.match(line)
+        if f and not any(l.strip() for l in cur["lines"]):
+            key, val = f.group(1).lower(), f.group(2).strip()
+            if key != "facts":
+                cur[key] = "" if val.lower() in ("none", "-") else val
+        else:
+            cur["lines"].append(line)
+    out = []
+    for bt in beats:
+        narration = "\n".join(bt.pop("lines")).strip()
+        if narration:
+            out.append({**bt, "narration": narration})
+    return out
+
+
+def plan_scenes(script: dict, target_words: int, lang: str) -> list[dict]:
+    """Every scene to make, in order: {"narration"} plus, from a beat, "beat",
+    "kind", "picture" and "sound", or "opening" for the recited verse.
+
+    A beat is split into scenes on its own, so a scene never spans two beats.
+    The verse comes right after the hook when the story starts with one,
+    otherwise first.
+    """
+    if script["beats"]:
+        scenes = [{"narration": chunk, "beat": i + 1, "kind": bt["kind"], "picture": bt["picture"], "sound": bt["sound"]}
+                  for i, bt in enumerate(script["beats"]) for chunk in split_scenes(bt["narration"], target_words)]
+    else:
+        scenes = [{"narration": chunk} for chunk in split_scenes(script["script"], target_words)]
+    o = script["opening"]
+    if o:
+        at = 0
+        if script["beats"] and script["beats"][0]["kind"].lower().startswith("hook"):
+            at = sum(1 for sc in scenes if sc.get("beat") == 1)
+        scenes.insert(at, {"narration": opening_narration(o, lang), "opening": {"song": o["song"], "composer": o["composer"]}})
+    return scenes
 
 
 # ---------- "## Opening": the song's first lines, recited ----------
@@ -198,7 +258,9 @@ def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
 def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
     """Renumber kept scenes' files ("was" -> "n") and delete everything else.
 
-    Each scene's "was" is its old number, or None for a new scene.
+    Each scene's "was" is its old number, or None for a new scene. A new
+    scene with "was_voice" (its words are unchanged, only its picture is new)
+    keeps that old scene's voice.
     """
     staged = {}
     for f in work.glob("scene_*.*"):
@@ -209,8 +271,10 @@ def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
             staged[(int(m.group(1)), m.group(2))] = tmp
     for sc in scenes:
         was = sc.pop("was", None)
+        voice = sc.pop("was_voice", None)  # same words, new picture: keep the voice
         for ext in ("png", "wav"):
-            src = staged.pop((was, ext), None) if was else None
+            old = was or (voice if ext == "wav" else None)
+            src = staged.pop((old, ext), None) if old else None
             if src:
                 src.rename(work / f"scene_{sc['n']:02d}.{ext}")
     for tmp in work.glob("_old_scene_*"):
@@ -375,8 +439,11 @@ class Ollama:
 
 
 def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
-                   look: str = "sketch", motifs: list[str] | None = None) -> list[str]:
-    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(scenes))
+                   look: str = "sketch", motifs: list[str] | None = None, pictures: list[str] | None = None) -> list[str]:
+    """One drawing description per scene. `pictures` are the story beats'
+    "Picture:" lines, the writer's own idea for each scene, where there is one."""
+    hint = lambda i: f"\n   (the script's picture for this scene: {pictures[i]})" if pictures and pictures[i] else ""
+    numbered = "\n".join(f"{i + 1}. {s}{hint(i)}" for i, s in enumerate(scenes))
     if look == "color":
         how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
                "a yellow shirt), so the scene reads at a glance. People are expressive cartoon characters with "
@@ -390,7 +457,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
-        "while it is spoken. Describe concrete objects, people (as simple figures), arrows and their "
+        "while it is spoken. Where the script gives a picture for a scene, draw that, made concrete. "
+        "Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Keep recurring characters and motifs the same across "
         f"scenes. Write every description in English, whatever the narration's language. {how}"
         "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "
@@ -528,36 +596,42 @@ def main(argv: list[str] | None = None) -> None:
     ol = Ollama(a.ollama)
     t0 = time.time()
 
-    # 1-2. Scenes and drawing prompts (kept if the narration has not changed).
-    scenes = split_scenes(script["script"], a.scene_words)
-    opening = script["opening"]
-    if opening:
-        scenes = [opening_narration(opening, a.lang)] + scenes
+    # 1-2. Scenes and drawing prompts. A scene whose narration and picture
+    # are unchanged keeps its drawing, voice and check.
+    planned = plan_scenes(script, a.scene_words, a.lang)
+    key = lambda sc: (sc["narration"], sc.get("picture", ""))
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
-    if not manifest or [s["narration"] for s in manifest["scenes"]] != scenes:
-        old = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
-        new_body = [s for i, s in enumerate(scenes) if s not in old and not (opening and i == 0)]
+    if not manifest or [key(sc) for sc in manifest["scenes"]] != [key(sc) for sc in planned]:
+        old = {key(sc): sc for sc in (manifest or {}).get("scenes", [])}
+        old_words = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
+        new_body = [sc for sc in planned if key(sc) not in old and not sc.get("opening")]
         fresh = {}
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
-            fresh = dict(zip(new_body, write_drawings(ol, a.model, script["title"], script["visual"], new_body, a.look, a.motif)))
+            drawings = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in new_body],
+                                      a.look, a.motif, [sc.get("picture", "") for sc in new_body])
+            fresh = {key(sc): d for sc, d in zip(new_body, drawings)}
         manifest = {"title": script["title"], "scenes": []}
-        for i, s in enumerate(scenes):
-            if s in old:  # unchanged narration: keep its drawing, voice and check
-                sc = {k: v for k, v in old[s].items() if k != "opening"}
-            elif opening and i == 0:
-                sc = {"narration": s, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
+        for i, p in enumerate(planned):
+            spec = {k: v for k, v in p.items() if k != "opening"}
+            if key(p) in old:
+                sc = {k: v for k, v in old[key(p)].items() if k != "opening"}
+                sc.update(spec)
+            elif p.get("opening"):
+                sc = {**spec, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
             else:
-                sc = {"narration": s, "drawing": fresh[s], "seed": a.seed + i * 100, "check": None}
+                sc = {**spec, "drawing": fresh[key(p)], "seed": a.seed + i * 100, "check": None}
+                if p["narration"] in old_words:
+                    sc["was_voice"] = old_words[p["narration"]]["n"]
             sc["was"] = sc.get("n")
             sc["n"] = i + 1
-            if opening and i == 0:
-                sc["opening"] = {"song": opening["song"], "composer": opening["composer"]}
+            if p.get("opening"):
+                sc["opening"] = p["opening"]
             manifest["scenes"].append(sc)
         reuse_scene_files(work, manifest["scenes"])
         kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
         if kept:
-            print(f"Kept {kept} unchanged scenes; making {len(scenes) - kept} new ones")
+            print(f"Kept {kept} unchanged scenes; making {len(planned) - kept} new ones")
     save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     save()
 

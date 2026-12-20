@@ -1,6 +1,6 @@
 # Pipeline design: from niche to finished story video
 
-Status: proposal, December 2026. Written for the vallenato channel, but nothing in it is specific to one genre.
+Status: phase 1 is built (December 2026): the channel profile, the fact brief, stories in beats, and scenes from beats. Phases 2 to 4 are proposals. Written for the vallenato channel, but nothing in it is specific to one genre.
 
 ## Why a new design
 
@@ -175,6 +175,17 @@ output/<id>/local/                stage 5, as today
 ```
 
 Existing jobs keep working: a `script.md` job is treated as a story with one beat per ~30 words and no brief, and `## Opening` becomes its verse beat.
+
+## What phase 1 built, and where it differs from the plan above
+
+- **`channel.json`** is read next to `wbp.config.json` and wins over it for the settings it names. Arcs, look and motifs live there.
+- **`brief.md`** (`wbp brief`, stage `briefed`): facts get ids (`F1`, `F2`…) that stay fixed once drafting starts. `wbp draft` refuses while a fact is unticked and sends only ticked facts, plus the open questions as things not to claim. `story.requireSources` also asks for a source on every ticked fact.
+- **The story stays in `script.md`**, not a new `story.md`: the beats are `### Beat N · kind` blocks inside `## Script`, with `Facts:`, `Picture:` and `Sound:` lines. That keeps the UI editor, approve, upload, the opening verse and the renderer working on one file. A script without beat headings is still an explainer script, so old jobs are unchanged.
+- **`claims_to_verify` remains**, for any claim in the narration that is not a brief fact. Ideally it is empty.
+- **Approve** also refuses a beat that names a fact the brief does not have ticked.
+- **Render**: each beat becomes its own scenes, its `Picture:` guides the drawing, and the verse comes after the hook. A changed picture redraws only that beat and keeps its voice. `Sound:` is stored in `scenes.json` but not used yet; that is phase 2.
+- **`script.format`** chooses the flow: `"explainer"` (the default, as before) or `"story"`.
+- **Stages**: phase 1 adds `briefed` between `idea` and the existing `scripted`; `storied` and `sounded` above are not built.
 
 ## Build order
 

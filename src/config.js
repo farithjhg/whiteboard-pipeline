@@ -43,6 +43,46 @@ export const DEFAULTS = {
     wordsPerMinute: 150,
     // A draft longer than targetMinutes x this is sent back once to be cut.
     maxLengthRatio: 1.15,
+    // "explainer": idea -> script, claims ticked at the end (the original flow).
+    // "story": idea -> fact brief (you tick every fact) -> a story told in
+    // beats that uses only the ticked facts. See docs/pipeline-design.md.
+    format: 'explainer',
+  },
+  story: {
+    // The arc a story follows, by name. Song ideas (niche.mode "untold") use
+    // "song"; everything else uses defaultArc.
+    defaultArc: 'story',
+    arcs: {
+      song: [
+        { kind: 'hook', purpose: 'a moment or a question from the story that makes the viewer stay; no answer yet' },
+        { kind: 'setting', purpose: 'the place and the time, in concrete images' },
+        { kind: 'people', purpose: 'who wrote the song and who or what it was about' },
+        { kind: 'conflict', purpose: 'what went wrong or what was at stake' },
+        { kind: 'turn', purpose: 'how and when the song was written, the decision or the change' },
+        { kind: 'the song’s life', purpose: 'how it was recorded, who sang it, how it became known' },
+        { kind: 'legacy', purpose: 'why it still matters, to whom' },
+        { kind: 'close', purpose: 'a last image or line that answers the hook' },
+      ],
+      person: [
+        { kind: 'hook', purpose: 'a defining moment of this person, without the answer yet' },
+        { kind: 'origins', purpose: 'where and how they started' },
+        { kind: 'struggle', purpose: 'what stood in their way' },
+        { kind: 'breakthrough', purpose: 'what changed and why' },
+        { kind: 'peak', purpose: 'their best-known work or moment' },
+        { kind: 'legacy', purpose: 'what remains of them' },
+        { kind: 'close', purpose: 'a last image that answers the hook' },
+      ],
+      story: [
+        { kind: 'hook', purpose: 'a moment or a question that makes the viewer stay' },
+        { kind: 'setting', purpose: 'where and when, in concrete images' },
+        { kind: 'conflict', purpose: 'what was at stake' },
+        { kind: 'turn', purpose: 'what changed' },
+        { kind: 'outcome', purpose: 'what happened in the end' },
+        { kind: 'close', purpose: 'a last image or line that answers the hook' },
+      ],
+    },
+    // Ask for a source on every ticked fact before a story is written.
+    requireSources: false,
   },
   render: {
     // local/render.py draws, voices and animates on this Mac. "wbp ui" runs
@@ -105,7 +145,10 @@ export function loadConfig(dir = process.cwd()) {
   const file = process.env.WBP_CONFIG ?? path.join(dir, 'wbp.config.json');
   const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   for (const note of retiredSettings(user)) console.warn(`${path.basename(file)}: ${note}`);
-  const cfg = merge(DEFAULTS, user);
+  const channelFile = path.join(dir, 'channel.json');
+  const channel = fs.existsSync(channelFile) ? JSON.parse(fs.readFileSync(channelFile, 'utf8')) : null;
+  const cfg = merge(DEFAULTS, channel ? merge(user, channelSettings(channel)) : user);
+  cfg.channel = channel;
   cfg.paths = {
     root: dir,
     data: path.join(dir, 'data'),
@@ -118,6 +161,29 @@ export function loadConfig(dir = process.cwd()) {
     youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
   };
   return cfg;
+}
+
+// channel.json, the channel profile: who the channel is, in one place. Its
+// fields win over the same settings in wbp.config.json.
+//   name, language ("Spanish"), languageCode ("es"), region ("CO"), audience,
+//   voice (how the narration sounds), format ("story" | "explainer"),
+//   arc (default story arc), arcs (more or replaced arcs), look, motifs
+export function channelSettings(c) {
+  const out = { niche: {}, script: {}, story: {}, render: {}, youtube: {} };
+  if (c.language) out.script.language = c.language;
+  if (c.languageCode) {
+    out.niche.relevanceLanguage = c.languageCode;
+    out.youtube.defaultLanguage = c.languageCode;
+  }
+  if (c.region) out.niche.regionCode = c.region;
+  if (c.audience) out.script.audience = c.audience;
+  if (c.voice) out.script.channelVoice = c.voice;
+  if (c.format) out.script.format = c.format;
+  if (c.arc) out.story.defaultArc = c.arc;
+  if (c.arcs) out.story.arcs = c.arcs;
+  if (c.look) out.render.look = c.look;
+  if (c.motifs) out.render.motifs = c.motifs;
+  return out;
 }
 
 // Claude and Golpo were removed: everything runs on local models now. Say so

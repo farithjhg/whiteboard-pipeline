@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { context } from '../context.js';
 import { fromMarkdown, setOpening, openingProblems, openingNarration } from '../review.js';
 import { ACTIONS, jobDetail } from './shared.js';
+import { briefFromMarkdown } from '../brief.js';
 import * as P from '../pipeline.js';
 import { assistantTurn } from './assistant.js';
 import { mediaRoutes } from './media.js';
@@ -138,6 +139,8 @@ function startAction(app, body) {
         for (const j of created) append(`${j.id}  score ${j.research.score}  "${j.source.title}"`);
         return;
       }
+      case 'brief':
+        return void (await P.brief(ctx, { ids: [id] }));
       case 'draft':
         return void (await P.draft(ctx, { ids: [id] }));
       case 'approve':
@@ -253,13 +256,14 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
         channel: path.basename(cfg.paths.root),
         config: {
           scriptModel: cfg.script.ollamaModel,
+          format: cfg.script.format,
           voice: cfg.render.clone ? `cloned from ${path.basename(cfg.render.clone.refAudio)}` : cfg.render.voice,
           reviewRequired: cfg.review.required,
           privacy: cfg.youtube.privacyStatus,
           youtubeResearch: Boolean(cfg.env.youtubeApiKey),
           youtubeUpload: Boolean(cfg.env.youtubeClientId && cfg.env.youtubeClientSecret),
         },
-        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, words: j.scriptMeta?.words ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
+        jobs: store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title ?? '', source: j.source?.title ?? '', score: j.research?.score ?? null, words: j.scriptMeta?.words ?? null, facts: j.briefMeta?.facts ?? null, failedStage: j.failedStage ?? null, lastError: j.lastError ?? null, url: j.youtube?.url ?? null, updatedAt: j.updatedAt })),
         tasks: app.tasks.list(),
         actions: ACTIONS,
       });
@@ -268,6 +272,17 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     if (req.method === 'GET' && (g = m(/^\/api\/jobs\/([^/]+)$/))) {
       if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
       return send(res, 200, jobDetail(cfg, app.ctx().store.get(g[1])));
+    }
+
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/brief$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'briefed') throw new HttpError(409, `${job.id} is ${job.stage}; only briefs waiting to be checked can be edited here`);
+      const { markdown } = await readJson(req);
+      if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
+      briefFromMarkdown(markdown); // refuse a file draft could not read
+      fs.writeFileSync(path.join(cfg.paths.output, job.id, 'brief.md'), markdown);
+      return send(res, 200, jobDetail(cfg, job));
     }
 
     if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/script$/))) {

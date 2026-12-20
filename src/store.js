@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-// idea -> scripted -> approved -> rendered -> uploaded
-// Any stage can go to failed; ideas and scripts can go to rejected.
-export const STAGES = ['idea', 'scripted', 'approved', 'rendered', 'uploaded', 'rejected', 'failed'];
+// idea -> [briefed ->] scripted -> approved -> rendered -> uploaded
+// "briefed" (a fact brief waiting for a person) is only for script.format "story".
+// Any stage can go to failed; ideas, briefs and scripts can go to rejected.
+export const STAGES = ['idea', 'briefed', 'scripted', 'approved', 'rendered', 'uploaded', 'rejected', 'failed'];
 
 export class Store {
   constructor(dataDir) {

@@ -10,18 +10,19 @@ import * as P from './pipeline.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
-  wbp init                         write wbp.config.json and .env.example here
+  wbp init                         write wbp.config.json, .env.example and channel.example.json here
   wbp research [--query "..."]     find proven old topics in your niche
   wbp ideas                        list ideas by score
-  wbp draft [ids...] [--top N]     write scripts with the local Ollama model (default: best idea)
-  wbp review                       list scripts waiting for you
+  wbp brief [ids...] [--top N]     story format: list the facts to check for an idea (brief.md)
+  wbp draft [ids...] [--top N]     write scripts (stories: from checked briefs) with the local model
+  wbp review                       list briefs and scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
   wbp reject <id> [reason]         drop an idea or script
   wbp render                       list approved scripts and the command that renders each
   wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
   wbp auth-youtube                 sign in to the YouTube channel (once)
   wbp upload [--limit N]           upload rendered videos (private or scheduled)
-  wbp run [--draft N]              upload rendered videos (and optionally draft N); for cron
+  wbp run [--brief N] [--draft N]  upload rendered videos (and optionally brief/draft N); for cron
   wbp ui [--port N]                open the pipeline and its assistant in the browser
   wbp status                       every job and its stage
   wbp retry <id>                   put a failed job back where it failed
@@ -44,6 +45,7 @@ async function main(argv) {
       top: { type: 'string' },
       limit: { type: 'string' },
       draft: { type: 'string' },
+      brief: { type: 'string' },
       force: { type: 'boolean' },
       port: { type: 'string' },
       'no-open': { type: 'boolean' },
@@ -56,7 +58,7 @@ async function main(argv) {
 
   if (cmd === 'init') {
     const here = path.dirname(fileURLToPath(import.meta.url));
-    for (const [from, to] of [['config.example.json', 'wbp.config.json'], ['.env.example', '.env.example']]) {
+    for (const [from, to] of [['config.example.json', 'wbp.config.json'], ['.env.example', '.env.example'], ['channel.example.json', 'channel.example.json']]) {
       if (fs.existsSync(to)) {
         console.log(`${to} already exists; left as is`);
         continue;
@@ -85,10 +87,13 @@ async function main(argv) {
         for (const c of r.competitors ?? []) console.log(`      ${c.views.toLocaleString()} views: ${c.title}`);
       }
       return;
+    case 'brief':
+      return table(await P.brief(ctx, { ids: args, top: num(o.top) ?? 1 }));
     case 'draft':
       return table(await P.draft(ctx, { ids: args, top: num(o.top) ?? 1 }));
     case 'review':
-      for (const j of store.inStage('scripted')) console.log(`${j.id}  ${j.scriptMeta.words} words  ${path.join('output', j.id, 'script.md')}  "${j.script.title}"`);
+      for (const j of store.inStage('briefed')) console.log(`${j.id}  brief     ${j.briefMeta.facts} facts to check  ${path.join('output', j.id, 'brief.md')}  then: wbp draft ${j.id}`);
+      for (const j of store.inStage('scripted')) console.log(`${j.id}  ${j.script.beats ? 'story ' : 'script'}    ${j.scriptMeta.words} words  ${path.join('output', j.id, 'script.md')}  "${j.script.title}"`);
       return;
     case 'approve':
       return table([P.approve(ctx, need(args[0], 'job id', 'wbp approve <id>'), { force: o.force })]);
@@ -126,12 +131,13 @@ async function main(argv) {
     case 'run': {
       const release = store.lock();
       try {
+        if (o.brief) await P.brief(ctx, { top: num(o.brief) });
         if (o.draft) await P.draft(ctx, { top: num(o.draft) });
         const waitingRender = store.inStage('approved').length;
         if (waitingRender) console.log(`${waitingRender} approved script(s) to render locally: wbp render`);
         await P.upload(ctx);
-        const waiting = store.inStage('scripted').length;
-        if (waiting) console.log(`${waiting} script(s) waiting for review: wbp review`);
+        const waiting = store.inStage('scripted').length + store.inStage('briefed').length;
+        if (waiting) console.log(`${waiting} brief(s) or script(s) waiting for review: wbp review`);
         return;
       } finally {
         release();

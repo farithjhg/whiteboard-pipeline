@@ -14,3 +14,21 @@ test('defaults name no paid service', () => {
   const text = JSON.stringify(DEFAULTS);
   assert.doesNotMatch(text, /golpo|claude|anthropic/i);
 });
+
+test('channel.json is read next to wbp.config.json and wins over it', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { loadConfig } = await import('../src/config.js');
+  const { tmpDir } = await import('./helpers.js');
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'wbp.config.json'), JSON.stringify({ script: { language: 'English', targetMinutes: 6 }, render: { look: 'sketch' } }));
+  fs.writeFileSync(path.join(dir, 'channel.json'), JSON.stringify({ name: 'Mi canal', language: 'Spanish', format: 'story', look: 'color', arcs: { song: [{ kind: 'hook', purpose: 'p' }] } }));
+  const cfg = loadConfig(dir);
+  assert.equal(cfg.script.language, 'Spanish');
+  assert.equal(cfg.script.targetMinutes, 6, 'settings the profile does not name are kept');
+  assert.equal(cfg.script.format, 'story');
+  assert.equal(cfg.render.look, 'color');
+  assert.equal(cfg.story.arcs.song.length, 1, 'an arc in channel.json replaces the default one');
+  assert.equal(cfg.story.arcs.person.length, 7, 'other arcs stay');
+  assert.equal(cfg.channel.name, 'Mi canal');
+});

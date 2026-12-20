@@ -89,7 +89,7 @@ function renderHeaderMeta() {
   pills.push(h('span', { class: 'meta-pill' }, c.privacy));
   setup.replaceChildren(...pills);
 
-  const reviewCount = state.jobs.filter((j) => j.stage === 'scripted' || j.stage === 'failed').length;
+  const reviewCount = state.jobs.filter((j) => ['briefed', 'scripted', 'failed'].includes(j.stage)).length;
   const reviewBadge = document.getElementById('nav-review');
   reviewBadge.hidden = reviewCount === 0;
   reviewBadge.textContent = String(reviewCount);
@@ -230,11 +230,19 @@ document.addEventListener('keydown', (e) => {
 
 const STAGES = [
   { stage: 'idea', name: 'Ideas', hint: 'Proven topics from research. Write a script for the best one.' },
+  { stage: 'briefed', name: 'Facts to check', hint: 'Tick every fact after checking it. Only ticked facts reach the story.', story: true },
   { stage: 'scripted', name: 'Scripts to review', hint: 'Read, fix and tick every claim. Only you can approve.' },
   { stage: 'approved', name: 'Approved', hint: 'Render on this Mac, then watch the video.' },
   { stage: 'rendered', name: 'Ready to upload', hint: 'Watched and attached. Upload when you are happy.' },
   { stage: 'uploaded', name: 'On YouTube', hint: 'Uploaded videos and their links.' },
 ];
+
+// The "Facts to check" column belongs to the story format.
+function stages() {
+  const story = state?.config.format === 'story' || state?.jobs.some((j) => j.stage === 'briefed');
+  return STAGES.filter((st) => !st.story || story)
+    .map((st) => (st.stage === 'idea' && state?.config.format === 'story' ? { ...st, hint: 'Proven topics from research. List the facts for the best one.' } : st));
+}
 
 function magnet(j, idx = 0) {
   const runningRender = state.tasks.some((t) => t.status === 'running' && t.jobId === j.id);
@@ -242,6 +250,7 @@ function magnet(j, idx = 0) {
     ? 'Rendering…'
     : {
         idea: j.score != null ? `score ${j.score}` : 'Idea',
+        briefed: j.facts ? `${j.facts} facts to check` : 'Check facts',
         scripted: j.words ? `${j.words}w · ${minutesOf(j.words)}m` : 'Review',
         approved: 'waiting to render',
         rendered: 'video attached',
@@ -291,7 +300,7 @@ function boardView() {
   const by = (s) => visible.filter((j) => j.stage === s);
   const countAll = (s) => all.filter((j) => j.stage === s).length;
   const runningCount = state.tasks.filter((t) => t.status === 'running').length;
-  const waitingReview = countAll('scripted');
+  const waitingReview = countAll('scripted') + countAll('briefed');
   const failedCount = countAll('failed');
 
   const top = h('div', { class: 'board-hero' },
@@ -340,15 +349,15 @@ function boardView() {
     ),
   );
 
-  const pipelineTotal = STAGES.reduce((sum, st) => sum + countAll(st.stage), 0);
+  const pipelineTotal = stages().reduce((sum, st) => sum + countAll(st.stage), 0);
   const progressBar = pipelineTotal > 0 && h('div', { class: 'pipeline-bar', 'aria-hidden': 'true' },
-    STAGES.map(({ stage }) => {
+    stages().map(({ stage }) => {
       const n = countAll(stage);
       return n ? h('span', { class: `seg-${stage}`, style: `width:${(n / pipelineTotal) * 100}%` }) : null;
     }),
   );
 
-  const cols = STAGES.map(({ stage, name, hint }) => {
+  const cols = stages().map(({ stage, name, hint }) => {
     const jobs = by(stage);
     return h('section', { class: `col stage-${stage}`, 'aria-labelledby': `h-${stage}` },
       h('div', { class: 'stage-head' },
@@ -386,21 +395,23 @@ function boardView() {
 
 // ---------- job page ----------
 
-function toggleClaim(md, index, checked) {
+const sectionRe = (name) => new RegExp(`^## ${name}\\s*$`);
+
+function toggleClaim(md, index, checked, section = 'Claims to verify') {
   let n = -1;
   let inClaims = false;
   return md.split('\n').map((line) => {
-    if (/^## /.test(line)) inClaims = /^## Claims to verify\s*$/.test(line);
+    if (/^## /.test(line)) inClaims = sectionRe(section).test(line);
     if (inClaims && /^\s*-\s*\[( |x|X)\]/.test(line) && ++n === index) return line.replace(/\[( |x|X)\]/, checked ? '[x]' : '[ ]');
     return line;
   }).join('\n');
 }
 
-function claimStates(md) {
+function claimStates(md, section = 'Claims to verify') {
   const out = [];
   let inClaims = false;
   for (const line of md.replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
-    if (/^## /.test(line)) inClaims = /^## Claims to verify\s*$/.test(line);
+    if (/^## /.test(line)) inClaims = sectionRe(section).test(line);
     const m = inClaims && /^\s*-\s*\[( |x|X)\]\s*(.*)$/.exec(line);
     if (m) out.push({ done: m[1] !== ' ', text: m[2] });
   }
@@ -408,16 +419,16 @@ function claimStates(md) {
 }
 
 function stageStepper(currentStage) {
-  const idx = STAGES.findIndex((s) => s.stage === currentStage);
+  const idx = stages().findIndex((s) => s.stage === currentStage);
   if (idx === -1) return null;
   const kids = [];
-  STAGES.forEach((s, i) => {
+  stages().forEach((s, i) => {
     if (i > 0) kids.push(h('span', { class: `step-line${i <= idx ? ' is-done' : ''}`, 'aria-hidden': 'true' }));
     const cls = ['step'];
     if (i < idx) cls.push('is-done');
     else if (i === idx) {
       cls.push('is-current');
-      if (currentStage === 'scripted') cls.push('is-review');
+      if (currentStage === 'scripted' || currentStage === 'briefed') cls.push('is-review');
     }
     kids.push(h('div', { class: cls.join(' ') },
       h('span', { class: 'step-circle', text: i < idx ? '✓' : String(i + 1) }),
@@ -427,11 +438,39 @@ function stageStepper(currentStage) {
   return h('div', { class: 'stepper', 'aria-label': 'Pipeline progress' }, kids);
 }
 
-function scriptEditor(d) {
+// The two review gates share one editor: script.md (claims, then approve)
+// and brief.md (facts, then write the story).
+const REVIEW = {
+  script: {
+    file: 'script.md', md: (d) => d.scriptMd, field: 'scriptMd', section: 'Claims to verify', put: 'script',
+    heading: 'Claims to check', button: 'Approve script', action: 'approve', what: 'claims', minTicked: 0,
+    empty: 'No claims listed. Read the script once more before approving.',
+    open: (n, all) => `${n} of ${all} claims still to check. Tick each one after verifying it, or delete it with its sentence.`,
+    ready: '✓ Every claim is ticked and ready to approve.',
+    reject: ['Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.'],
+  },
+  brief: {
+    file: 'brief.md', md: (d) => d.briefMd, field: 'briefMd', section: 'Facts', put: 'brief',
+    heading: 'Facts to check', button: 'Write the story', action: 'draft', what: 'facts', minTicked: 1,
+    empty: 'No facts listed. Add what you know as "- [x]" lines under ## Facts.',
+    open: (n, all) => `${n} of ${all} facts still to check. Tick each one after checking it (put where under "source:"), or delete the line.`,
+    ready: '✓ Every fact is checked. The story will use only these.',
+    reject: ['Reject this idea?', 'It leaves the board. brief.md stays in output/ if you change your mind.'],
+  },
+};
+
+// Spoken words in "## Script": beat headings and their Facts/Picture/Sound lines don't count.
+function spokenWords(md) {
+  const script = /## Script\s*\n([\s\S]*?)(\n## |$)/.exec(md)?.[1] ?? '';
+  return script.split('\n').filter((l) => !/^###\s+Beat\b/i.test(l) && !/^(Facts|Picture|Sound):/i.test(l)).join(' ').trim().split(/\s+/).filter(Boolean).length;
+}
+
+function scriptEditor(d, kind = 'script') {
+  const R = REVIEW[kind];
   const job = d.job;
-  let saved = d.scriptMd;
-  const ta = h('textarea', { class: 'editor', spellcheck: 'true', 'aria-label': 'script.md' });
-  ta.value = d.scriptMd;
+  let saved = R.md(d);
+  const ta = h('textarea', { class: 'editor', spellcheck: 'true', 'aria-label': R.file });
+  ta.value = saved;
   const claimsList = h('ul', { class: 'claims' });
   const gate = h('p', { class: 'gate' });
   const progressFill = h('div', { class: 'progress-fill' });
@@ -439,53 +478,53 @@ function scriptEditor(d) {
   const dirtyPill = h('span', { class: 'dirty-pill is-saved' });
   const words = h('span');
   const saveBtn = h('button', { onclick: () => save() }, 'Save');
-  const approveBtn = h('button', { class: 'go', onclick: () => approve() }, 'Approve script');
+  const approveBtn = h('button', { class: 'go', onclick: () => approve() }, R.button);
 
   function paint() {
-    const claims = claimStates(ta.value);
+    const claims = claimStates(ta.value, R.section);
     claimsList.replaceChildren(...claims.map((c, i) =>
       h('li', {}, h('label', { class: c.done ? 'done' : 'open' },
         h('input', {
           type: 'checkbox',
           checked: c.done,
-          onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked); paint(); },
+          onchange: (e) => { ta.value = toggleClaim(ta.value, i, e.target.checked, R.section); paint(); },
         }),
         h('span', { text: c.text })))));
     if (!claims.length) {
-      claimsList.replaceChildren(h('li', { class: 'meta', text: 'No claims listed. Read the script once more before approving.' }));
+      claimsList.replaceChildren(h('li', { class: 'meta', text: R.empty }));
     }
     const open = claims.filter((c) => !c.done).length;
     const done = claims.length - open;
+    const blocked = open > 0 || done < R.minTicked;
     const pct = claims.length ? Math.round((done / claims.length) * 100) : 100;
     progressFill.style.width = `${pct}%`;
-    progressFill.className = `progress-fill${open === 0 ? ' is-ok' : done > 0 ? ' is-mid' : ''}`;
+    progressFill.className = `progress-fill${!blocked ? ' is-ok' : done > 0 ? ' is-mid' : ''}`;
     claimRatio.textContent = `${done}/${claims.length}`;
-    claimRatio.className = `chip ${open === 0 ? 'uploaded' : 'scripted'}`;
+    claimRatio.className = `chip ${!blocked ? 'uploaded' : 'scripted'}`;
 
-    gate.className = `gate ${open ? 'blocked' : 'ok'}`;
-    gate.textContent = open
-      ? `${open} of ${claims.length} claims still to check. Tick each one after verifying it, or delete it with its sentence.`
-      : '✓ Every claim is ticked and ready to approve.';
+    gate.className = `gate ${blocked ? 'blocked' : 'ok'}`;
+    gate.textContent = open ? R.open(open, claims.length) : blocked ? R.empty : R.ready;
 
-    const script = /## Script\s*\n([\s\S]*?)(\n## |$)/.exec(ta.value)?.[1] ?? '';
-    const n = script.trim().split(/\s+/).filter(Boolean).length;
-    words.textContent = `${n} words · ~${minutesOf(n)} min narration`;
+    if (kind === 'script') {
+      const n = spokenWords(ta.value);
+      words.textContent = `${n} words · ~${minutesOf(n)} min narration`;
+    }
 
     const dirty = ta.value !== saved;
     dirtyPill.textContent = dirty ? 'Unsaved edits' : 'Saved';
     dirtyPill.className = `dirty-pill ${dirty ? 'is-dirty' : 'is-saved'}`;
     saveBtn.disabled = !dirty;
     saveBtn.textContent = dirty ? 'Save changes' : 'Save';
-    approveBtn.disabled = open > 0;
-    approveBtn.className = `go${open === 0 ? ' ready-glow' : ''}`;
+    approveBtn.disabled = blocked;
+    approveBtn.className = `go${!blocked ? ' ready-glow' : ''}`;
   }
 
   async function save() {
     try {
-      const r = await api('PUT', `/api/jobs/${job.id}/script`, { markdown: ta.value });
-      saved = r.scriptMd;
+      const r = await api('PUT', `/api/jobs/${job.id}/${R.put}`, { markdown: ta.value });
+      saved = r[R.field];
       paint();
-      toast('Saved to script.md');
+      toast(`Saved to ${R.file}`);
       return true;
     } catch (err) {
       toast(err.message, true);
@@ -495,7 +534,7 @@ function scriptEditor(d) {
 
   async function approve() {
     if (ta.value !== saved && !(await save())) return;
-    act('approve', { id: job.id }, approveBtn);
+    act(R.action, { id: job.id }, approveBtn);
   }
 
   ta.addEventListener('input', paint);
@@ -511,13 +550,13 @@ function scriptEditor(d) {
   return h('div', { class: 'split' },
     h('div', { class: 'editor-card' },
       h('div', { class: 'editor-bar' },
-        h('span', {}, h('code', { text: `output/${job.id}/script.md` }), ' · ⌘S saves'),
+        h('span', {}, h('code', { text: `output/${job.id}/${R.file}` }), ' · ⌘S saves'),
         h('div', { class: 'row', style: 'gap:8px' }, words, dirtyPill),
       ),
       ta,
     ),
     h('aside', { class: 'panel', 'aria-label': 'Review' },
-      h('div', { class: 'row between' }, h('h3', { text: 'Claims to check' }), claimRatio),
+      h('div', { class: 'row between' }, h('h3', { text: R.heading }), claimRatio),
       h('div', { class: 'progress-track' }, progressFill),
       claimsList,
       gate,
@@ -530,7 +569,7 @@ function scriptEditor(d) {
         h('button', {
           class: 'quiet danger sm',
           onclick: async (e) => {
-            if (await confirmBox('Reject this script?', 'It leaves the board. The file stays in output/ if you change your mind.', 'Reject')) {
+            if (await confirmBox(R.reject[0], R.reject[1], 'Reject')) {
               act('reject', { id: job.id }, e.currentTarget);
             }
           },
@@ -685,13 +724,21 @@ async function jobView(id) {
             job.research?.score != null && h('span', { class: 'stat-pill is-blue' }, 'score', h('strong', { text: String(job.research.score) })),
             job.source?.views != null && h('span', { class: 'stat-pill' }, h('strong', { text: job.source.views.toLocaleString() }), 'past views'),
           ),
-          h('p', { class: 'lede', style: 'margin:0', text: `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
+          h('p', { class: 'lede', style: 'margin:0', text: state.config.format === 'story'
+            ? `Your model (${state.config.scriptModel}) first lists what it believes is documented about this story, for you to check. The story is written only from the facts you tick.`
+            : `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
           h('div', { class: 'row' },
-            h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
+            state.config.format === 'story'
+              ? h('button', { class: 'primary', onclick: (e) => act('brief', { id: job.id }, e.currentTarget) }, 'Write fact brief')
+              : h('button', { class: 'primary', onclick: (e) => act('draft', { id: job.id }, e.currentTarget) }, 'Write script'),
             h('button', { class: 'quiet danger', onclick: (e) => act('reject', { id: job.id }, e.currentTarget) }, 'Reject idea'),
           ),
         ),
       );
+      break;
+    case 'briefed':
+      if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `brief.md can't be read: ${d.parseError}` }));
+      else body.push(scriptEditor(d, 'brief'));
       break;
     case 'scripted':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `script.md can't be read: ${d.parseError}` }));
