@@ -534,6 +534,22 @@ class SplitVoices(unittest.TestCase):
             self.assertAlmostEqual(first + second, 5.5, delta=0.1)
 
 
+@unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class Loudness(unittest.TestCase):
+    def test_a_quiet_video_is_brought_to_youtube_level(self):
+        ff = shutil.which("ffmpeg") or "/opt/homebrew/bin/ffmpeg"
+        with tempfile.TemporaryDirectory() as tmp:
+            v = Path(tmp) / "v.mp4"
+            subprocess.run([ff, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=white:s=64x64:d=4",
+                            "-f", "lavfi", "-i", "sine=f=300:d=4", "-af", "volume=0.02", "-shortest", "-c:v", "libx264",
+                            "-c:a", "aac", str(v)], check=True)
+            render.normalize_loudness(v, -14)
+            r = subprocess.run([ff, "-hide_banner", "-nostats", "-i", str(v), "-af", "ebur128", "-f", "null", "-"],
+                               capture_output=True, text=True)
+            lufs = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", r.stderr)[-1])
+            self.assertAlmostEqual(lufs, -14, delta=1.5)
+
+
 class ReuseScenes(unittest.TestCase):
     def test_kept_scenes_move_to_their_new_numbers(self):
         with tempfile.TemporaryDirectory() as tmp:

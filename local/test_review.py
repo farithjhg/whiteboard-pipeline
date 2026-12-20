@@ -21,6 +21,11 @@ class Voice(unittest.TestCase):
                       heard("Omar Gélez murió el 21 de mayo de 2024 en Valledupar."))
         self.assertEqual(d, [])
 
+    def test_years_in_digits_and_final_y_are_not_errors(self):
+        d = R.compare("En 1999, Monchy y Alexandra. En 2016, Dread Mar I.",
+                      heard("En 1999, Monchi y Alexandra. En 2016, Dreadmary."))
+        self.assertEqual(d, [])
+
     def test_merged_vowels_are_not_a_skip(self):
         self.assertEqual(R.compare("Párele bola a esto.", heard("Párele bola esto.")), [])
 

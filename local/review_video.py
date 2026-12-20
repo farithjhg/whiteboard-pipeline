@@ -48,11 +48,12 @@ def sound_key(word: str) -> str:
     aside) are not taken for a different word. ll and y stay apart on purpose:
     "Valedupar" for "Valledupar" is exactly what this should catch."""
     import unicodedata
-    w = unicodedata.normalize("NFD", word.lower())
+    w = re.sub(r"\d+", lambda m: number_es(int(m.group())).replace(" ", ""), word.lower())
+    w = unicodedata.normalize("NFD", w)
     w = "".join(c for c in w if unicodedata.category(c) != "Mn")
-    w = re.sub(r"[^a-zñ0-9]", "", w)
-    w = re.sub(r"\d+", lambda m: number_es(int(m.group())).replace(" ", ""), w)
+    w = re.sub(r"[^a-z0-9]", "", w)
     w = w.replace("z", "s").replace("v", "b").replace("ce", "se").replace("ci", "si")
+    w = re.sub(r"(?<=.)y$", "i", w)  # Monchy / Monchi, Mar I / Mary; "y" alone stays
     w = re.sub(r"h(?=[aeiou])", "", w)
     return w
 
@@ -184,9 +185,10 @@ def cast_question(name: str, look: str) -> str:
         f"{look}\n\n"
         f"count: how many people in the picture fit that description (about that age, that sex and those clothes)? "
         "0 if nobody does.\n"
-        f"looks_right: does the person who is {name} have the hair color, skin tone and clothes described? Judge "
+        f"looks_right: does the person who is {name} have the hair color, skin tone and main clothes described? Judge "
         "hair color strictly (grey, black, brown, blond are different; teal or green hair is wrong unless described). "
-        "Ignore drawing style, pose and small details.\n"
+        "Judge only those three: ignore teeth, eyebrows, jewelry, glasses, shoes, drawing style, pose and other small "
+        "details.\n"
         "differences: what differs from the description, in a few words, or empty."
     )
 

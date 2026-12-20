@@ -453,6 +453,31 @@ def paced_render_video(scenes: list[tuple[Path, Path]], out: Path, quality: str 
     return durations
 
 
+def normalize_loudness(video: Path, lufs: float = -14.0) -> None:
+    """Bring the finished video's sound to the level YouTube plays at, in
+    place. Two passes of loudnorm: measure, then apply linearly, so the voice
+    is turned up rather than squashed. The pictures are copied as they are."""
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    target = f"I={lufs}:TP=-1.5:LRA=11"
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", str(video), "-vn", "-af",
+                        f"loudnorm={target}:print_format=json", "-f", "null", "-"], capture_output=True, text=True, env=env)
+    m = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", r.stderr)
+    if not m:
+        print("  could not measure the loudness; left as is")
+        return
+    j = json.loads(m.group())
+    if j["input_i"] in ("-inf", "inf"):
+        return
+    measured = (f":measured_I={j['input_i']}:measured_TP={j['input_tp']}:measured_LRA={j['input_lra']}"
+                f":measured_thresh={j['input_thresh']}:offset={j['target_offset']}:linear=true")
+    tmp = video.with_name(video.stem + ".level" + video.suffix)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video), "-c:v", "copy",
+                    "-af", f"loudnorm={target}{measured}", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", str(tmp)],
+                   check=True, env=env)
+    tmp.replace(video)
+    print(f"  sound levelled from {float(j['input_i']):.1f} to about {lufs:g} LUFS")
+
+
 def pauses(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[float]:
     """Middles of the quiet gaps in a recording (where sentences end)."""
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
@@ -940,6 +965,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--loudness", type=float, default=-14.0, help="LUFS of the finished video (YouTube plays at -14); 0 leaves it")
     ap.add_argument("--draw-fraction", type=float, default=0.55, help="part of each scene spent drawing; the finished drawing stays for the rest")
     ap.add_argument("--draw-max", type=float, default=4.0, help="longest a drawing takes to appear, in seconds")
     ap.add_argument("--music-volume", type=float, default=0.25, help="background music level (local/music.m4a) when there is no sound.json, 0-1; it dips further while someone speaks")
@@ -1132,6 +1158,8 @@ def main(argv: list[str] | None = None) -> None:
         mix_layers(voice_only, out, layers)
     # What the mix holds, for the rights check at upload (src/music.js).
     (work / "sounds.json").write_text(json.dumps({"sounds": ledger, "cueSheet": bool(sheet)}, indent=2, ensure_ascii=False))
+    if a.loudness:
+        normalize_loudness(out, a.loudness)
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:
