@@ -1,8 +1,6 @@
 // Writes an original narration script, returned as JSON that matches
-// SCRIPT_SCHEMA, with Claude (default) or a local model served by Ollama
-// (script.provider: "ollama"). The old video supplies the topic, never the words.
-import Anthropic from '@anthropic-ai/sdk';
-import { TIMINGS } from './golpo.js';
+// SCRIPT_SCHEMA, with a local model served by Ollama. The old video supplies
+// the topic, never the words.
 
 export const SCRIPT_SCHEMA = {
   type: 'object',
@@ -33,11 +31,14 @@ Rules:
 - No calls to like, subscribe or comment in the script.
 - The title and description must describe the video honestly; no clickbait that the content does not back up.`;
 
-// Golpo bills the length slot a script falls in (4 min, then 8), so the hard
-// limit is what fits in the target's slot, not a percentage over the target.
+// The target leaves a little room under targetMinutes; a draft over the max
+// is sent back once.
 export function wordLimits(s) {
-  const slot = TIMINGS.find((t) => t >= s.targetMinutes) ?? s.targetMinutes;
-  return { target: Math.round(s.targetMinutes * s.wordsPerMinute * 0.92), max: Math.floor(slot * s.wordsPerMinute * 0.98), slot };
+  return { target: Math.round(s.targetMinutes * s.wordsPerMinute * 0.92), max: Math.floor(s.targetMinutes * s.wordsPerMinute * s.maxLengthRatio) };
+}
+
+export function estimateMinutes(script, wordsPerMinute) {
+  return wordCount(script) / wordsPerMinute;
 }
 
 export function buildPrompt({ idea, cfg, avoidTitles = [], feedback }) {
@@ -70,30 +71,8 @@ function validate(out) {
   return out;
 }
 
-async function askClaude({ client, s, prompt }) {
-  const stream = client.beta.messages.stream({
-    model: s.model,
-    max_tokens: 32000,
-    betas: ['server-side-fallback-2026-07-01'],
-    // On a safety decline the API retries on Anthropic's recommended
-    // fallback model inside the same call.
-    fallbacks: 'default',
-    output_config: { effort: s.effort, format: { type: 'json_schema', schema: SCRIPT_SCHEMA } },
-    system: SYSTEM,
-    messages: [{ role: 'user', content: prompt }],
-  });
-  const msg = await stream.finalMessage();
-  if (msg.stop_reason === 'refusal') {
-    throw new Error(`Claude declined this topic (${msg.stop_details?.category ?? 'no category'}). Reject the idea or reword it.`);
-  }
-  if (msg.stop_reason === 'max_tokens') throw new Error('Claude ran out of output tokens before finishing the script');
-  const text = msg.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  const usage = { input_tokens: msg.usage?.input_tokens ?? 0, output_tokens: msg.usage?.output_tokens ?? 0 };
-  return { text, model: msg.model, usage };
-}
-
 // Ollama's /api/chat with "format" set to a JSON schema constrains the reply
-// to that schema. Runs on your own machine, so it costs nothing per script.
+// to that schema. Runs on your own machine.
 async function askOllama({ fetchImpl, s, prompt }) {
   const url = `${s.ollamaUrl.replace(/\/$/, '')}/api/chat`;
   let res;
@@ -130,17 +109,15 @@ async function askOllama({ fetchImpl, s, prompt }) {
   };
 }
 
-export async function writeScript({ idea, cfg, avoidTitles, client, fetchImpl = globalThis.fetch, log = () => {} }) {
+export async function writeScript({ idea, cfg, avoidTitles, fetchImpl = globalThis.fetch, log = () => {} }) {
   const s = cfg.script;
-  const local = s.provider === 'ollama';
-  if (!local && s.provider !== 'claude') throw new Error(`script.provider must be "claude" or "ollama", not "${s.provider}"`);
   const { max: maxWords, target } = wordLimits(s);
   let feedback;
   const usage = { input_tokens: 0, output_tokens: 0 };
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const prompt = buildPrompt({ idea, cfg, avoidTitles, feedback });
-    const reply = local ? await askOllama({ fetchImpl, s, prompt }) : await askClaude({ client: client ?? new Anthropic(), s, prompt });
+    const reply = await askOllama({ fetchImpl, s, prompt });
     usage.input_tokens += reply.usage.input_tokens;
     usage.output_tokens += reply.usage.output_tokens;
     let parsed;
@@ -151,10 +128,7 @@ export async function writeScript({ idea, cfg, avoidTitles, client, fetchImpl = 
     }
     const out = validate(parsed);
     const words = wordCount(out.script);
-    if (words <= maxWords) {
-      const cost = local ? 0 : (usage.input_tokens * s.priceInputPerMTok + usage.output_tokens * s.priceOutputPerMTok) / 1e6;
-      return { script: out, words, model: reply.model, usage, usd: Number(cost.toFixed(4)) };
-    }
+    if (words <= maxWords) return { script: out, words, model: reply.model, usage };
     feedback = `it was ${words} words; aim for ${target} and never exceed ${maxWords}.`;
     log(`Draft ran long (${words} words); asking for a shorter one`);
   }

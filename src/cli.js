@@ -7,26 +7,24 @@ import { loadConfig, need } from './config.js';
 import { context } from './context.js';
 import { authorize } from './youtube.js';
 import * as P from './pipeline.js';
-import { report } from './costs.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
   wbp init                         write wbp.config.json and .env.example here
   wbp research [--query "..."]     find proven old topics in your niche
   wbp ideas                        list ideas by score
-  wbp draft [ids...] [--top N]     write scripts with Claude or Ollama (default: best idea)
+  wbp draft [ids...] [--top N]     write scripts with the local Ollama model (default: best idea)
   wbp review                       list scripts waiting for you
   wbp approve <id> [--force]       accept output/<id>/script.md as edited
   wbp reject <id> [reason]         drop an idea or script
-  wbp render [--limit N]           send approved scripts to Golpo, wait, download
-  wbp attach <id> <video.mp4>      use a video you rendered yourself (no API plan)
+  wbp render                       list approved scripts and the command that renders each
+  wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
   wbp auth-youtube                 sign in to the YouTube channel (once)
   wbp upload [--limit N]           upload rendered videos (private or scheduled)
-  wbp run [--draft N]              render + upload (and optionally draft N); for cron
+  wbp run [--draft N]              upload rendered videos (and optionally draft N); for cron
   wbp ui [--port N]                open the pipeline and its assistant in the browser
-  wbp status                       every job, its stage and spend
-  wbp retry <id> [--force]         put a failed job back where it failed
-  wbp costs --videos N --minutes M --rpm X[,Y]   monthly cost and break-even views
+  wbp status                       every job and its stage
+  wbp retry <id>                   put a failed job back where it failed
 `;
 
 function table(rows) {
@@ -47,10 +45,6 @@ async function main(argv) {
       limit: { type: 'string' },
       draft: { type: 'string' },
       force: { type: 'boolean' },
-      videos: { type: 'string' },
-      minutes: { type: 'string' },
-      rpm: { type: 'string' },
-      other: { type: 'string' },
       port: { type: 'string' },
       'no-open': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -77,7 +71,7 @@ async function main(argv) {
   const ctx = context(cfg);
   const { store } = ctx;
   if (!cfg.review.required && ['draft', 'run'].includes(cmd)) {
-    console.warn('Warning: review.required is false, so scripts go to Golpo unread. YouTube treats unreviewed mass-produced AI video as spam.');
+    console.warn('Warning: review.required is false, so scripts are approved unread. YouTube treats unreviewed mass-produced AI video as spam.');
   }
 
   switch (cmd) {
@@ -98,19 +92,18 @@ async function main(argv) {
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);
     case 'render': {
-      if (cfg.render.engine === 'local') {
-        console.log('render.engine is "local": run python local/render.py output/<id> for each approved script, then wbp attach <id> output/<id>/local/video.mp4');
-        return table(store.inStage('approved'));
-      }
-      const release = store.lock();
-      try {
-        return table(await P.render(ctx, { limit: num(o.limit) }));
-      } finally {
-        release();
-      }
+      const approved = store.inStage('approved');
+      if (!approved.length) return console.log('No approved scripts to render.');
+      console.log('Render each approved script on this machine (or with the Render button in "wbp ui"), watch it, then attach it:');
+      const renderPy = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'local', 'render.py');
+      const opts = [...(cfg.render.voice ? ['--voice', cfg.render.voice] : []), ...(cfg.render.extraArgs ?? [])].join(' ');
+      for (const j of approved) console.log(`  caffeinate -i ${cfg.render.python} ${renderPy} output/${j.id}${opts ? ` ${opts}` : ''}   # ${j.script.title}`);
+      return console.log('  wbp attach <id>');
     }
-    case 'attach':
-      return table([P.attach(ctx, need(args[0], 'job id', 'wbp attach <id> <video.mp4>'), need(args[1], 'video file', 'wbp attach <id> <video.mp4>'))]);
+    case 'attach': {
+      const id = need(args[0], 'job id', 'wbp attach <id> [video.mp4]');
+      return table([P.attach(ctx, id, args[1] ?? path.join(cfg.paths.output, id, 'local', 'video.mp4'))]);
+    }
     case 'auth-youtube': {
       const file = await authorize({
         clientId: need(cfg.env.youtubeClientId, 'YOUTUBE_CLIENT_ID', 'Create a Desktop OAuth client in Google Cloud.'),
@@ -131,10 +124,8 @@ async function main(argv) {
       const release = store.lock();
       try {
         if (o.draft) await P.draft(ctx, { top: num(o.draft) });
-        if (cfg.render.engine === 'local') {
-          const waitingRender = store.inStage('approved').length;
-          if (waitingRender) console.log(`${waitingRender} approved script(s) to render locally: python local/render.py output/<id>`);
-        } else if (store.inStage('approved').length || store.inStage('rendering').length) await P.render(ctx);
+        const waitingRender = store.inStage('approved').length;
+        if (waitingRender) console.log(`${waitingRender} approved script(s) to render locally: wbp render`);
         await P.upload(ctx);
         const waiting = store.inStage('scripted').length;
         if (waiting) console.log(`${waiting} script(s) waiting for review: wbp review`);
@@ -151,17 +142,10 @@ async function main(argv) {
       if (!o['no-open'] && process.platform === 'darwin') (await import('node:child_process')).spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
       return new Promise(() => {});
     }
-    case 'status': {
-      table(store.all());
-      const total = (k) => store.all().reduce((s, j) => s + (j.spend?.[k] ?? 0), 0);
-      return console.log(`\nSpend so far: Claude $${total('claudeUsd').toFixed(2)}, Golpo about $${total('golpoUsdEstimate').toFixed(2)}`);
-    }
+    case 'status':
+      return table(store.all());
     case 'retry':
-      return table([P.retry(ctx, need(args[0], 'job id', 'wbp retry <id>'), { force: o.force })]);
-    case 'costs': {
-      const rpms = need(o.rpm, '--rpm', 'Give your RPM (or several, comma-separated); YouTube Studio shows it once monetized.').split(',').map(Number);
-      return console.log(report({ cfg, store, videos: num(o.videos) ?? 12, minutes: num(o.minutes) ?? cfg.script.targetMinutes, rpms, otherUsd: num(o.other) ?? 0 }));
-    }
+      return table([P.retry(ctx, need(args[0], 'job id', 'wbp retry <id>'))]);
     default:
       console.log(HELP);
       process.exitCode = 1;

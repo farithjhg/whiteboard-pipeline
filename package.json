@@ -2,7 +2,7 @@
   "name": "whiteboard-pipeline",
   "private": true,
   "version": "0.1.0",
-  "description": "Research, script, render (Golpo) and upload (YouTube) whiteboard explainer videos, with a human review gate.",
+  "description": "Research, script, render and upload whiteboard explainer videos with local Ollama models, with a human review gate.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -12,9 +12,6 @@
   },
   "scripts": {
     "test": "node --test \"test/*.test.js\""
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.22.0"
   },
   "license": "MIT"
 }

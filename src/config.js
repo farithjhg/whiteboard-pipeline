@@ -21,57 +21,31 @@ export const DEFAULTS = {
     relevanceLanguage: 'en',
   },
   script: {
-    // claude: Claude API (paid per script). ollama: a local model (free).
-    provider: 'claude',
-    model: 'claude-opus-5-5',
-    effort: 'high',
+    // Scripts come from a local model served by Ollama, so they cost nothing.
+    // gemma4:31b is a 20 GB download and fits a 48 GB Mac with room for the
+    // image model; gemma4:12b suits 16-24 GB.
+    ollamaModel: 'gemma4:31b',
+    ollamaUrl: 'http://localhost:11434',
+    ollamaNumCtx: 16384,
+    ollamaTemperature: 0.7,
     language: 'English',
     audience: 'curious adults with no background in the topic',
     channelVoice: 'calm, curious, precise; plain words; no hype',
     targetMinutes: 4,
     wordsPerMinute: 150,
-    // USD per million tokens, for the spend report.
-    priceInputPerMTok: 4,
-    priceOutputPerMTok: 20,
-    // Used when provider is "ollama". gemma4:31b is a 20 GB download and fits
-    // a 48 GB Mac with room for the image model; gemma4:12b suits 16-24 GB.
-    ollamaModel: 'gemma4:31b',
-    ollamaUrl: 'http://localhost:11434',
-    ollamaNumCtx: 16384,
-    ollamaTemperature: 0.7,
+    // A draft longer than targetMinutes x this is sent back once to be cut.
+    maxLengthRatio: 1.15,
   },
   render: {
-    // golpo: wbp render sends approved scripts to Golpo.
-    // local: render with local/render.py on your own machine, then wbp attach.
-    engine: 'golpo',
-    // Used by "wbp ui" when engine is "local": the Python that has mflux and
-    // whiteboard-animator (docs/mac-mini-local.md, step 6), and the voice.
+    // local/render.py draws, voices and animates on this Mac. "wbp ui" runs
+    // it with this Python, the one that has mflux and whiteboard-animator
+    // (docs/mac-mini-local.md, step 6), and this voice.
     python: '~/wbp-local/bin/python',
     voice: null, // a name from `ollama show phonon`, e.g. "Hugh"
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {
     port: 4777,
-  },
-  golpo: {
-    baseUrl: 'https://api.golpoai.com',
-    engine: 'golpo_sketch', // golpo_sketch | golpo_canvas | golpo_studio
-    styleVariant: 'improved(beta)',
-    narrationVoice: 'male-1',
-    narrationLanguage: 'en',
-    narrationInstructions: 'Warm, clear, unhurried explainer delivery.',
-    backgroundTrack: 'documentary',
-    enableColor: true,
-    orientation: 'horizontal',
-    scenePacing: 'normal',
-    penAnimationStyle: null, // canvas/studio only: stylus | marker | pen
-    // Longest video your Golpo plan allows (API Only: 10).
-    maxMinutes: 10,
-    maxConcurrentRenders: 3,
-    pollDeadlineMinutes: 60,
-    // API Only entry rate: 2 credits per second, 60 credits per USD.
-    creditsPerSecond: 2,
-    creditsPerUsd: 60,
   },
   youtube: {
     categoryId: '27', // Education
@@ -86,7 +60,7 @@ export const DEFAULTS = {
     // is not. Set true if your videos depict realistic people or events.
     containsSyntheticMedia: false,
     disclosureLine:
-      'Script researched and written with AI assistance and checked by a person. Animation and narration made with Golpo AI.',
+      'Script researched and written with AI assistance and checked by a person. Drawings, narration and animation generated with AI.',
     defaultTags: [],
   },
   review: {
@@ -109,6 +83,7 @@ export function loadConfig(dir = process.cwd()) {
   if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
   const file = process.env.WBP_CONFIG ?? path.join(dir, 'wbp.config.json');
   const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  for (const note of retiredSettings(user)) console.warn(`${path.basename(file)}: ${note}`);
   const cfg = merge(DEFAULTS, user);
   cfg.paths = {
     root: dir,
@@ -117,12 +92,21 @@ export function loadConfig(dir = process.cwd()) {
     configFile: file,
   };
   cfg.env = {
-    golpoApiKey: process.env.GOLPO_API_KEY,
     youtubeApiKey: process.env.YOUTUBE_API_KEY,
     youtubeClientId: process.env.YOUTUBE_CLIENT_ID,
     youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
   };
   return cfg;
+}
+
+// Claude and Golpo were removed: everything runs on local models now. Say so
+// rather than ignore a config that still asks for them.
+export function retiredSettings(user) {
+  const notes = [];
+  if (user.golpo) notes.push('the "golpo" section is ignored; videos are rendered locally with local/render.py.');
+  if (user.script?.provider && user.script.provider !== 'ollama') notes.push(`script.provider "${user.script.provider}" is no longer supported; scripts come from Ollama (script.ollamaModel).`);
+  if (user.render?.engine && user.render.engine !== 'local') notes.push(`render.engine "${user.render.engine}" is no longer supported; videos are rendered locally.`);
+  return notes;
 }
 
 export function need(value, name, hint) {

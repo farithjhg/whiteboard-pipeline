@@ -31,33 +31,23 @@ export function scriptJson(over = {}) {
   };
 }
 
-// Stands in for new Anthropic(): returns the queued messages in order.
-export function fakeAnthropic(messages) {
+// Stands in for fetch against Ollama's /api/chat: answers with the queued
+// replies in order and records every request body.
+export function fakeOllama(replies) {
   const calls = [];
-  return {
-    calls,
-    beta: {
-      messages: {
-        stream(params) {
-          calls.push(params);
-          const msg = messages.shift();
-          if (!msg) throw new Error('fake Anthropic: no more messages');
-          return { finalMessage: async () => msg };
-        },
-      },
-    },
+  const fn = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    const r = replies.shift();
+    if (!r) throw new Error('fake Ollama: no more replies');
+    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, text: async () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)) };
   };
+  fn.calls = calls;
+  return fn;
 }
 
-export function claudeMessage(json, over = {}) {
-  return {
-    model: 'claude-opus-5-5',
-    stop_reason: 'end_turn',
-    content: [{ type: 'text', text: JSON.stringify(json) }],
-    usage: { input_tokens: 1000, output_tokens: 2000 },
-    ...over,
-  };
-}
+export const ollamaReply = (json, over = {}) => ({
+  body: { model: 'gemma4:31b', message: { role: 'assistant', content: JSON.stringify(json) }, done: true, done_reason: 'stop', prompt_eval_count: 900, eval_count: 1500, ...over },
+});
 
 export function fakeYouTubeResearch({ old = [], recent = {} } = {}) {
   const byId = new Map([...old, ...Object.values(recent).flat()].map((v) => [v.id, v]));
@@ -72,38 +62,6 @@ export function fakeYouTubeResearch({ old = [], recent = {} } = {}) {
       return ids.map((id) => byId.get(id)).filter(Boolean);
     },
   };
-}
-
-export function fakeGolpo({ statuses = ['processing', 'completed'], generate } = {}) {
-  const g = {
-    submitted: [],
-    polls: 0,
-    async credits() {
-      return { plan: 'api_only', credits: 100_000, status: 'active' };
-    },
-    async generate(payload) {
-      if (generate) return generate(payload);
-      g.submitted.push(payload);
-      return { jobId: `golpo-${g.submitted.length}` };
-    },
-    async waitFor(jobId, { onStatus }) {
-      for (const s of statuses) {
-        g.polls++;
-        if (s === 'failed') {
-          onStatus({ status: s });
-          throw Object.assign(new Error(`Golpo job ${jobId} failed: boom`), { golpoFailed: true });
-        }
-        if (s === 'timeout') throw new Error(`Golpo job ${jobId} still not done`);
-        onStatus({ status: s, video_url: s === 'completed' ? `https://cdn.example/${jobId}.mp4` : null });
-      }
-      return { status: 'completed', video_url: `https://cdn.example/${jobId}.mp4` };
-    },
-    async download(url, dest) {
-      fs.writeFileSync(dest, 'fake mp4 bytes');
-      return 14;
-    },
-  };
-  return g;
 }
 
 export function fakeUploader() {
@@ -122,7 +80,7 @@ export function fakeUploader() {
   return u;
 }
 
-export function makeCtx(root, { cfg = makeCfg(root), anthropic, research, golpo, uploader, now = Date.parse('2026-12-18T12:00:00Z') } = {}) {
+export function makeCtx(root, { cfg = makeCfg(root), ollama, research, uploader, now = Date.parse('2026-12-18T12:00:00Z') } = {}) {
   const logs = [];
   return {
     cfg,
@@ -131,9 +89,8 @@ export function makeCtx(root, { cfg = makeCfg(root), anthropic, research, golpo,
     log: (m) => logs.push(m),
     now: () => now,
     deps: {
-      anthropic: () => anthropic,
+      fetch: () => ollama,
       research: () => research,
-      golpo: () => golpo,
       uploader: async () => uploader,
     },
   };

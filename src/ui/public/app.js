@@ -82,8 +82,8 @@ function renderHeaderMeta() {
   const setup = document.getElementById('setup');
   const pills = [
     h('span', { class: 'meta-pill' }, h('span', { class: 'dot' }), state.channel),
-    h('span', { class: `meta-pill ${c.provider === 'ollama' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.scriptModel),
-    h('span', { class: `meta-pill ${c.engine === 'local' ? 'is-local' : 'is-blue'}` }, h('span', { class: 'dot' }), c.engine === 'local' ? 'local render' : 'Golpo'),
+    h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), c.scriptModel),
+    h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), 'local render'),
   ];
   if (c.voice) pills.push(h('span', { class: 'meta-pill' }, `voice: ${c.voice}`));
   pills.push(h('span', { class: 'meta-pill' }, c.privacy));
@@ -580,7 +580,7 @@ function renderSection(d, { canAttach }) {
 
   const failedScenes = L?.scenes.filter((s) => s.check && !s.check.passed) ?? [];
   const actions = h('div', { class: 'row', style: 'margin-top:16px' });
-  if (state.config.engine === 'local' && job.stage === 'approved' && !mine) {
+  if (job.stage === 'approved' && !mine) {
     actions.append(h('button', {
       class: L?.video ? '' : 'primary',
       disabled: Boolean(running),

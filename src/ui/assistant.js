@@ -57,7 +57,7 @@ Rules:
 - When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
 - For a render, read_job shows each scene's check. A scene that never passed is worth a look: suggest rewriting its "drawing" in scenes.json with fewer, simpler objects.
 - Be brief and plain. Short paragraphs, no headings.
-Settings: scripts by ${cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model}; render engine ${cfg.render.engine}; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
+Settings: scripts by ${cfg.script.ollamaModel}; rendered on this Mac; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
 }
 
 function runTool(app, name, args, proposals) {

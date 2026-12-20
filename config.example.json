@@ -6,16 +6,14 @@
     "maxSourceSeconds": 600
   },
   "script": {
+    "ollamaModel": "gemma4:31b",
     "targetMinutes": 4,
     "audience": "curious adults with no background in the topic",
     "channelVoice": "calm, curious, precise; plain words; no hype"
   },
-  "golpo": {
-    "engine": "golpo_sketch",
-    "styleVariant": "improved(beta)",
-    "narrationVoice": "male-1",
-    "backgroundTrack": "documentary",
-    "maxMinutes": 10
+  "render": {
+    "python": "~/wbp-local/bin/python",
+    "voice": null
   },
   "youtube": {
     "privacyStatus": "private",

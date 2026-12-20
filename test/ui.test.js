@@ -13,7 +13,7 @@ const SOURCE = { id: 'abc', title: 'Why do we shiver', channelTitle: 'x', views:
 
 async function setup({ fetchImpl, spawnImpl, stage = 'scripted' } = {}) {
   const root = tmpDir();
-  const cfg = makeCfg(root, { render: { engine: 'local', python: process.execPath, voice: 'Hugh' } });
+  const cfg = makeCfg(root, { render: { python: process.execPath, voice: 'Hugh' } });
   const store = new Store(cfg.paths.data);
   let job = store.create({ source: SOURCE, research: { score: 3 } });
   job = store.update(job.id, { stage, script: scriptJson({ script: 'Short words here.' }), scriptMeta: { words: 3 } });
@@ -47,7 +47,7 @@ test('state lists jobs and the page is served', async () => {
     const r = await s.call('GET', '/api/state');
     assert.equal(r.status, 200);
     assert.equal(r.json.jobs[0].id, s.job.id);
-    assert.equal(r.json.config.engine, 'local');
+    assert.equal(r.json.config.scriptModel, 'gemma4:31b');
     const page = await s.call('GET', '/');
     assert.match(page.text, /wbp studio/);
   } finally {

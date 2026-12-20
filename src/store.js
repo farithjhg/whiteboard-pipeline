@@ -1,13 +1,12 @@
 // Job state in one JSON file. Every change is written at once (write a temp
-// file, then rename), so a crash or a killed cron run never loses a job_id
-// that Golpo has already been paid for.
+// file, then rename), so a crash or a killed cron run never loses a job.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-// idea -> scripted -> approved -> rendering -> rendered -> uploaded
-// Any stage can go to failed; scripted can go to rejected.
-export const STAGES = ['idea', 'scripted', 'approved', 'rendering', 'rendered', 'uploaded', 'rejected', 'failed'];
+// idea -> scripted -> approved -> rendered -> uploaded
+// Any stage can go to failed; ideas and scripts can go to rejected.
+export const STAGES = ['idea', 'scripted', 'approved', 'rendered', 'uploaded', 'rejected', 'failed'];
 
 export class Store {
   constructor(dataDir) {
@@ -17,7 +16,7 @@ export class Store {
     this.load();
   }
 
-  // Read from disk every time: a cron run can sit polling Golpo for an hour
+  // Read from disk every time: a cron run or a long render can be running
   // while a person approves scripts from another terminal.
   load() {
     this.state = fs.existsSync(this.file)
@@ -74,7 +73,7 @@ export class Store {
     const day = new Date().toISOString().slice(0, 10).replaceAll('-', '');
     const id = `v${day}-${crypto.randomBytes(3).toString('hex')}`;
     const now = new Date().toISOString();
-    const job = { id, stage: 'idea', createdAt: now, updatedAt: now, history: [], spend: {}, ...fields };
+    const job = { id, stage: 'idea', createdAt: now, updatedAt: now, history: [], ...fields };
     this.mutate((st) => {
       st.jobs[id] = job;
     });

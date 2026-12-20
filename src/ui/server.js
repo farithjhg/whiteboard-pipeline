@@ -110,14 +110,13 @@ function runRender(cfg, id, append, task, spawnImpl = spawn) {
 }
 
 function startAction(app, body) {
-  const { action, id, query, reason, force } = body ?? {};
+  const { action, id, query, reason } = body ?? {};
   const spec = ACTIONS[action];
   if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
   const { cfg } = app;
   const label = `${spec.label}${id ? ` ${id}` : ''}`;
   if (action === 'render') {
-    if (cfg.render.engine !== 'local') throw new HttpError(400, 'render.engine is not "local"; run wbp render for Golpo');
     const busy = app.tasks.running('render');
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
     const job = app.ctx().store.get(id);
@@ -157,7 +156,7 @@ function startAction(app, body) {
         return;
       }
       case 'retry':
-        P.retry(ctx, id, { force: Boolean(force) });
+        P.retry(ctx, id);
         return append(`${id} is back in ${ctx.store.get(id).stage}`);
     }
   });
@@ -241,9 +240,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       return send(res, 200, {
         channel: path.basename(cfg.paths.root),
         config: {
-          provider: cfg.script.provider,
-          scriptModel: cfg.script.provider === 'ollama' ? cfg.script.ollamaModel : cfg.script.model,
-          engine: cfg.render.engine,
+          scriptModel: cfg.script.ollamaModel,
           voice: cfg.render.voice,
           reviewRequired: cfg.review.required,
           privacy: cfg.youtube.privacyStatus,
