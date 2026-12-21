@@ -1031,8 +1031,14 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         "describe the style, the background or the medium."
         + (" Name the main color of each important object." if look == "color" else "")
     )
-    out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
-                       agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""))
+    try:
+        out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
+                           agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""))
+    except (OSError, ValueError) as e:
+        # A model that stalls (the Mac short of memory with the image model
+        # loaded too) costs this scene its rewrite, not the whole render.
+        print(f"  scene {sc['n']:02d}: the art director did not answer ({e or type(e).__name__}); its description stays")
+        return sc["drawing"]
     return (out.get("drawing") or "").strip() or sc["drawing"]
 
 
@@ -1353,6 +1359,8 @@ def main(argv: list[str] | None = None) -> None:
                     old = sc["drawing"]
                     sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, notes.get(sc["n"], a.note) if sc["n"] in a.improve else "",
                                                     a.look, manifest.get("cast") or [])
+                    if sc["drawing"] == old:
+                        break  # no new words: drawing the same ones again would fail the same way
                     sc.setdefault("rewrites", []).append({"from": old, "why": seen[-a.tries:]})
                     save()
                     print(f"  scene {sc['n']:02d}: the art director rewrote it: {sc['drawing']}")

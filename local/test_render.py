@@ -1223,3 +1223,13 @@ class ArtDirector(unittest.TestCase):
         self.assertIn("no wedding dress", p)
         self.assertIn("- A bride and a groom.", p)
         self.assertEqual(p.count("white wedding dress."), 1, "the current description is not listed as tried")
+
+    def test_a_stalled_art_director_keeps_the_description(self):
+        class Stalled:
+            def chat_json(self, *a, **k):
+                raise TimeoutError("timed out")
+
+        sc = {"n": 3, "narration": "x", "drawing": "a bus"}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(render.rewrite_drawing(Stalled(), "m", sc, []), "a bus")
+        self.assertIn("did not answer", out.getvalue())
