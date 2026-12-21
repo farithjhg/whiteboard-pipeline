@@ -221,11 +221,15 @@ What `local/render.py` does, and what it leaves in `output/<id>/local/`:
 2. `gemma4:31b` describes one drawing per scene. These go into `scenes.json`.
 3. Phonon reads each scene into `scene_NN.wav`.
 4. Z-Image Turbo draws `scene_NN.png` in black marker on white.
-5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end. If no try of a scene even passes the pixel test (gray, textured or photo-like every time), the render stops before animating and names the scene: rewrite its `"drawing"` in `scenes.json` and run again. Voices and the other drawings are kept.
+5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, whether it shows some other subject instead (it says what the drawing looks like), and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. When all 3 fail, the **art director** (`gemma4:31b` again) reads what the checker said, rewrites that scene's `"drawing"` in `scenes.json` and the scene gets 3 more tries; it does this up to 2 times (`--rewrites`). Scenes that never pass are listed at the end. If no try of a scene even passes the pixel test (gray, textured or photo-like every time), the render stops before animating and names the scene: rewrite its `"drawing"` in `scenes.json` and run again. Voices and the other drawings are kept.
 6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
-7. It writes `video.srt`, subtitles made from the approved words (not a transcription), timed by each scene's recording: a cut between sentences falls on the voice's real pause. On YouTube, add them in Studio: *Subtitles → Add language → Upload file → With timing*. Viewers can turn them on and off, and YouTube can translate them.
+7. It writes `video.srt`, subtitles made from the approved words (not a transcription), timed by each scene's recording: a cut between sentences falls on the voice's real pause. `wbp attach` keeps it with the video and `wbp upload` sends it to YouTube as a subtitle track in the narration's language: viewers can turn it on and off, and YouTube can translate it. That needs the sign-in to allow captions: if you ran `wbp auth-youtube` before subtitles existed, run it once more. Without that permission the video still goes up, and the log says so; then add the file in Studio: *Subtitles → Add language → Upload file → With timing*.
 
-**Fixing one scene:** open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, everything is redone.
+   For Shorts, Reels or TikTok, which often play muted and have no subtitle track, burn them into a copy: `~/wbp-local/bin/python local/burn_subtitles.py output/<id>/local/video.mp4` writes `video.subs.mp4` next to it (white text on a dark box, bottom centre; `--font-size` to change it). It takes a few seconds.
+
+**Fixing one scene:** the easy way is **Improve** under the scene on the job page in `wbp ui`. Say what is wrong in your words ("the wave should be seen from the side, in a cut of the sea floor"), or leave it empty and the art director works from the checker's verdict. It rewrites that scene's `"drawing"`, draws it again with the same checks and animates the video again; the old picture stays as `scene_NN.before.png`. It takes 2 to 3 minutes. The button then reads "Improve again (n)". By hand: `python local/render.py output/<id> --improve 2 --note "…"` (repeat `--improve` for more scenes).
+
+Or do it yourself: open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, only the scenes whose words changed get a new voice and drawing.
 
 Useful options (`python local/render.py --help` lists them all):
 
@@ -234,6 +238,8 @@ Useful options (`python local/render.py --help` lists them all):
 | `--voice Hugh` | the model's own voice | any name from `ollama show phonon` |
 | `--scene-words 30` | 30 | lower means more, shorter scenes |
 | `--tries 3` | 3 | drawings per scene; if none passes every check, the last one that passed the pixel test is kept |
+| `--rewrites 2` | 2 | times the art director rewrites a scene whose drawings all failed, each followed by `--tries` more drawings; 0 turns it off |
+| `--improve 4 --note "…"` | none | redraw scene 4 after the art director rewrites it, guided by your note; repeatable |
 | `--quantize 4` | 8 | less memory, a bit rougher drawings |
 | `--image-model-path filipstrand/Z-Image-Turbo-mflux-4bit` | none | a pre-quantized 4-bit download, smaller than the full weights |
 | `--no-vision-check` | off | skip the model's check (faster, more bad drawings) |
@@ -251,6 +257,8 @@ wbp ui                       # opens http://127.0.0.1:4777 (Ctrl+C stops it)
 ```
 
 The **Board** shows every video as a note in its stage column, with a button for the next step. A script under review opens in an editor with its claims as checkboxes. Ticking one ticks it in `script.md`, and **Approve script** stays greyed out until every claim is ticked. An approved script has **Render video**, which runs `local/render.py` with its log streaming live. Afterwards the page shows the video and every scene with its check result. You click **Use this video** after watching it, then **Upload to YouTube**, which asks you to confirm first.
+
+**Changing an approved script.** On an approved video's page, **Edit the script** opens it again. Saving runs the same checks as approving (every claim ticked, the opening, the beats' facts), then the proofreader. Render again to hear and see the change: only scenes whose words changed are narrated and drawn again.
 
 The **Assistant** is `gemma4:31b` with read access to your jobs, scripts, scene checks and logs. Ask it things like "Which claims need a source?" or "Why did scene 2 fail?". It can't run anything itself. It offers the next step as a button, and nothing happens until you click it. Each answer takes about 30–60 seconds.
 
@@ -277,9 +285,9 @@ source ~/wbp-tts/bin/activate
 uv pip install mlx-audio mlx-whisper soundfile
 ```
 
-The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 20 seconds that end on a full sentence and writes the words down for you to correct. It then plays a test sentence, and **Use for narration** saves the settings below.
+The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 14 seconds that end on a full sentence and writes the words down for you to correct. If Whisper heard only a few words of a long recording (it happens with very punctuated text), it listens again without hints, so the reference is not cut to one second: a reference that short loses the accent. It then plays a test sentence, and **Use for narration** saves the settings below.
 
-By hand: record 15 to 20 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
+By hand: record 15 to 20 seconds of the voice reading a paragraph, in a quiet room with no music, and keep 6 to 14 seconds of it. Shorter loses the accent (the model falls back to a neutral one); longer makes the model repeat the recording's last words. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
 
 ```bash
 cd ~/my-channel && mkdir -p voice
@@ -316,6 +324,22 @@ Composer: Wilfran Castillo
 ```
 
 The first scene recites the lines, then says the song and its composer while they are written on the board by hand. Approve and `render.py` refuse more than 2 lines or 30 words, and an opening with no composer. A short, credited quote is how you comment on a song. Singing it, or quoting more, performs the composition, and YouTube can match that and hand the video's money to the publisher. Leave the `>` lines empty for no opening.
+
+**The agents, made this channel's.** The proofreader and the final check are the same for every channel. An `agents` section in `wbp.config.json` (or `channel.json`) tells them how this one speaks:
+
+```json
+"agents": {
+  "language": "es",
+  "proofread": {
+    "guide": "Costeño Spanish from the Colombian Caribbean, told like a story between friends.",
+    "keep": ["ajá", "compa'e", "pa' que"],
+    "terms": ["Valledupar", "Rafael Escalona", "Diomedes Díaz"]
+  },
+  "check": { "loudness": -14, "ignore": ["vallenato"], "vision": true }
+}
+```
+
+`guide` says what to keep and what to fix, in plain words. `keep` is slang and regional speech that is deliberate and never "corrected". `terms` are names spelled exactly so. `check.loudness` is the target for the finished video in LUFS (YouTube plays at -14). `check.ignore` lists words Whisper mishears, so the check doesn't flag them. `language` defaults to the cloned voice's language, then the channel's.
 
 **Proofread, then check.** Before approving, `wbp proofread <id>` (or "Proofread the script" on the job page) lists spelling and accent mistakes and the names the voice would say wrong; `--apply` corrects the script and adds the names to `voice/pronunciation.json`. After rendering, `wbp check <id>` (or "Check the video") hears every scene back and compares it with the script, measures loudness, and looks at each recurring character again. It takes a few minutes and writes `local/review.json`. A word it flags: fix the script or the pronunciation list, delete that scene's `scene_NN.wav`, render again.
 
@@ -361,7 +385,9 @@ Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 
 | `hit the context limit` while drafting | Raise `"ollamaNumCtx": 32768` under `script`. |
 | `mflux is not installed in this Python` | Run `source ~/wbp-local/bin/activate` first. |
 | Mac slows down and swaps during drawing | Use `--quantize 4`, or quit other apps. Check memory with `ollama ps` and Activity Monitor. |
-| Drawings keep failing the check | Rewrite the `"drawing"` in `scenes.json` with simpler objects, or raise `--tries`. Line art with a few objects animates best. |
+| Drawings keep failing the check | Press **Improve** on the scene with a note of what it should show, or rewrite the `"drawing"` in `scenes.json` with simpler objects. Line art with a few objects animates best. |
+| `Subtitles 403 … run "wbp auth-youtube" again` | The sign-in predates subtitles. Run `wbp auth-youtube`; the next upload sends them. For a video already up, add `video.srt` in Studio. |
+| A cloned voice comes out with another accent | The reference is too short or not the person's own voice. Record again on the Voice page and check it keeps 6 to 14 s. |
 | Drawing runs ahead of or behind the voice | whiteboard-animator estimates timing from the length of each scene. Shorter scenes (`--scene-words 20`) keep picture and voice closer. |
 | `wbp approve` refuses | A claim is still unticked. That is the review gate working. |
 

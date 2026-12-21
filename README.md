@@ -54,11 +54,17 @@ wbp draft --top 3            # the local model writes three scripts into output/
 wbp approve <id>             # refuses while a claim is unticked
 wbp render                   # prints the local/render.py command for each approved script
 # run it, then watch output/<id>/local/video.mp4 all the way through
-wbp attach <id>              # makes that video the one that gets uploaded
-wbp upload                   # uploads as private (or scheduled, see below)
+wbp attach <id>              # makes that video (and its video.srt subtitles) the one that gets uploaded
+wbp upload                   # uploads as private (or scheduled, see below), with the subtitles as a caption track
 wbp status                   # every job and its stage
 wbp ui                       # the same steps in the browser, with a Render button and an assistant on the local model
 ```
+
+**Fixing what you see.** A drawing you don't like: **Improve** under the scene in `wbp ui` (or `render.py --improve N --note "…"`) has the art director rewrite its description and draw it again; drawings that fail the check every time get the same treatment on their own (`--rewrites`, 2 by default). A sentence you want to change after approving: **Edit the script** on the job page, which checks it again and proofreads it. Details in section 8 of the Mac guide.
+
+**Subtitles.** Every render writes `local/video.srt` from the approved words, timed to the voice. `wbp upload` sends it as a subtitle track; this needs `wbp auth-youtube` to have been run since subtitles were added, or the log tells you to add the file in Studio. `local/burn_subtitles.py` burns it into a copy (`video.subs.mp4`) for Shorts and social posts.
+
+**The agents.** A proofreader (before approving) and a final check (after rendering: it hears every scene back, measures loudness, looks at the characters again) are the same for every channel. The `agents` section of `wbp.config.json` makes them yours: `proofread.guide`, `proofread.keep` (deliberate slang), `proofread.terms` (names spelled so), `check.loudness`, `check.ignore`. See section 8 of the Mac guide.
 
 A script is kept under `script.targetMinutes × script.maxLengthRatio` (4 × 1.15 by default); a draft that runs long is sent back once to be cut.
 
@@ -177,7 +183,7 @@ The **cue sheet** says, for each beat, whether the bed plays or drops out (silen
 
 ```bash
 npm test
-python3 -m unittest discover -s local    # local renderer; the end-to-end test needs whiteboard-animator and ffmpeg
+python3 -m unittest discover -s local    # local renderer; the end-to-end tests need numpy, Pillow, ffmpeg and whiteboard-animator
 ```
 
 The tests use a fake Ollama server and fake YouTube clients, plus a local HTTP server that cuts a resumable upload partway through, so they need no models, no keys and no network.
