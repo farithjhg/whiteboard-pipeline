@@ -788,13 +788,14 @@ class Ollama:
             raise SystemExit(f"Could not reach Ollama at {self.url} ({e.reason}). Open the Ollama app first.")
 
     def chat_json(self, model: str, messages: list[dict], schema: dict, num_ctx: int = 16384,
-                  agent: str = "model", what: str = "") -> dict:
+                  agent: str = "model", what: str = "", timeout: float = 600, max_tokens: int | None = None) -> dict:
+        options = {"num_ctx": num_ctx, "temperature": 0.4, **({"num_predict": max_tokens} if max_tokens else {})}
         with step(agent, model, what):
             out = json.loads(
                 self._post(
                     "/api/chat",
-                    {"model": model, "stream": False, "format": schema, "messages": messages,
-                     "options": {"num_ctx": num_ctx, "temperature": 0.4}},
+                    {"model": model, "stream": False, "format": schema, "messages": messages, "options": options},
+                    timeout=timeout,
                 )
             )
         return json.loads(out["message"]["content"])
@@ -1003,6 +1004,9 @@ def check_note(v: dict | None, pixels: str) -> str:
     return "; ".join(x for x in (v.get("problems", "").strip(), seen) if x) or pixel_advice(pixels)
 
 
+ART_DIRECTOR_WAIT = 150  # seconds
+
+
 def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str = "", look: str = "sketch",
                     cast: list[dict] | None = None) -> str:
     """The art director: a new description for a scene the image model drew
@@ -1032,9 +1036,12 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         + (" Name the main color of each important object." if look == "color" else "")
     )
     try:
+        # One to three sentences take gemma4 well under a minute; an answer
+        # that takes longer is stuck, and waiting for it only costs time.
         out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
-                           agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""))
-    except (OSError, ValueError) as e:
+                           agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""),
+                           timeout=ART_DIRECTOR_WAIT, max_tokens=400)
+    except (OSError, ValueError, SystemExit) as e:
         # A model that stalls (the Mac short of memory with the image model
         # loaded too) costs this scene its rewrite, not the whole render.
         print(f"  scene {sc['n']:02d}: the art director did not answer ({e or type(e).__name__}); its description stays")
