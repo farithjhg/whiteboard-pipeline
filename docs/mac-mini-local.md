@@ -223,6 +223,7 @@ What `local/render.py` does, and what it leaves in `output/<id>/local/`:
 4. Z-Image Turbo draws `scene_NN.png` in black marker on white.
 5. Every drawing is checked twice: a pixel test for a white background, then `gemma4:31b` looks at it and answers whether it is flat line art (no photo-like objects), whether a viewer would recognize the scene's main subject, and whether it has stray text. Small missing details don't fail a drawing. A failed drawing is redrawn with a new seed, up to 3 times. Scenes that never pass are listed at the end. If no try of a scene even passes the pixel test (gray, textured or photo-like every time), the render stops before animating and names the scene: rewrite its `"drawing"` in `scenes.json` and run again. Voices and the other drawings are kept.
 6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
+7. It writes `video.srt`, subtitles made from the approved words (not a transcription), timed by each scene's recording: a cut between sentences falls on the voice's real pause. On YouTube, add them in Studio: *Subtitles → Add language → Upload file → With timing*. Viewers can turn them on and off, and YouTube can translate them.
 
 **Fixing one scene:** open `scenes.json`, rewrite that scene's `"drawing"`, delete its `scene_NN.png`, then run the same command again. Finished voice and drawings are reused, so only that scene is redrawn. If you change the narration in `script.md`, everything is redone.
 

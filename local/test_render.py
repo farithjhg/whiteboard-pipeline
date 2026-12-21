@@ -514,6 +514,47 @@ class ScenePrompt(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
+class Subtitles(unittest.TestCase):
+    def test_long_sentences_are_cut_at_a_comma_and_wrapped_in_two_lines(self):
+        long = "Most people imagine a tsunami as one giant curling wave, but it often looks like a tide that keeps rising."
+        chunks = render.cue_chunks(long)
+        self.assertEqual(chunks, ["Most people imagine a tsunami as one giant curling wave,",
+                                  "but it often looks like a tide that keeps rising."])
+        self.assertEqual(" ".join(chunks), long)
+        lines = render.wrap_cue(chunks[0]).split("\n")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(len(x) <= render.SUB_LINE for x in lines))
+        self.assertEqual(render.wrap_cue("Short line."), "Short line.")
+
+    def test_srt_time(self):
+        self.assertEqual(render.srt_time(3723.4567), "01:02:03,457")
+
+    def test_a_cut_between_sentences_moves_to_the_real_pause(self):
+        # Two sentences of equal length: by text the cut is at 5.0 s; the voice pauses at 5.6 s.
+        cues = render.scene_cues("Aaaa bbbb cccc dddd. Eeee ffff gggg hhhh.", 0.2, 9.8, [(5.4, 5.8)])
+        self.assertEqual([c[2] for c in cues], ["Aaaa bbbb cccc dddd.", "Eeee ffff gggg hhhh."])
+        self.assertAlmostEqual(cues[0][1], 5.6)
+        self.assertEqual((cues[0][0], cues[-1][1]), (0.2, 9.8))
+
+    def test_written_from_each_scenes_recording_and_offset_by_the_scenes_before(self):
+        with tempfile.TemporaryDirectory() as d:
+            wavs = []
+            for i, (speech, words) in enumerate([(4.0, "One two three. Four five six."), (2.0, "Seven eight.")]):
+                w = Path(d) / f"s{i}.wav"
+                render.write_wav(w, b"\x00\x10" * int(24_000 * speech))
+                wavs.append((w, words))
+            scenes = [{"narration": n} for _, n in wavs]
+            durs = [render.wav_seconds(w) for w, _ in wavs]
+            srt = Path(d) / "video.srt"
+            self.assertEqual(render.write_srt(srt, scenes, [w for w, _ in wavs], durs), 3)
+            blocks = srt.read_text().strip().split("\n\n")
+            self.assertEqual(blocks[0].splitlines()[0], "1")
+            self.assertEqual([b.splitlines()[2] for b in blocks], ["One two three.", "Four five six.", "Seven eight."])
+            last = blocks[2].splitlines()[1]
+            self.assertTrue(last.startswith(render.srt_time(durs[0])), "scene 2 starts where scene 1 ends")
+            self.assertTrue(last.endswith(render.srt_time(durs[0] + 2.0)), "and ends with its speech, not its pause")
+
+
 class FittedSchedule(unittest.TestCase):
     def test_hundreds_of_specks_still_finish_in_the_draw_time(self):
         try:
@@ -729,6 +770,9 @@ class EndToEnd(unittest.TestCase):
                     ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(work / "video.mp4")]
                 ))
                 self.assertAlmostEqual(dur, wav_total, delta=1.0)
+                srt = (work / "video.srt").read_text()
+                spoken = [l for l in srt.splitlines() if l and "-->" not in l and not l.isdigit()]
+                self.assertEqual(" ".join(spoken).split(), NARRATION.split(), "every approved word, in order")
 
                 FakeOllama.calls.clear()
                 drawn = len(FakeDrawer.seeds)

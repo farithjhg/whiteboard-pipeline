@@ -482,6 +482,84 @@ def pauses(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[float]
     return [(a + b) / 2 for a, b in zip(starts, ends)]
 
 
+def silences(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[tuple[float, float]]:
+    """(start, end) of each quiet gap; a gap running to the end ends at the file's end."""
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(wav), "-af", f"silencedetect=noise={noise_db}dB:d={min_len}",
+                        "-f", "null", "-"], capture_output=True, text=True, env=env)
+    starts = [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    total = wav_seconds(wav)
+    return [(a, ends[i] if i < len(ends) else total) for i, a in enumerate(starts)]
+
+
+# ---------- subtitles ----------
+
+SUB_LINE = 42  # characters per line, two lines per cue at most
+
+
+def cue_chunks(sentence: str, limit: int = 2 * SUB_LINE) -> list[str]:
+    """A sentence as one cue, or cut at a comma (else a space) near its middle until each fits."""
+    if len(sentence) <= limit:
+        return [sentence]
+    mid = len(sentence) // 2
+    cuts = [m.end() for m in re.finditer(r"[,;:\u2014]\s", sentence)] or [m.start() for m in re.finditer(r" ", sentence)]
+    cut = min(cuts, key=lambda c: abs(c - mid))
+    return cue_chunks(sentence[:cut].strip(), limit) + cue_chunks(sentence[cut:].strip(), limit)
+
+
+def wrap_cue(text: str) -> str:
+    """Two balanced lines when the cue is longer than one line."""
+    if len(text) <= SUB_LINE:
+        return text
+    spaces = [i for i, ch in enumerate(text) if ch == " "]
+    cut = min(spaces, key=lambda i: abs(i - len(text) / 2))
+    return text[:cut] + "\n" + text[cut + 1:]
+
+
+def srt_time(t: float) -> str:
+    ms = int(round(t * 1000))
+    return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def scene_cues(narration: str, start: float, end: float, gaps: list[tuple[float, float]]) -> list[tuple[float, float, str]]:
+    """Cues for one scene's speech, from start to end (seconds in its wav).
+    Time is shared by length of text; a cut between sentences moves to the
+    middle of the nearest real pause."""
+    sentences = [x.strip() for x in re.findall(r"[^.!?]+(?:[.!?]+[\"'\u201d\u2019)]*|$)", re.sub(r"\s+", " ", narration)) if x.strip()]
+    pieces = [(c, k == len(cue_chunks(sn)) - 1) for sn in sentences for k, c in enumerate(cue_chunks(sn))]
+    total = sum(len(c) for c, _ in pieces) or 1
+    mids = [(a + b) / 2 for a, b in gaps if start < (a + b) / 2 < end]
+    cues, t, done = [], start, 0
+    for i, (text, sentence_end) in enumerate(pieces):
+        done += len(text)
+        nxt = end if i == len(pieces) - 1 else start + (end - start) * done / total
+        if sentence_end and i < len(pieces) - 1:
+            near = [m for m in mids if abs(m - nxt) <= 0.8 and m > t + 0.3]
+            if near:
+                nxt = min(near, key=lambda m: abs(m - nxt))
+        cues.append((t, nxt, text))
+        t = nxt
+    return cues
+
+
+def write_srt(path: Path, scenes: list[dict], wavs: list[Path], durations: list[float]) -> int:
+    """Subtitles from the approved words, timed by each scene's recording.
+    Returns the number of cues."""
+    out, at = [], 0.0
+    for sc, wav, dur in zip(scenes, wavs, durations):
+        gaps = silences(wav)
+        length = wav_seconds(wav)
+        start = next((b for a, b in gaps if a <= 0.05), 0.0)
+        end = next((a for a, b in gaps if b >= length - 0.05 and a > start), length)
+        for a, b, text in scene_cues(sc["narration"], start, end, gaps):
+            out.append((at + a, at + b, text))
+        at += dur
+    path.write_text("".join(f"{i}\n{srt_time(a)} --> {srt_time(b)}\n{wrap_cue(t)}\n\n" for i, (a, b, t) in enumerate(out, 1)),
+                    encoding="utf-8")
+    return len(out)
+
+
 def split_old_voices(work: Path, old: dict, scenes: list[dict]) -> dict[int, Path]:
     """New, shorter scenes cut out of an old scene's recording instead of
     being narrated again: the cut goes at the pause nearest to where the
@@ -1160,6 +1238,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     if not durations or len(durations) != len(manifest["scenes"]):
         durations = [wav_seconds(audio[sc["n"]]) for sc in manifest["scenes"]]
+    srt = out.with_suffix(".srt")
+    n_cues = write_srt(srt, manifest["scenes"], [audio[sc["n"]] for sc in manifest["scenes"]], durations)
+    print(f"Subtitles: {n_cues} cues -> {srt}")
     layers, ledger = [], []
     if sheet:
         layers, ledger = sheet_layers(sheet, manifest["scenes"], durations, pads, a.job_dir, root)
