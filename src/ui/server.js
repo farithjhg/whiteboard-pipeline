@@ -486,6 +486,35 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       return send(res, 200, { ...jobDetail(cfg, job), redrawn });
     }
 
+    // A scene's drawing description (what the image model is asked for),
+    // written by the person. Its picture is set aside as scene_NN.before.png
+    // and the next render draws the new words; the art director leaves them.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/scenes\/(\d{1,3})\/drawing$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const { drawing } = await readJson(req);
+      const text = typeof drawing === 'string' ? drawing.replace(/\s+/g, ' ').trim() : '';
+      if (!text || text.length > 800) throw new HttpError(400, 'Write what to draw, in up to 800 characters');
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}`);
+      if (rendering(app)?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      const dir = path.join(cfg.paths.output, job.id, 'local');
+      const file = path.join(dir, 'scenes.json');
+      if (!fs.existsSync(file)) throw new HttpError(400, 'Render once first');
+      const man = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const sc = man.scenes.find((x) => x.n === Number(g[2]));
+      if (!sc) throw new HttpError(404, `There is no scene ${g[2]}`);
+      if (sc.check?.source === 'upload') throw new HttpError(409, `Scene ${sc.n} uses your image; press "Draw it instead" first`);
+      if (text === sc.drawing) return send(res, 200, { ...jobDetail(cfg, job), redraw: false });
+      (sc.rewrites ??= []).push({ from: sc.drawing, note: 'written by the person' });
+      sc.drawing = text;
+      sc.hand = true;
+      sc.check = null;
+      const png = path.join(dir, `scene_${String(sc.n).padStart(2, '0')}.png`);
+      if (fs.existsSync(png)) fs.renameSync(png, png.replace(/\.png$/, '.before.png'));
+      fs.writeFileSync(file, JSON.stringify(man, null, 2));
+      return send(res, 200, { ...jobDetail(cfg, job), redraw: true });
+    }
+
     if (req.method === 'POST' && pathname === '/api/run') {
       const task = startAction(app, await readJson(req));
       return send(res, 202, app.tasks.summary(task));

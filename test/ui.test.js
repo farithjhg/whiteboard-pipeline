@@ -575,6 +575,35 @@ test('characters: edit how one looks, and only their scenes are drawn again', as
   }
 });
 
+test('a scene\'s prompt: seen on the page, written by the person, its old picture set aside', async () => {
+  const s = await setup({ stage: 'approved' });
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', cast: [],
+    scenes: [{ n: 1, narration: 'Uno.', drawing: 'a bride', check: { passed: false } }, { n: 2, narration: 'Dos.', drawing: 'b', check: { source: 'upload', passed: true } }] }));
+  for (const n of [1, 2]) fs.writeFileSync(path.join(local, `scene_0${n}.png`), 'png');
+  try {
+    let r = await s.call('GET', `/api/jobs/${s.job.id}`);
+    assert.equal(r.json.local.scenes[0].drawing, 'a bride');
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/scenes/1/drawing`, { drawing: '  a young woman in a red   dress waves goodbye ' });
+    assert.equal(r.status, 200, r.json?.error);
+    assert.equal(r.json.redraw, true);
+    assert.ok(!fs.existsSync(path.join(local, 'scene_01.png')) && fs.existsSync(path.join(local, 'scene_01.before.png')), 'the old picture is set aside');
+    const sc = JSON.parse(fs.readFileSync(path.join(local, 'scenes.json'), 'utf8')).scenes[0];
+    assert.equal(sc.drawing, 'a young woman in a red dress waves goodbye');
+    assert.equal(sc.hand, true);
+    assert.equal(sc.check, null);
+    assert.deepEqual(sc.rewrites, [{ from: 'a bride', note: 'written by the person' }]);
+    assert.equal(r.json.local.scenes[0].hand, true);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/1/drawing`, { drawing: 'a young woman in a red dress waves goodbye' })).json.redraw, false, 'the same words change nothing');
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/1/drawing`, { drawing: ' ' })).status, 400);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/2/drawing`, { drawing: 'x' })).status, 409, 'an uploaded image is the person\'s own');
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/9/drawing`, { drawing: 'x' })).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
 test('story format: the brief action, its page data and saving brief.md', async () => {
   const brief = {
     subject: 'Una canción', summary: 's', open_questions: [],

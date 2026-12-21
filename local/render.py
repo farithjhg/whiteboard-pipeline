@@ -1283,6 +1283,7 @@ def main(argv: list[str] | None = None) -> None:
         note = notes.get(n, a.note)
         sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [])
         sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": note})
+        sc.pop("hand", None)  # Improve hands it back to the art director
         sc["check"] = None
         if png.exists():
             png.replace(work / f"scene_{n:02d}.before.png")
@@ -1290,6 +1291,13 @@ def main(argv: list[str] | None = None) -> None:
         print(f"  new drawing: {sc['drawing']}")
     if a.improve:
         save()
+    # A description the person wrote on the page (wbp ui): drawn as written,
+    # and if no try is usable, the picture from before stays.
+    for sc in manifest["scenes"]:
+        n = sc["n"]
+        if (sc.get("hand") and n not in improved_from and (work / f"scene_{n:02d}.before.png").exists()
+                and not (work / f"scene_{n:02d}.png").exists()):
+            improved_from[n] = next((r["from"] for r in reversed(sc.get("rewrites") or []) if r.get("from")), sc["drawing"])
 
     # 4-5. Drawings, checked and redrawn. A scene that fails every try goes to
     # the art director, who rewrites it from what the checks saw, up to
@@ -1336,7 +1344,9 @@ def main(argv: list[str] | None = None) -> None:
             usable = work / f"scene_{sc['n']:02d}.usable.png"
             usable.unlink(missing_ok=True)
             seen: list[str] = []
-            rounds = 1 if sc.get("opening") else a.rewrites + 1
+            # The opening illustrates the song; a description the person wrote
+            # is theirs: neither goes to the art director.
+            rounds = 1 if sc.get("opening") or sc.get("hand") else a.rewrites + 1
             passed = False
             for rnd in range(rounds):
                 if rnd:

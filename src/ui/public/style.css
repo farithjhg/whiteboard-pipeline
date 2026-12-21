@@ -1368,6 +1368,10 @@ label.button { cursor: pointer; }
 .own-voice { display: grid; gap: 8px; border-top: 1px dashed var(--line-strong); padding-top: 12px; margin-top: 4px; }
 .own-voice audio, .music-box audio { width: 100%; max-width: 520px; }
 .scene-tools { gap: 6px; }
+.prompt-box summary { cursor: pointer; }
+.prompt-box textarea { width: 100%; margin: 6px 0 2px; font-size: 13px; line-height: 1.4; resize: vertical; }
+.prompt-box textarea:disabled { background: transparent; color: var(--ink-soft); border-color: transparent; padding-left: 0; }
+.prompt-box .meta { margin: 0 0 6px; }
 button.small { padding: 4px 10px; font-size: var(--step--1); }
 .clip-box audio { width: 100%; max-width: 620px; }
 .clip-field { display: inline-flex; align-items: center; gap: 8px; }

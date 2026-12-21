@@ -778,6 +778,7 @@ function renderSection(d, { canAttach }) {
             verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }),
           ),
           h('p', { class: 'said', text: `“${s.narration}”` }),
+          promptBox(job, s, editable && c?.source !== 'upload'),
           imageTools,
           s.clip && h('div', { class: 'row scene-tools' },
             h('span', { class: 'chip uploaded', text: `♪ Clip ${s.clip.start.toFixed(1)}–${s.clip.end.toFixed(1)} s` }),
@@ -792,6 +793,32 @@ function renderSection(d, { canAttach }) {
   }
 
   return h('section', {}, bits);
+}
+
+// What the image model is asked to draw for a scene: seen by anyone, written
+// by the person while the script is approved. Saving sets the old picture
+// aside; "Save and draw" draws the new words right away (only this scene: the
+// voice and the other drawings are kept). The characters' looks and the style
+// are added to these words on their own.
+function promptBox(job, s, editable) {
+  const who = (s.cast ?? []).length ? `Plus the looks of ${s.cast.join(', ')} (Characters) and the channel's style.` : "Plus the channel's style.";
+  const box = h('textarea', { rows: 4, 'aria-label': `What to draw in scene ${s.n}`, disabled: !editable }, s.drawing ?? '');
+  const save = async (draw, btn) => {
+    btn.disabled = true;
+    try {
+      const r = await api('PUT', `/api/jobs/${job.id}/scenes/${s.n}/drawing`, { drawing: box.value });
+      if (draw && r.redraw) await run('render', { id: job.id });
+      toast(!r.redraw ? 'No change' : draw ? `Drawing scene ${s.n} from your words` : `Saved. Scene ${s.n} is drawn again on the next render.`);
+      route();
+    } catch (err) { toast(err.message, true); btn.disabled = false; }
+  };
+  return h('details', { class: 'prompt-box' },
+    h('summary', { class: 'meta', text: s.hand ? 'Prompt (written by you)' : 'Prompt' }),
+    box,
+    h('p', { class: 'meta', text: who }),
+    editable && h('div', { class: 'row scene-tools' },
+      h('button', { class: 'small', title: 'Saves the words and draws only this scene now', onclick: (e) => save(true, e.currentTarget) }, 'Save and draw'),
+      h('button', { class: 'quiet small', title: 'Saves the words; the next render draws them', onclick: (e) => save(false, e.currentTarget) }, 'Save')));
 }
 
 // The approved script stays editable until the video is used. Saving runs the
