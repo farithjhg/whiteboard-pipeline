@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as P from '../src/pipeline.js';
+import { toMarkdown } from '../src/review.js';
 import { tmpDir, makeCtx, makeCfg, fakeOllama, ollamaReply, scriptJson, fakeYouTubeResearch, fakeUploader, words } from './helpers.js';
 
 const NOW = Date.parse('2026-12-18T12:00:00Z');
@@ -209,4 +210,25 @@ test('unattach takes the subtitles away with the video', () => {
   P.attach(ctx, j.id, mp4);
   P.unattach(ctx, j.id);
   assert.ok(!fs.existsSync(path.join(ctx.cfg.paths.output, j.id, 'video.srt')));
+});
+
+test('editing an approved script takes away the video made from the old words', () => {
+  const root = tmpDir();
+  const ctx = makeCtx(root, { now: NOW });
+  const j = approvedJob(ctx);
+  const mp4 = fakeLocalRender(ctx, j.id);
+  const local = path.dirname(mp4);
+  fs.writeFileSync(path.join(local, 'video.srt'), '');
+  fs.writeFileSync(path.join(local, 'review.json'), '{}');
+  fs.writeFileSync(path.join(local, 'scene_01.png'), 'kept');
+  const elsewhere = path.join(root, 'copy.mp4');
+  fs.copyFileSync(mp4, elsewhere);
+  fs.utimesSync(elsewhere, new Date(NOW - 60_000), new Date(NOW - 60_000));
+  const md = toMarkdown(j).replaceAll('- [ ]', '- [x]');
+  P.editApproved(ctx, j.id, md);
+  for (const f of ['video.mp4', 'video.srt', 'review.json']) assert.ok(!fs.existsSync(path.join(local, f)), `${f} is stale`);
+  assert.ok(fs.existsSync(path.join(local, 'scene_01.png')), 'the scenes stay, so only what changed is redone');
+  assert.throws(() => P.attach(ctx, j.id, elsewhere), /made before the script was edited/);
+  const fresh = fakeLocalRender(ctx, j.id);
+  assert.equal(P.attach(ctx, j.id, fresh).stage, 'rendered', 'a new render is accepted');
 });

@@ -54,7 +54,7 @@ def _es_sounds(w: str) -> str:
     purpose: "Valedupar" for "Valledupar" is what this should catch."""
     w = w.replace("z", "s").replace("v", "b").replace("ce", "se").replace("ci", "si")
     w = re.sub(r"(?<=.)y$", "i", w)  # "y" alone stays
-    return re.sub(r"h(?=[aeiou])", "", w)
+    return re.sub(r"(?<!c)h(?=[aeiou])", "", w)  # the h in "ch" is a sound: chico is not cico
 
 
 LANGS = {
@@ -112,8 +112,12 @@ def compare(expected: str, heard: list[dict], unsure: float = 0.5, lang: str | N
                     (i1 > 0 and a[i1 - 1].endswith(a[i1].replace("y", "i"))) or
                     (i2 < len(a) and a[i2].startswith(a[i1].replace("y", "i")))):
                 continue
+            if skip and set(a[i1:i2]) <= skip:
+                continue
             out.append({"kind": "missing", "said": "", "want": meant, "at": at})
         elif op == "insert":
+            if skip and set(b[j1:j2]) <= skip:
+                continue
             out.append({"kind": "extra", "said": said, "want": "", "at": at})
         elif op == "replace":
             # Whisper joining or splitting words ("a el" / "al") is not an error.

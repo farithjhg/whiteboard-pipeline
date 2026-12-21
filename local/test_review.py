@@ -56,6 +56,16 @@ class OtherLanguages(unittest.TestCase):
         d = R.compare("Ajá, compadre. Párele bola a esto.", heard("Ajá compadre padre le bola esto"), lang="es",
                       ignore=("Párele",))
         self.assertEqual(d, [])
+        self.assertEqual(R.compare("Ajá, compadre Wilfran.", heard("Ajá compadre"), lang="es", ignore=("Wilfran",)), [],
+                         "an ignored word Whisper left out is not a skip")
+        self.assertEqual(R.compare("Ajá, compadre.", heard("Ajá compadre Wilfran"), lang="es", ignore=("Wilfran",)), [],
+                         "nor one it added")
+        self.assertEqual([x["kind"] for x in R.compare("Ajá, compadre.", heard("Ajá compadre bola"), lang="es",
+                                                       ignore=("Wilfran",))], ["extra"])
+
+    def test_ch_is_a_sound_of_its_own(self):
+        self.assertNotEqual(R.sound_key("chico"), R.sound_key("cico"))
+        self.assertEqual(R.sound_key("hola"), R.sound_key("ola"))
 
 
 class Sound(unittest.TestCase):
