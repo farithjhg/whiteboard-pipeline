@@ -984,28 +984,46 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
                         agent="drawing checker", what=png.stem.replace("_", " "))
 
 
+def pixel_advice(why: str) -> str:
+    """A failed pixel test, said as something the art director can act on."""
+    if why.startswith("edges are not white"):
+        return f"{why}: the drawing ran off the edges of the frame; fewer or smaller things, with white space all around"
+    if why.startswith("too little white"):
+        return f"{why}: too much was drawn or filled in; fewer objects, smaller, no filled background"
+    if why == "almost blank":
+        return "almost blank: the main object was not drawn; name it more plainly"
+    return why
+
+
 def check_note(v: dict | None, pixels: str) -> str:
     """One line on a try, for the art director."""
     if not v:
-        return pixels
+        return pixel_advice(pixels)
     seen = f"it looks like {v['looks_like']}" if v.get("looks_like") else ""
-    return "; ".join(x for x in (v.get("problems", "").strip(), seen) if x) or pixels
+    return "; ".join(x for x in (v.get("problems", "").strip(), seen) if x) or pixel_advice(pixels)
 
 
 def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str = "", look: str = "sketch",
                     cast: list[dict] | None = None) -> str:
     """The art director: a new description for a scene the image model drew
     badly, from what the checks saw and what the person asked for."""
-    names = [c["name"] for c in cast or [] if c["name"] in (sc.get("cast") or [])]
+    who = [c for c in cast or [] if c["name"] in (sc.get("cast") or [])]
     seen = [x for x in seen if x]
+    tried = list(dict.fromkeys(r["from"] for r in sc.get("rewrites") or [] if r.get("from") and r["from"] != sc["drawing"]))
     prompt = (
         "You are the art director of a whiteboard explainer video. The image model drew this scene badly; "
         "write a new description for it.\n\n"
         f"Narration during the scene: {sc['narration']}\n"
         f"The description it was given: {sc['drawing']}\n"
         + ("What the checker saw in the drawings it made:\n" + "\n".join(f"- {x}" for x in seen[-6:]) + "\n" if seen else "")
+        + ("Descriptions already tried, which also failed (write something different):\n"
+           + "\n".join(f"- {x}" for x in tried[-4:]) + "\n" if tried else "")
         + (f"What the person making the video asks for: {note}\n" if note else "")
-        + (f"Keep these characters by name and do not describe their looks: {', '.join(names)}\n" if names else "")
+        + ("The characters, whose looks the image model is given separately:\n"
+           + "\n".join(f"- {c['name']}: {c['look']}" for c in who) + "\n"
+           "Keep them by name and do not describe their looks or clothes: never dress them differently from "
+           "this (no wedding dress, uniform or costume of your own), or the character checker will fail it.\n"
+           if who else "")
         + "\nRules: one to three sentences in English. Show the main idea with one or two big, concrete objects in "
         "plain everyday words, and leave out the rest. Avoid words an image model can take for something else "
         "(\"a curling wave\" became a curling stone; say \"a tall breaking ocean wave\"). Say which way arrows "

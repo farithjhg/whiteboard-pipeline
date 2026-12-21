@@ -91,6 +91,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CheckWords(unittest.TestCase):
+    def test_the_review_says_what_the_drawing_check_saw(self):
+        self.assertEqual(R.check_words({"vision": {"problems": "a gray background", "looks_like": "a car"}}),
+                         "a gray background; it looks like a car")
+        self.assertEqual(R.check_words({"pixels": "edges are not white (85% white)"}), "edges are not white (85% white)")
+        self.assertEqual(R.check_words({"passed": False}), "look at it")
+
+
 class OnlySomeScenes(unittest.TestCase):
     """The director's later rounds: the characters of redrawn scenes are looked at again, the rest kept."""
 

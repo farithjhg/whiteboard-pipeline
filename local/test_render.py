@@ -1148,3 +1148,31 @@ class AgentLog(unittest.TestCase):
         self.assertEqual(steps[0]["agent"], "listener")
         self.assertIn("500", steps[3]["detail"])
         self.assertEqual(steps[2]["id"], steps[3]["id"])
+
+
+class ArtDirector(unittest.TestCase):
+    def test_a_failed_pixel_test_says_what_to_do(self):
+        self.assertIn("white space all around", render.check_note(None, "edges are not white (85% white)"))
+        self.assertIn("fewer objects", render.check_note(None, "too little white background (40%)"))
+        self.assertEqual(render.check_note({"problems": "a photo", "looks_like": "a car"}, "x"), "a photo; it looks like a car")
+
+    def test_it_is_told_the_cast_and_what_was_tried(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["content"])
+                return {"drawing": "The young man holds a suitcase."}
+
+        cast = [{"name": "the young woman", "look": "a red floral dress"}, {"name": "the singer", "look": "blue shirt"}]
+        sc = {"n": 13, "narration": "Ella se casó.", "drawing": "The young woman wears a white wedding dress.",
+              "cast": ["the young woman"], "rewrites": [{"from": "A bride and a groom."},
+                                                        {"from": "The young woman wears a white wedding dress."}]}
+        out = render.rewrite_drawing(Ol(), "m", sc, ["edges are not white"], "red dress", cast=cast)
+        self.assertEqual(out, "The young man holds a suitcase.")
+        p = asked[0]
+        self.assertIn("- the young woman: a red floral dress", p)
+        self.assertNotIn("blue shirt", p, "only the characters in the scene")
+        self.assertIn("no wedding dress", p)
+        self.assertIn("- A bride and a groom.", p)
+        self.assertEqual(p.count("white wedding dress."), 1, "the current description is not listed as tried")

@@ -238,6 +238,17 @@ def cast_problems(n: int, name: str, verdict: dict) -> list[dict]:
     return out
 
 
+def check_words(check: dict) -> str:
+    """What the render's drawing check saw, for the person and the art director
+    (who otherwise gets a note that says nothing)."""
+    v = check.get("vision") or {}
+    said = [x for x in (v.get("problems", "").strip(),
+                        f"it looks like {v['looks_like']}" if v.get("looks_like") else "") if x]
+    if not said and check.get("pixels"):
+        said = [check["pixels"]]
+    return "; ".join(said) or "look at it"
+
+
 def duration(path: Path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
                        capture_output=True, text=True, env=ENV)
@@ -291,7 +302,7 @@ def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=
     for sc in scenes:
         if sc.get("check") and not sc["check"].get("passed", True):
             problems.append({"area": "picture", "scene": sc["n"], "severity": "look",
-                             "text": f"the drawing never passed its check: {sc['check'].get('problems') or 'see it'}"})
+                             "text": f"the drawing never passed its check: {check_words(sc['check'])}"})
 
     if vision and cast:
         sys.path.insert(0, str(HERE))
