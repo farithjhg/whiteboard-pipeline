@@ -1248,6 +1248,7 @@ def main(argv: list[str] | None = None) -> None:
     # director rewrites the scene's drawing from what the check sees in it and
     # the note (the person's words, or what the final reviewer found).
     notes = {int(k): str(v) for k, v in json.loads(a.improve_notes or "{}").items()}
+    improved_from = {}  # scene -> the description its old drawing was made from
     a.improve = sorted(set(a.improve) | set(notes))
     for n in a.improve:
         sc = next((x for x in manifest["scenes"] if x["n"] == n), None)
@@ -1265,6 +1266,7 @@ def main(argv: list[str] | None = None) -> None:
         sc["check"] = None
         if png.exists():
             png.replace(work / f"scene_{n:02d}.before.png")
+            improved_from[n] = old
         print(f"  new drawing: {sc['drawing']}")
     if a.improve:
         save()
@@ -1328,6 +1330,18 @@ def main(argv: list[str] | None = None) -> None:
                 if passed:
                     break
             if not passed:
+                before = work / f"scene_{sc['n']:02d}.before.png"
+                if not usable.exists() and sc["n"] in improved_from and before.exists():
+                    # Improving it made nothing usable: the old drawing stays,
+                    # so the video (and the director) can carry on.
+                    png.rename(work / f"scene_{sc['n']:02d}.rejected.png")
+                    shutil.copyfile(before, png)
+                    sc["drawing"] = improved_from[sc["n"]]
+                    sc["check"] = {"passed": False, "attempts": 0,
+                                   "pixels": "the improved drawings were never usable; kept the one from before"}
+                    save()
+                    print(f"  scene {sc['n']:02d}: no new try was usable; kept the drawing from before")
+                    continue
                 if not usable.exists():
                     # Gray, textured or photo-like on every try: animating it
                     # would make a bad video, so stop before animating.

@@ -988,6 +988,37 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any("the arrow points up the hill" in q for q in asked))
         self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "the voice is kept")
 
+    def test_an_improvement_that_is_never_usable_keeps_the_old_drawing_and_the_render_goes_on(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+
+        class GrayAfterwards(FakeDrawer):
+            gray = False
+
+            def draw(self, prompt, seed, out):
+                super().draw(prompt, seed, out)
+                if GrayAfterwards.gray:
+                    from PIL import Image
+                    Image.new("RGB", (640, 360), (150, 150, 150)).save(out)
+
+        job, args = self._render_with(GrayAfterwards, ["--no-vision-check"])
+        render.main(args)
+        work = job / "local"
+        old_png = (work / "scene_02.png").read_bytes()
+        old_drawing = json.loads((work / "scenes.json").read_text())["scenes"][1]["drawing"]
+        GrayAfterwards.gray = True
+        self.addCleanup(setattr, GrayAfterwards, "gray", False)
+        render.main(args + ["--improve", "2", "--note", "a bus"])
+        self.assertEqual((work / "scene_02.png").read_bytes(), old_png)
+        self.assertTrue((work / "scene_02.rejected.png").exists())
+        sc = json.loads((work / "scenes.json").read_text())["scenes"][1]
+        self.assertEqual(sc["drawing"], old_drawing, "the description matches the drawing kept")
+        self.assertFalse(sc["check"]["passed"])
+        self.assertIn("kept the one from before", sc["check"]["pixels"])
+        self.assertTrue((work / "video.mp4").exists())
+
     def test_the_director_sends_scenes_back_each_with_its_own_note_and_the_panel_sees_every_step(self):
         try:
             import whiteboard_animator  # noqa: F401

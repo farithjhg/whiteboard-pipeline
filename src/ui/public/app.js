@@ -725,12 +725,22 @@ function renderSection(d, { canAttach }) {
     if (failedScenes.length) {
       bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: 'Press Improve on a scene: the art director looks at the drawing, rewrites its description and draws it again. Say what to change, or leave it to the agent.' }));
     }
+    if (job.stage === 'approved' && running) {
+      bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: mine
+        ? 'Improve and Replace image come back when this render or the director finishes. The Models panel shows what it is doing.'
+        : `Improve and Replace image come back when the render of ${running.jobId} finishes.` }));
+    }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
       const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
       const editable = job.stage === 'approved' && !running;
       const failed = c && !c.passed && c.source !== 'upload';
-      const imageTools = editable && h('div', { class: 'row scene-tools' },
+      // While a render or the director runs, the buttons stay in view, greyed
+      // out, rather than vanish: two renders on the same scenes would collide.
+      const busyTools = job.stage === 'approved' && running && s.image && c?.source !== 'upload' && h('div', { class: 'row scene-tools' },
+        h('button', { class: 'quiet small', disabled: true, title: mine ? `Wait: ${running.label.split(' v20')[0].toLowerCase()} is working on this video` : `Wait: a render is running (${running.jobId})` },
+          s.rewrites ? `Improve again (${s.rewrites})` : 'Improve'));
+      const imageTools = editable ? h('div', { class: 'row scene-tools' },
         s.image && c?.source !== 'upload' && h('button', {
           class: `${failed ? 'primary' : 'quiet'} small`,
           title: 'The art director looks at this drawing, rewrites its description and draws it again. The voice and the other scenes are kept.',
@@ -751,7 +761,7 @@ function renderSection(d, { canAttach }) {
           await dropMedia(job.id, 'scene-image', s.n);
           toast(`Scene ${s.n} will be drawn again on the next render`);
           route();
-        } }, 'Draw it instead'));
+        } }, 'Draw it instead')) : busyTools;
       const imgUrl = s.image ? `/files/${job.id}/${s.image}?v=${Date.now()}` : null;
       return h('figure', { class: 'scene' },
         imgUrl
