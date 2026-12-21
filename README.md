@@ -54,6 +54,7 @@ wbp draft --top 3            # the local model writes three scripts into output/
 wbp approve <id>             # refuses while a claim is unticked
 wbp render                   # prints the local/render.py command for each approved script
 # run it, then watch output/<id>/local/video.mp4 all the way through
+wbp produce <id>             # optional: the director checks it and redoes failed voices and drawings
 wbp attach <id>              # makes that video (and its video.srt subtitles) the one that gets uploaded
 wbp upload                   # uploads as private (or scheduled, see below), with the subtitles as a caption track
 wbp status                   # every job and its stage
@@ -61,6 +62,8 @@ wbp ui                       # the same steps in the browser, with a Render butt
 ```
 
 **Fixing what you see.** A drawing you don't like: **Improve** under the scene in `wbp ui` (or `render.py --improve N --note "…"`) has the art director rewrite its description and draw it again; drawings that fail the check every time get the same treatment on their own (`--rewrites`, 2 by default). A sentence you want to change after approving: **Edit the script** on the job page, which checks it again and proofreads it. Details in section 8 of the Mac guide.
+
+**The director.** `wbp produce <id>` (or **Fix until it passes** on the job page) renders, checks, and sends every voice the listener heard wrong and every drawing the reviewer flagged back to its agent, until the check passes, for up to 3 rounds. In `wbp ui`, the **Models** panel shows each step live: which agent, which model, on what, for how long.
 
 **Subtitles.** Every render writes `local/video.srt` from the approved words, timed to the voice. `wbp upload` sends it as a subtitle track; this needs `wbp auth-youtube` to have been run since subtitles were added, or the log tells you to add the file in Studio. `local/burn_subtitles.py` burns it into a copy (`video.subs.mp4`) for Shorts and social posts.
 

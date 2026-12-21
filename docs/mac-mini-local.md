@@ -258,6 +258,15 @@ wbp ui                       # opens http://127.0.0.1:4777 (Ctrl+C stops it)
 
 The **Board** shows every video as a note in its stage column, with a button for the next step. A script under review opens in an editor with its claims as checkboxes. Ticking one ticks it in `script.md`, and **Approve script** stays greyed out until every claim is ticked. An approved script has **Render video**, which runs `local/render.py` with its log streaming live. Afterwards the page shows the video and every scene with its check result. You click **Use this video** after watching it, then **Upload to YouTube**, which asks you to confirm first.
 
+**Fix until it passes: the director.** On an approved video's page, **Fix until it passes** (or `wbp produce <id> [--rounds N]`) renders if there is no video yet, then runs the final check, and sends what failed back to the agent that made it:
+
+- a scene whose voice the listener heard wrong (a word skipped, changed or added) is spoken again from new seeds, with two more takes each time to choose from;
+- a scene whose drawing was flagged (a character drawn twice or not as cast, a drawing that never passed its check) goes to the art director with the reviewer's words as its note, and is drawn again.
+
+Then it checks again, up to 3 rounds. After the first round it looks again only at the characters of the scenes it redrew (looking at one takes the vision model half a minute or more); voices are always heard in full. It stops when the check passes, when only you can fix what is left (loudness, things marked "listen" or "look"), or after its rounds, and says which. A round with a few scenes takes 5 to 15 minutes. It never uses or uploads the video: you still watch it.
+
+**Models at work.** The **Models** button at the top right opens a side panel with every step an agent asks a model, live: who (art director, narrator, listener, character checker, proofreader, assistant…), which model, on what scene, and for how long, plus what Ollama holds in memory and how big it is. A run of the same agent is one row ("listener ×23"). The scripts print these steps only for `wbp ui` (it sets `WBP_ACTIVITY=1`); in a terminal nothing changes.
+
 **Changing an approved script.** On an approved video's page, **Edit the script** opens it again. Saving runs the same checks as approving (every claim ticked, the opening, the beats' facts), then the proofreader. Render again to hear and see the change: only scenes whose words changed are narrated and drawn again.
 
 The **Assistant** is `gemma4:31b` with read access to your jobs, scripts, scene checks and logs. Ask it things like "Which claims need a source?" or "Why did scene 2 fail?". It can't run anything itself. It offers the next step as a button, and nothing happens until you click it. Each answer takes about 30–60 seconds.
