@@ -3,7 +3,7 @@
 // Shared by the CLI and the local web UI.
 import { need } from './config.js';
 import { Store } from './store.js';
-import { YouTubeResearch, YouTubeUploader, accessToken } from './youtube.js';
+import { YouTubeResearch, YouTubeUploader, accessToken, grantedScopes, CAPTION_SCOPE } from './youtube.js';
 
 export function context(cfg, { log = (m) => console.log(m) } = {}) {
   const store = new Store(cfg.paths.data);
@@ -23,7 +23,8 @@ export function context(cfg, { log = (m) => console.log(m) } = {}) {
       uploader: async () => {
         need(youtubeOAuth.clientId, 'YOUTUBE_CLIENT_ID', 'Create a Desktop OAuth client in Google Cloud.');
         need(youtubeOAuth.clientSecret, 'YOUTUBE_CLIENT_SECRET', 'Create a Desktop OAuth client in Google Cloud.');
-        return new YouTubeUploader({ token: await accessToken(youtubeOAuth) });
+        const token = await accessToken(youtubeOAuth);
+        return new YouTubeUploader({ token, captions: grantedScopes(youtubeOAuth.dataDir).includes(CAPTION_SCOPE) });
       },
     },
   };

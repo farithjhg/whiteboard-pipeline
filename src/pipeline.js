@@ -11,6 +11,7 @@ import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFa
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { cleanMetadata, videoResource } from './youtube.js';
 import { rightsProblems, musicCredits } from './music.js';
+import { agentLanguage } from './config.js';
 
 function jobDir(cfg, id) {
   const dir = path.join(cfg.paths.output, id);
@@ -273,6 +274,11 @@ export function attach(ctx, id, videoFile) {
   if (!fs.existsSync(videoFile)) throw new Error(`No file ${videoFile}`);
   const dest = path.join(jobDir(cfg, id), 'video.mp4');
   fs.copyFileSync(videoFile, dest);
+  // Subtitles render.py wrote next to the video travel with it, for upload.
+  const srt = videoFile.replace(/\.[^./]+$/, '.srt');
+  const srtDest = path.join(jobDir(cfg, id), 'video.srt');
+  if (srt !== videoFile && fs.existsSync(srt)) fs.copyFileSync(srt, srtDest);
+  else fs.rmSync(srtDest, { force: true });
   const bytes = fs.statSync(dest).size;
   return store.update(id, { stage: 'rendered', video: { file: path.relative(cfg.paths.root, dest), bytes, source: path.resolve(videoFile) } }, 'video attached');
 }
@@ -286,6 +292,7 @@ export function unattach(ctx, id) {
   if (job.stage !== 'rendered') throw new Error(`${id} is ${job.stage}; only a rendered video waiting for upload can go back`);
   if (job.youtube?.sessionUrl) throw new Error(`${id} has an upload in progress; run wbp upload to finish it first`);
   fs.rmSync(path.join(jobDir(cfg, id), 'video.mp4'), { force: true });
+  fs.rmSync(path.join(jobDir(cfg, id), 'video.srt'), { force: true });
   return store.update(id, { stage: 'approved', video: null }, 'video set aside to change it');
 }
 
@@ -357,6 +364,22 @@ export async function upload(ctx, { limit, ids } = {}) {
           log(`  ${err.message}`);
         }
         break;
+      }
+      // The subtitles go up after the video; a failure here never undoes the upload.
+      const srt = path.join(cfg.paths.output, job.id, 'video.srt');
+      if (fs.existsSync(srt)) {
+        const language = agentLanguage(cfg);
+        if (uploader.captions === false) {
+          log(`  subtitles not sent: the YouTube sign-in does not allow captions. Run "wbp auth-youtube" again, or add ${path.relative(cfg.paths.root, srt)} in YouTube Studio.`);
+        } else {
+          try {
+            await uploader.setCaptions(result.id, srt, { language });
+            job = store.update(job.id, { youtube: { ...job.youtube, captions: language } });
+            log(`  subtitles added (${language})`);
+          } catch (err) {
+            log(`  ${err.message}. Add ${path.relative(cfg.paths.root, srt)} in YouTube Studio instead.`);
+          }
+        }
       }
       uploaded.push(job);
     } catch (err) {

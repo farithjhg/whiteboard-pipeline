@@ -11,7 +11,12 @@ const API = 'https://www.googleapis.com/youtube/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/youtube/v3';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
-const SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+// youtube.upload sends videos; youtube.force-ssl is what captions.insert needs.
+// A sign-in from before subtitles has only the first: uploads still work, and
+// subtitles wait until "wbp auth-youtube" is run again.
+export const UPLOAD_SCOPE = 'https://www.googleapis.com/auth/youtube.upload';
+export const CAPTION_SCOPE = 'https://www.googleapis.com/auth/youtube.force-ssl';
+const SCOPE = `${UPLOAD_SCOPE} ${CAPTION_SCOPE}`;
 
 export function parseDuration(iso) {
   const m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(iso ?? '');
@@ -131,6 +136,15 @@ async function postToken(fetchImpl, form) {
   return body;
 }
 
+// The scopes the saved sign-in was granted, from the token file.
+export function grantedScopes(dataDir) {
+  try {
+    return (JSON.parse(fs.readFileSync(tokenPath(dataDir), 'utf8')).scope ?? '').split(/\s+/).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export async function accessToken({ clientId, clientSecret, dataDir, fetchImpl = fetch }) {
   const file = tokenPath(dataDir);
   if (!fs.existsSync(file)) throw new Error('No YouTube sign-in yet. Run "wbp auth-youtube" first.');
@@ -183,10 +197,12 @@ export function videoResource(meta, cfg, publishAt) {
 }
 
 export class YouTubeUploader {
-  constructor({ token, fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  constructor({ token, fetchImpl = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), captions = true }) {
     this.token = token;
     this.fetch = fetchImpl;
     this.sleep = sleep;
+    // false when the sign-in lacks youtube.force-ssl: setCaptions would be refused.
+    this.captions = captions;
   }
 
   async startSession(resource, size, notifySubscribers) {
@@ -268,6 +284,30 @@ export class YouTubeUploader {
       if (r.expired) throw new Error('YouTube upload session expired; run upload again to start over');
       start = r.last + 1;
     }
+  }
+
+  // An .srt as the video's subtitle track (captions.insert, 400 quota units).
+  async setCaptions(videoId, srtFile, { language = 'en', name = '' } = {}) {
+    if (!this.captions) throw new Error('subtitles need YouTube access to captions; run "wbp auth-youtube" again to allow it');
+    const boundary = `wbp${crypto.randomBytes(12).toString('hex')}`;
+    const meta = { snippet: { videoId, language, name, isDraft: false } };
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`),
+      Buffer.from(`--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      fs.readFileSync(srtFile),
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const res = await this.fetch(`${UPLOAD}/captions?uploadType=multipart&part=snippet`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body,
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const scope = res.status === 403 && /scope|permission/i.test(out.error?.message ?? '') ? '; run "wbp auth-youtube" again to allow subtitles' : '';
+      throw new Error(`Subtitles ${res.status}: ${out.error?.message ?? 'error'}${scope}`);
+    }
+    return out;
   }
 
   async setThumbnail(videoId, imageFile) {

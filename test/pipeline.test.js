@@ -164,3 +164,49 @@ test('attach takes the rendered video, once', async () => {
   await P.upload(ctx);
   assert.equal(ctx.store.get(j.id).stage, 'uploaded');
 });
+
+test('subtitles travel with the attached video and go up after it', async () => {
+  const root = tmpDir();
+  const uploader = fakeUploader();
+  uploader.captionsSent = [];
+  uploader.setCaptions = async (id, file, opts) => { uploader.captionsSent.push({ id, file, ...opts }); };
+  const cfg = makeCfg(root, { youtube: { defaultLanguage: 'es' } });
+  const ctx = makeCtx(root, { cfg, uploader });
+  const j = approvedJob(ctx);
+  const mp4 = fakeLocalRender(ctx, j.id);
+  fs.writeFileSync(mp4.replace(/\.mp4$/, '.srt'), '1\n00:00:00,000 --> 00:00:01,000\nHola.\n\n');
+  P.attach(ctx, j.id, mp4);
+  const srt = path.join(cfg.paths.output, j.id, 'video.srt');
+  assert.ok(fs.existsSync(srt), 'copied next to the attached video');
+  await P.upload(ctx);
+  assert.deepEqual(uploader.captionsSent, [{ id: 'yt1', file: srt, language: 'es' }]);
+  assert.equal(ctx.store.get(j.id).youtube.captions, 'es');
+});
+
+test('subtitles: a failed or not allowed caption upload never undoes the video upload', async () => {
+  for (const kind of ['refused', 'no scope']) {
+    const root = tmpDir();
+    const uploader = fakeUploader();
+    if (kind === 'no scope') uploader.captions = false;
+    uploader.setCaptions = async () => { throw new Error('Subtitles 403: nope'); };
+    const ctx = makeCtx(root, { uploader });
+    const j = approvedJob(ctx);
+    const mp4 = fakeLocalRender(ctx, j.id);
+    fs.writeFileSync(mp4.replace(/\.mp4$/, '.srt'), '');
+    P.attach(ctx, j.id, mp4);
+    await P.upload(ctx);
+    assert.equal(ctx.store.get(j.id).stage, 'uploaded', kind);
+    assert.ok(ctx.logs.some((l) => /YouTube Studio/.test(l)), `${kind}: says where to add them by hand`);
+  }
+});
+
+test('unattach takes the subtitles away with the video', () => {
+  const root = tmpDir();
+  const ctx = makeCtx(root);
+  const j = approvedJob(ctx);
+  const mp4 = fakeLocalRender(ctx, j.id);
+  fs.writeFileSync(mp4.replace(/\.mp4$/, '.srt'), '');
+  P.attach(ctx, j.id, mp4);
+  P.unattach(ctx, j.id);
+  assert.ok(!fs.existsSync(path.join(ctx.cfg.paths.output, j.id, 'video.srt')));
+});

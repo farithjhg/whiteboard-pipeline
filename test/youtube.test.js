@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import { parseDuration, cleanMetadata, videoResource, YouTubeUploader } from '../src/youtube.js';
+import { parseDuration, cleanMetadata, videoResource, YouTubeUploader, grantedScopes, tokenPath, CAPTION_SCOPE, UPLOAD_SCOPE } from '../src/youtube.js';
 import { makeCfg, tmpDir } from './helpers.js';
 
 test('parseDuration reads ISO 8601 durations', () => {
@@ -111,4 +111,47 @@ test('a saved session that YouTube finished returns the video without re-sending
   const up = new YouTubeUploader({ token: 't', fetchImpl, sleep: async () => {} });
   assert.deepEqual(await up.upload({ file, resource: {}, sessionUrl: 'https://s' }), { id: 'done1' });
   assert.deepEqual(calls, ['bytes */3']);
+});
+
+test('subtitles go up as one multipart captions.insert with the .srt', async () => {
+  const dir = tmpDir();
+  const srt = path.join(dir, 'video.srt');
+  fs.writeFileSync(srt, '1\n00:00:00,000 --> 00:00:02,000\nAjá, compadre.\n\n');
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ id: 'cap1' }) };
+  };
+  const u = new YouTubeUploader({ token: 'tok', fetchImpl });
+  assert.deepEqual(await u.setCaptions('vid9', srt, { language: 'es' }), { id: 'cap1' });
+  const { url, init } = calls[0];
+  assert.match(url, /\/upload\/youtube\/v3\/captions\?uploadType=multipart&part=snippet$/);
+  assert.equal(init.headers.Authorization, 'Bearer tok');
+  const boundary = /boundary=(\S+)/.exec(init.headers['Content-Type'])[1];
+  const body = init.body.toString('utf8');
+  const parts = body.split(`--${boundary}`);
+  assert.equal(parts.at(-1).trim(), '--', 'closed with the final boundary');
+  const meta = JSON.parse(parts[1].split('\r\n\r\n')[1]);
+  assert.deepEqual(meta, { snippet: { videoId: 'vid9', language: 'es', name: '', isDraft: false } });
+  assert.match(parts[2], /Ajá, compadre\./);
+});
+
+test('subtitles: a sign-in without the captions scope is refused before calling YouTube', async () => {
+  const dir = tmpDir();
+  let called = false;
+  const u = new YouTubeUploader({ token: 't', captions: false, fetchImpl: async () => { called = true; } });
+  await assert.rejects(u.setCaptions('v', path.join(dir, 'x.srt')), /wbp auth-youtube/);
+  assert.equal(called, false);
+  const denied = new YouTubeUploader({ token: 't', fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: { message: 'Request had insufficient authentication scopes.' } }) }) });
+  fs.writeFileSync(path.join(dir, 'x.srt'), '');
+  await assert.rejects(denied.setCaptions('v', path.join(dir, 'x.srt')), /403.*wbp auth-youtube/);
+});
+
+test('grantedScopes reads the scopes of the saved sign-in', () => {
+  const dir = tmpDir();
+  assert.deepEqual(grantedScopes(dir), []);
+  fs.writeFileSync(tokenPath(dir), JSON.stringify({ refresh_token: 'r', scope: `${UPLOAD_SCOPE} ${CAPTION_SCOPE}` }));
+  assert.ok(grantedScopes(dir).includes(CAPTION_SCOPE));
+  fs.writeFileSync(tokenPath(dir), JSON.stringify({ refresh_token: 'r', scope: UPLOAD_SCOPE }));
+  assert.ok(!grantedScopes(dir).includes(CAPTION_SCOPE));
 });
