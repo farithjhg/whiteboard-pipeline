@@ -1844,18 +1844,35 @@ window.addEventListener('hashchange', async () => {
 const models = { steps: new Map(), loaded: [], open: false, es: null };
 
 function fmtMs(ms) {
-  const s = Math.max(0, Math.round(ms / 1000));
+  if (ms < 10_000) return `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+}
+
+// A run of steps by the same agent on the same model (the listener going
+// through 23 scenes) is one row: how many, the latest, and the time in all.
+function groupSteps(steps) {
+  const out = [];
+  for (const st of steps) {
+    const g = out.at(-1);
+    if (g && st.status === 'done' && g.status === 'done' && g.agent === st.agent && g.model === st.model && g.jobId === st.jobId) {
+      g.count += 1;
+      g.ms += st.ms ?? 0;
+    } else out.push({ ...st, count: 1, ms: st.ms ?? 0 });
+  }
+  return out;
 }
 
 function stepItem(st) {
   const ms = st.status === 'running' ? Date.now() - st.startedAt : st.ms ?? 0;
+  const here = /^#\/job\/([^/]+)/.exec(location.hash)?.[1];
+  const time = st.status === 'running' ? fmtMs(ms) : st.status === 'error' ? `failed · ${fmtMs(ms)}` : fmtMs(ms);
   return h('li', { class: `step ${st.status}` },
-    h('span', { class: 'who', text: st.agent }),
-    h('span', { class: 'time', text: st.status === 'running' ? fmtMs(ms) : st.status === 'error' ? `failed · ${fmtMs(ms)}` : fmtMs(ms) }),
-    st.what ? h('span', { class: 'what', title: st.what, text: st.what }) : null,
+    h('span', { class: 'who', text: st.count > 1 ? `${st.agent} ×${st.count}` : st.agent }),
+    h('span', { class: 'time', title: st.count > 1 ? 'all of them together' : '', text: time }),
+    st.what ? h('span', { class: 'what', title: st.what, text: st.count > 1 ? `latest: ${st.what}` : st.what }) : null,
     h('span', { class: 'model', text: st.model }),
-    st.jobId ? h('span', { class: 'job' }, h('a', { href: `#/job/${st.jobId}`, text: st.jobId })) : null,
+    st.jobId && st.jobId !== here ? h('span', { class: 'job' }, h('a', { href: `#/job/${st.jobId}`, text: st.jobId })) : null,
     st.status === 'error' && st.detail ? h('span', { class: 'detail', text: st.detail }) : null,
   );
 }
@@ -1863,7 +1880,7 @@ function stepItem(st) {
 function renderModels() {
   const all = [...models.steps.values()];
   const now = all.filter((s) => s.status === 'running').sort((a, b) => a.startedAt - b.startedAt);
-  const done = all.filter((s) => s.status !== 'running').sort((a, b) => (b.startedAt + (b.ms ?? 0)) - (a.startedAt + (a.ms ?? 0))).slice(0, 30);
+  const done = groupSteps(all.filter((s) => s.status !== 'running').sort((a, b) => (b.startedAt + (b.ms ?? 0)) - (a.startedAt + (a.ms ?? 0)))).slice(0, 30);
   const dot = document.getElementById('models-dot');
   dot.className = `models-dot${now.length ? ' on' : done[0]?.status === 'error' ? ' err' : ''}`;
   document.getElementById('models-label').textContent = now.length
@@ -1873,7 +1890,7 @@ function renderModels() {
   document.getElementById('models-now').replaceChildren(...(now.length ? now.map(stepItem) : [h('li', { class: 'empty', text: 'Nothing running. Steps show up here as soon as an agent asks a model.' })]));
   document.getElementById('models-done').replaceChildren(...(done.length ? done.map(stepItem) : [h('li', { class: 'empty', text: 'Nothing yet.' })]));
   document.getElementById('models-loaded').replaceChildren(...(models.loaded.length
-    ? models.loaded.map((m) => h('span', { class: 'chip', title: m.until ? `in memory until ${new Date(m.until).toLocaleTimeString()}` : '', text: `${m.name}${m.gb ? ` · ${m.gb} GB` : ''}` }))
+    ? models.loaded.map((m) => h('span', { class: 'mchip', title: m.until ? `in memory until ${new Date(m.until).toLocaleTimeString()}` : '', text: `${m.name}${m.gb ? ` · ${m.gb} GB` : ''}` }))
     : [h('span', { class: 'none', text: 'Ollama holds no model in memory.' })]));
 }
 

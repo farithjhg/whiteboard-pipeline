@@ -1432,6 +1432,7 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .models[hidden] { display: none; }
 @media (min-width: 1180px) {
   body.models-open .board-shell { margin-right: 344px; }
+  body.models-open .top { padding-right: 344px; }
 }
 .models-head { display: flex; align-items: center; justify-content: space-between; }
 .models h2 { margin: 0; font: 700 var(--step-0) var(--head); color: #fff; }
@@ -1439,7 +1440,7 @@ button.small { padding: 4px 10px; font-size: var(--step--1); }
 .models-close { border: 0; background: transparent; color: var(--console-dim); font-size: 20px; line-height: 1; cursor: pointer; padding: 2px 6px; }
 .models-close:hover { color: #fff; }
 .models-loaded { display: flex; flex-wrap: wrap; gap: 5px; }
-.models-loaded .chip { padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); font: 500 var(--step--2) var(--mono); color: var(--console-ink); }
+.models-loaded .mchip { padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.08); font: 500 var(--step--2) var(--mono); color: var(--console-ink); }
 .models-loaded .none { color: var(--console-dim); font-size: var(--step--2); }
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .steps .empty { color: var(--console-dim); font-size: var(--step--2); }
