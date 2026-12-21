@@ -1139,6 +1139,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
+    ap.add_argument("--subtitles-band", type=float, default=0.0,
+                    help="burn the subtitles into the picture: each drawing is made smaller to leave this bottom part of the frame white (0.16 = 16%%) and the words are written there; 0 = no burnt subtitles (the .srt is written either way)")
     ap.add_argument("--loudness", type=float, default=-14.0, help="LUFS of the finished video (YouTube plays at -14); 0 leaves it")
     ap.add_argument("--draw-fraction", type=float, default=0.55, help="part of each scene spent drawing; the finished drawing stays for the rest")
     ap.add_argument("--draw-max", type=float, default=4.0, help="longest a drawing takes to appear, in seconds")
@@ -1400,9 +1402,20 @@ def main(argv: list[str] | None = None) -> None:
     clipped = any(sc.get("clip") for sc in manifest["scenes"])
     extras = bool(sheet and (sheet.get("bed") or any(b.get("cue") for b in sheet.get("beats", [])))) or (not sheet and music.exists()) or clipped
     voice_only = work / "video_voice.mp4" if extras else out
+    band = min(max(a.subtitles_band, 0.0), 0.3)
+    frames = {}
+    for sc in manifest["scenes"]:
+        png = work / f"scene_{sc['n']:02d}.png"
+        if band:
+            # Room under the drawing for the subtitles, burnt in after the mix.
+            from burn_subtitles import make_room
+            frames[sc["n"]] = work / f"frame_{sc['n']:02d}.png"
+            make_room(png, frames[sc["n"]], band)
+        else:
+            frames[sc["n"]] = png
     print(f"Animating (each drawing takes {a.draw_fraction:.0%} of its scene, at most {a.draw_max:g} s)...")
     durations = paced_render_video(
-        [(work / f"scene_{sc['n']:02d}.png", audio[sc["n"]]) for sc in manifest["scenes"]],
+        [(frames[sc["n"]], audio[sc["n"]]) for sc in manifest["scenes"]],
         voice_only, a.quality, a.draw_fraction, a.draw_max,
     )
     if not durations or len(durations) != len(manifest["scenes"]):
@@ -1431,6 +1444,12 @@ def main(argv: list[str] | None = None) -> None:
     (work / "sounds.json").write_text(json.dumps({"sounds": ledger, "cueSheet": bool(sheet)}, indent=2, ensure_ascii=False))
     if a.loudness:
         normalize_loudness(out, a.loudness)
+    if band and n_cues:
+        from burn_subtitles import burn
+        burnt = work / "video.burning.mp4"
+        burn(out, srt, burnt, band=band)
+        burnt.replace(out)
+        print(f"Subtitles written under the drawings ({band:.0%} of the frame)")
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
     print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
     if flagged:

@@ -131,7 +131,7 @@ test('render runs local/render.py with the configured voice and streams its log'
     const all = [calls[0].cmd, ...calls[0].args];
     assert.ok(all.some((a) => a.endsWith(path.join('local', 'render.py'))));
     assert.ok(all.includes(path.join(s.cfg.paths.output, s.job.id)));
-    assert.deepEqual(all.slice(-2), ['--voice', 'Hugh']);
+    assert.equal(all[all.indexOf('--voice') + 1], 'Hugh');
     assert.equal(calls[0].opts.cwd, s.cfg.paths.root);
     assert.ok(t.log.includes('Done in 9.3 min'));
     assert.ok(!t.log.some((l) => l.includes('%|')), 'progress bars are dropped');

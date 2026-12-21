@@ -88,11 +88,17 @@ def wrap(draw, text: str, font, width: int) -> list[str]:
     return out
 
 
-def cue_picture(text: str, size: tuple[int, int], font_px: int | None = None):
-    """A transparent frame the size of the video with the cue near the bottom."""
+def cue_picture(text: str, size: tuple[int, int], font_px: int | None = None, band: float = 0.0):
+    """A transparent frame the size of the video with the cue near the bottom.
+
+    band: the bottom part of the frame (0.16 = 16%) that render.py keeps white
+    for the subtitles. The cue is then written there in dark ink, like the
+    rest of the whiteboard, with no box over the drawing."""
     from PIL import Image, ImageDraw
 
     w, h = size
+    if band:
+        return band_picture(text, size, font_px, band)
     font_px = font_px or max(16, round(h * 0.055))
     font = load_font(font_px)
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -116,6 +122,47 @@ def cue_picture(text: str, size: tuple[int, int], font_px: int | None = None):
     return im
 
 
+def band_picture(text: str, size: tuple[int, int], font_px: int | None, band: float):
+    from PIL import Image, ImageDraw
+
+    w, h = size
+    top, room = round(h * (1 - band)), round(h * band)
+    font_px = font_px or max(14, round(room * 0.34))
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    while True:  # two lines at most: a smaller font before a third line
+        font = load_font(font_px)
+        lines = wrap(d, text, font, int(w * 0.9))
+        if len(lines) <= 2 or font_px <= 12:
+            break
+        font_px -= 2
+    gap = round(font_px * 0.2)
+    boxes = [d.textbbox((0, 0), l, font=font) for l in lines]
+    line_h = max(b[3] - b[1] for b in boxes)
+    text_h = line_h * len(lines) + gap * (len(lines) - 1)
+    y = top + (room - text_h) // 2
+    for line, b in zip(lines, boxes):
+        x = (w - (b[2] - b[0])) // 2 - b[0]
+        d.text((x, y - b[1]), line, font=font, fill=(22, 27, 34, 255))
+        y += line_h + gap
+    return im
+
+
+def make_room(png: Path, out: Path, band: float) -> None:
+    """The drawing made smaller, at the top of a white frame of the same size,
+    leaving the bottom band empty for the subtitles."""
+    from PIL import Image
+
+    with Image.open(png) as im:
+        rgba = im.convert("RGBA")
+    w, h = rgba.size
+    frame = Image.new("RGB", (w, h), "white")
+    keep = 1 - band
+    small = rgba.resize((max(1, round(w * keep)), max(1, round(h * keep))), Image.LANCZOS)
+    frame.paste(small, ((w - small.width) // 2, 0), small)
+    frame.save(out)
+
+
 def video_size(video: Path) -> tuple[int, int]:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
                         "-of", "csv=p=0:s=x", str(video)], capture_output=True, text=True, env=ENV, check=True)
@@ -137,7 +184,7 @@ def playlist(cues: list[tuple[float, float, str]], pictures: list[Path], blank: 
     return "\n".join(lines) + "\n"
 
 
-def burn(video: Path, srt: Path, out: Path, font_px: int | None = None, crf: int = 18) -> int:
+def burn(video: Path, srt: Path, out: Path, font_px: int | None = None, crf: int = 18, band: float = 0.0) -> int:
     """Writes out; returns the number of cues."""
     cues = parse_srt(srt.read_text(encoding="utf-8"))
     if not cues:
@@ -152,7 +199,7 @@ def burn(video: Path, srt: Path, out: Path, font_px: int | None = None, crf: int
         pictures = []
         for i, (_, _, text) in enumerate(cues):
             p = tmp / f"cue{i:04d}.png"
-            cue_picture(text, size, font_px).save(p)
+            cue_picture(text, size, font_px, band).save(p)
             pictures.append(p)
         (tmp / "cues.ffconcat").write_text(playlist(cues, pictures, blank))
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -174,6 +221,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("video", type=Path)
     ap.add_argument("srt", type=Path, nargs="?", help="default: the video's name with .srt")
     ap.add_argument("-o", "--out", type=Path, help="default: <video>.subs.mp4")
+    ap.add_argument("--band", type=float, default=0.0, help="the video keeps this bottom part white for subtitles (render.py --subtitles-band): write them there in dark ink")
     ap.add_argument("--font-size", type=int, default=None, help="text height in pixels; default about 5.5%% of the video's height")
     a = ap.parse_args(argv)
     if not a.video.exists():
@@ -182,7 +230,7 @@ def main(argv: list[str] | None = None) -> None:
     if not srt.exists():
         raise SystemExit(f"No {srt}. Render the video again to write it, or pass the .srt to use.")
     out = a.out or a.video.with_name(a.video.stem + ".subs.mp4")
-    n = burn(a.video, srt, out, a.font_size)
+    n = burn(a.video, srt, out, a.font_size, band=a.band)
     print(f"{n} subtitles burnt in -> {out}")
 
 

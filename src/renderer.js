@@ -20,8 +20,9 @@ export function renderCommand(cfg, id, { redraw = false, improve = null, note = 
   // render.py finds music/library.json on its own; a library elsewhere is named.
   const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
   const loud = cfg.agents?.check?.loudness;
+  const band = r.subtitles === 'track' ? [] : ['--subtitles-band', String(r.subtitlesBand ?? 0.16)];
   const level = typeof loud === 'number' && loud !== -14 ? ['--loudness', String(loud)] : [];
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...level, ...library, ...(r.extraArgs ?? [])];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...band, ...level, ...library, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }

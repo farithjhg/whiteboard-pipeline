@@ -124,6 +124,11 @@ export const DEFAULTS = {
     // Narration words per scene, local engine (30 is about 12 s per drawing;
     // 15 changes the picture about every 5 s).
     sceneWords: null,
+    // "burn": the subtitles are written under each drawing, in a white band
+    // the drawing makes room for (subtitlesBand of the frame's height); the
+    // .srt still goes to YouTube as a track. "track": only the .srt.
+    subtitles: 'burn',
+    subtitlesBand: 0.16,
     extraArgs: [], // more local/render.py options, e.g. ["--quantize", "4"]
   },
   ui: {
@@ -214,6 +219,7 @@ export function loadConfig(dir = process.cwd()) {
 //   name, language ("Spanish"), languageCode ("es"), region ("CO"), audience,
 //   voice (how the narration sounds), format ("story" | "explainer"),
 //   arc (default story arc), arcs (more or replaced arcs), look, motifs,
+//   subtitles ("burn" under the drawings, or "track" only),
 //   wikipedia (true: look ideas up in languageCode's Wikipedia; or "es"),
 //   agents (how the proofreader and the final reviewer judge this channel)
 // The narration's language, for the agents.
@@ -237,6 +243,7 @@ export function channelSettings(c) {
   if (c.wikipedia) out.sources.wikipedia = c.wikipedia === true ? c.languageCode ?? 'en' : String(c.wikipedia);
   if (c.look) out.render.look = c.look;
   if (c.motifs) out.render.motifs = c.motifs;
+  if (c.subtitles) out.render.subtitles = c.subtitles;
   if (c.agents) out.agents = c.agents;
   return out;
 }

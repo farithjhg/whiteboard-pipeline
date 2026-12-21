@@ -73,6 +73,27 @@ class Picture(unittest.TestCase):
         self.assertLess(cols.max(), 639)
 
 
+class Band(unittest.TestCase):
+    def test_the_drawing_makes_room_and_the_words_go_there_in_dark_ink(self):
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            png, out = Path(tmp, "a.png"), Path(tmp, "b.png")
+            Image.new("RGB", (1280, 720), (200, 30, 30)).save(png)  # a drawing that fills the frame
+            B.make_room(png, out, 0.16)
+            g = np.asarray(Image.open(out).convert("RGB"))
+            self.assertEqual(g.shape[:2], (720, 1280), "same size")
+            self.assertTrue((g[round(720 * 0.85):] == 255).all(), "the bottom band is white")
+            self.assertEqual(tuple(g[300, 640]), (200, 30, 30), "the drawing is still there")
+        im = np.asarray(B.cue_picture("Wilfran tomó la anécdota de su amigo, la volvió canción, y se la dio a Omar "
+                                      "para que la grabara en Valledupar aquel año.", (1280, 720), band=0.16))
+        rows = np.where(im[:, :, 3].max(axis=1) > 0)[0]
+        self.assertGreaterEqual(rows.min(), round(720 * 0.84), "only in the band, never over the drawing")
+        ink = im[im[:, :, 3] > 240]
+        self.assertLess(ink[:, :3].max(), 60, "dark letters, no box")
+
+
 @unittest.skipUnless(FFMPEG, "needs ffmpeg")
 class EndToEnd(unittest.TestCase):
     def test_burns_only_while_a_cue_is_on_and_keeps_the_sound(self):

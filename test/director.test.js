@@ -109,3 +109,11 @@ test('checkCommand: the director\'s later rounds look only at redrawn scenes', a
   assert.deepEqual(tail([4, 9]), ['--only', '4', '--only', '9']);
   assert.deepEqual(tail([]), ['--only', '0'], 'none looked at again, every verdict kept');
 });
+
+test('renderCommand burns the subtitles under the drawings unless the channel wants a track only', () => {
+  const cfg = makeCfg(tmpDir());
+  const args = renderCommand(cfg, 'v1')[1];
+  assert.equal(args[args.indexOf('--subtitles-band') + 1], '0.16');
+  cfg.render.subtitles = 'track';
+  assert.ok(!renderCommand(cfg, 'v1')[1].includes('--subtitles-band'));
+});
