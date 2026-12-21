@@ -101,7 +101,9 @@ export function renderCommand(cfg, id, { redraw = false } = {}) {
   const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
   // render.py finds music/library.json on its own; a library elsewhere is named.
   const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...library, ...(r.extraArgs ?? [])];
+  const loud = cfg.agents?.check?.loudness;
+  const level = typeof loud === 'number' && loud !== -14 ? ['--loudness', String(loud)] : [];
+  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...level, ...library, ...(r.extraArgs ?? [])];
   // caffeinate keeps the Mac awake for a long render.
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }

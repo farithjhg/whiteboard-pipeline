@@ -3,7 +3,9 @@
 
     ~/wbp-tts/bin/python local/review_video.py output/<id> [--no-vision]
 
-Runs in the Python that has mlx-whisper (the one that clones the voice).
+Runs in the Python that has mlx-whisper (the one that clones the voice). The
+same checks serve every channel: the language, the words not to flag and the
+loudness target come from the channel's "agents" settings (see check.js).
 Writes output/<id>/local/review.json and prints what it found:
 
 - voice:   each scene's narration heard back with Whisper and compared word by
@@ -42,36 +44,60 @@ ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
 
 # ---------- voice ----------
 
-def sound_key(word: str) -> str:
-    """A word reduced to how it sounds in Latin American Spanish, so spellings
-    Whisper picks for the same sound (Geles / Gélez, Barranquilla / Baranquilla
-    aside) are not taken for a different word. ll and y stay apart on purpose:
-    "Valedupar" for "Valledupar" is exactly what this should catch."""
+# What differs between languages lives here; everything else is the same for
+# every channel. A language without an entry is compared on plain letters, and
+# numbers written in digits on one side are not judged.
+def _es_sounds(w: str) -> str:
+    """Latin American Spanish: spellings Whisper picks for the same sound
+    (Geles / Gélez, Monchy / Monchi) are the same word. ll and l stay apart on
+    purpose: "Valedupar" for "Valledupar" is what this should catch."""
+    w = w.replace("z", "s").replace("v", "b").replace("ce", "se").replace("ci", "si")
+    w = re.sub(r"(?<=.)y$", "i", w)  # "y" alone stays
+    return re.sub(r"h(?=[aeiou])", "", w)
+
+
+LANGS = {
+    "es": {"spoken": spoken_es, "number": number_es, "sounds": _es_sounds},
+}
+
+
+def lang_of(lang: str | None) -> dict:
+    return LANGS.get((lang or "").split("-")[0].lower(), {})
+
+
+def sound_key(word: str, lang: str | None = "es") -> str:
+    """A word reduced to how it sounds, so a spelling choice is not taken for a
+    different word."""
     import unicodedata
-    w = re.sub(r"\d+", lambda m: number_es(int(m.group())).replace(" ", ""), word.lower())
+    L = lang_of(lang)
+    w = word.lower()
+    if L.get("number"):
+        w = re.sub(r"\d+", lambda m: L["number"](int(m.group())).replace(" ", ""), w)
     w = unicodedata.normalize("NFD", w)
     w = "".join(c for c in w if unicodedata.category(c) != "Mn")
     w = re.sub(r"[^a-z0-9]", "", w)
-    w = w.replace("z", "s").replace("v", "b").replace("ce", "se").replace("ci", "si")
-    w = re.sub(r"(?<=.)y$", "i", w)  # Monchy / Monchi, Mar I / Mary; "y" alone stays
-    w = re.sub(r"h(?=[aeiou])", "", w)
-    return w
+    return L["sounds"](w) if L.get("sounds") else w
 
 
-def tokens(text: str) -> list[str]:
-    return [w for w in spoken_es(text).split() if sound_key(w)]
+def tokens(text: str, lang: str | None = "es") -> list[str]:
+    spoken = lang_of(lang).get("spoken", lambda t: t)
+    return [w for w in spoken(text).split() if sound_key(w, lang)]
 
 
-def compare(expected: str, heard: list[dict], unsure: float = 0.5) -> list[dict]:
+def compare(expected: str, heard: list[dict], unsure: float = 0.5, lang: str | None = "es",
+            ignore: tuple[str, ...] = ()) -> list[dict]:
     """Differences between the script and what Whisper heard.
 
     heard: [{"word", "start", "probability"}] from Whisper.
+    ignore: words the channel does not want flagged (ones Whisper mishears).
     Returns [{"kind": "missing"|"extra"|"changed"|"unsure", "said", "want", "at"}].
     """
-    want = tokens(expected)
-    got = [w for w in heard if sound_key(w["word"])]
-    a = [sound_key(w) for w in want]
-    b = [sound_key(w["word"]) for w in got]
+    want = tokens(expected, lang)
+    got = [w for w in heard if sound_key(w["word"], lang)]
+    a = [sound_key(w, lang) for w in want]
+    b = [sound_key(w["word"], lang) for w in got]
+    skip = {sound_key(w, lang) for x in ignore for w in x.split()}
+    digits = re.compile(r"\d")
     out = []
     sm = SequenceMatcher(None, a, b, autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
@@ -92,10 +118,15 @@ def compare(expected: str, heard: list[dict], unsure: float = 0.5) -> list[dict]
             # Whisper joining or splitting words ("a el" / "al") is not an error.
             if "".join(a[i1:i2]) == "".join(b[j1:j2]):
                 continue
+            # Digits against words in a language without number words: not judged.
+            if bool(digits.search("".join(a[i1:i2]))) != bool(digits.search("".join(b[j1:j2]))):
+                continue
+            if skip and (set(a[i1:i2]) | set(b[j1:j2])) & skip:
+                continue
             out.append({"kind": "changed", "said": said, "want": meant, "at": at})
         else:
             for w in got[j1:j2]:
-                if w.get("probability", 1.0) < unsure:
+                if w.get("probability", 1.0) < unsure and sound_key(w["word"], lang) not in skip:
                     out.append({"kind": "unsure", "said": w["word"].strip(), "want": "", "at": w["start"]})
     return out
 
@@ -119,9 +150,9 @@ def voice_problems(n: int, diffs: list[dict]) -> list[dict]:
     return out
 
 
-def hear(wav: Path) -> list[dict]:
+def hear(wav: Path, lang: str | None = None) -> list[dict]:
     import mlx_whisper
-    r = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language="es", word_timestamps=True,
+    r = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language=(lang or None), word_timestamps=True,
                                condition_on_previous_text=False)
     return [w for s in r.get("segments", []) for w in s.get("words", [])]
 
@@ -146,16 +177,17 @@ def silences(video: Path, longest: float = 2.5) -> list[tuple[float, float]]:
     return list(zip(starts, ends))
 
 
-def sound_problems(level: dict, quiet: list[tuple[float, float]], length: float) -> list[dict]:
+def sound_problems(level: dict, quiet: list[tuple[float, float]], length: float, target: float = -14.0) -> list[dict]:
     out = []
     lufs, peak = level.get("lufs"), level.get("peak")
     if lufs is None:
         out.append({"area": "sound", "scene": None, "severity": "fix", "text": "the video has no sound"})
         return out
-    if lufs < -19 or lufs > -11:
-        out.append({"area": "sound", "scene": None, "severity": "fix" if lufs < -24 or lufs > -9 else "listen",
-                    "text": f"loudness is {lufs:.1f} LUFS; YouTube plays at about -14, so it will sound "
-                            f"{'quiet' if lufs < -14 else 'loud and squashed'}"})
+    off = lufs - target
+    if abs(off) > 3:
+        out.append({"area": "sound", "scene": None, "severity": "fix" if abs(off) > 6 else "listen",
+                    "text": f"loudness is {lufs:.1f} LUFS against {target:g} for this channel, so it will sound "
+                            f"{'quiet' if off < 0 else 'loud and squashed'}"})
     if peak is not None and peak > -0.5:
         out.append({"area": "sound", "scene": None, "severity": "listen",
                     "text": f"peaks reach {peak:.1f} dBFS; it may crackle after YouTube's encoding"})
@@ -215,7 +247,8 @@ def duration(path: Path) -> float:
 
 # ---------- the run ----------
 
-def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=print) -> dict:
+def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=print, lang: str | None = "es",
+           ignore: tuple[str, ...] = (), loudness_target: float = -14.0) -> dict:
     work = job_dir / "local"
     manifest = json.loads((work / "scenes.json").read_text())
     scenes = manifest["scenes"]
@@ -229,7 +262,7 @@ def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=
         if not wav.exists():
             problems.append({"area": "voice", "scene": sc["n"], "severity": "fix", "text": "no narration recorded"})
             continue
-        found = voice_problems(sc["n"], compare(sc["narration"], hear(wav)))
+        found = voice_problems(sc["n"], compare(sc["narration"], hear(wav, lang), lang=lang, ignore=ignore))
         problems += found
         log(f"  scene {sc['n']:02d}: {'; '.join(p['text'] for p in found) or 'ok'}")
 
@@ -239,7 +272,7 @@ def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=
         length = duration(video)
         log("Measuring the sound...")
         level = loudness(video)
-        problems += sound_problems(level, silences(video), length)
+        problems += sound_problems(level, silences(video), length, loudness_target)
         log(f"  {level['lufs']} LUFS, peak {level['peak']} dBFS, {length:.1f} s")
         expected = sum(duration(work / (f"pad_{sc['n']:02d}.wav" if (work / f"pad_{sc['n']:02d}.wav").exists()
                                         else f"scene_{sc['n']:02d}.wav")) for sc in scenes)
@@ -283,8 +316,12 @@ def main() -> None:
     ap.add_argument("--ollama-url", default=os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434"))
     ap.add_argument("--model", default="gemma4:31b", help="the vision model that looks at the drawings")
     ap.add_argument("--no-vision", action="store_true", help="skip looking at the characters (faster)")
+    ap.add_argument("--lang", default="es", help="language of the narration (es, en, ...)")
+    ap.add_argument("--ignore", action="append", default=[], help="a word not to flag; repeatable")
+    ap.add_argument("--loudness", type=float, default=-14.0, help="the channel's loudness target in LUFS")
     a = ap.parse_args()
-    r = review(Path(a.job_dir), a.ollama_url, a.model, vision=not a.no_vision)
+    r = review(Path(a.job_dir), a.ollama_url, a.model, vision=not a.no_vision, lang=a.lang, ignore=tuple(a.ignore),
+               loudness_target=a.loudness)
     fixes = [p for p in r["problems"] if p["severity"] == "fix"]
     notes = [p for p in r["problems"] if p["severity"] != "fix"]
     print(f"\n{'Passed' if r['passed'] else f'{len(fixes)} thing(s) to fix'}"

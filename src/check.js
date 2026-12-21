@@ -7,13 +7,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { agentLanguage } from './config.js';
 
 export const REVIEW_PY = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'local', 'review_video.py');
 const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 
 export function checkCommand(cfg, id, { vision = true } = {}) {
   const python = expandHome(cfg.render.clone?.python ?? '~/wbp-tts/bin/python');
-  const args = [REVIEW_PY, path.join(cfg.paths.output, id), '--model', cfg.script.ollamaModel, '--ollama-url', cfg.script.ollamaUrl, ...(vision ? [] : ['--no-vision'])];
+  const c = cfg.agents?.check ?? {};
+  const args = [REVIEW_PY, path.join(cfg.paths.output, id), '--model', cfg.script.ollamaModel, '--ollama-url', cfg.script.ollamaUrl,
+    '--lang', agentLanguage(cfg), '--loudness', String(c.loudness ?? -14), ...(c.ignore ?? []).flatMap((w) => ['--ignore', w]),
+    ...(vision && c.vision !== false ? [] : ['--no-vision'])];
   return [python, ['-u', ...args]];
 }
 

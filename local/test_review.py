@@ -42,7 +42,27 @@ class Voice(unittest.TestCase):
         self.assertTrue(probs and all(p["severity"] == "listen" for p in probs))
 
 
+class OtherLanguages(unittest.TestCase):
+    def test_english_has_no_spanish_sound_rules(self):
+        d = R.compare("Deploy the Vue app.", heard("Deploy the boo app."), lang="en")
+        self.assertEqual([(x["kind"], x["want"]) for x in d], [("changed", "Vue")])
+        # In Spanish rules b and v sound alike; in English they are different words.
+        self.assertNotEqual(R.sound_key("vote", "en"), R.sound_key("boat", "en"))
+
+    def test_digits_against_words_are_not_judged_without_number_words(self):
+        self.assertEqual(R.compare("It has 16 cores.", heard("It has sixteen cores."), lang="en"), [])
+
+    def test_ignored_words_are_not_flagged(self):
+        d = R.compare("Ajá, compadre. Párele bola a esto.", heard("Ajá compadre padre le bola esto"), lang="es",
+                      ignore=("Párele",))
+        self.assertEqual(d, [])
+
+
 class Sound(unittest.TestCase):
+    def test_the_channel_target_is_used(self):
+        self.assertEqual(R.sound_problems({"lufs": -16.0, "peak": -2.0}, [], 60.0, target=-16), [])
+        self.assertEqual(len(R.sound_problems({"lufs": -16.0, "peak": -2.0}, [], 60.0, target=-9)), 1)
+
     def test_quiet_video_and_silence_inside(self):
         probs = R.sound_problems({"lufs": -26.0, "peak": -3.0}, [(0.0, 3.0), (40.0, 44.0)], 120.0)
         self.assertEqual([p["severity"] for p in probs], ["fix", "listen"])

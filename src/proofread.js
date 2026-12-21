@@ -49,25 +49,29 @@ export const PROOF_SCHEMA = {
   },
 };
 
-const SYSTEM = `You are the copy editor and voice coach of a storytelling YouTube channel. A cloned voice will read the narration aloud exactly as written, so every written mistake becomes a spoken one.
+const SYSTEM = `You are the copy editor and voice coach of a YouTube channel. A cloned voice will read the narration aloud exactly as written, so every written mistake becomes a spoken one.
 
 Find two things.
 
 issues: real mistakes only.
-- spelling and missing written accents (tildes): "Parale" for "Párele", "esta" for "está" when it is the verb.
-- grammar, agreement and punctuation that would make the voice read it wrong (a missing comma before a vocative, a question with no opening sign in Spanish).
-- consistency: the same name spelled two ways.
+- spelling, including missing or wrong written accents in languages that use them.
+- grammar, agreement and punctuation that would make the voice read it wrong (a missing comma that changes the meaning, a question written as a statement).
+- consistency: the same name or term written two ways.
 - clarity: a sentence a listener cannot follow on one hearing.
-The channel speaks the way people speak in its region. Colloquial and regional words and phrases are deliberate: keep them, and only correct how they are written. Never make the narration formal, never change facts, names, numbers, dates or meaning, and never rewrite the style. Most scripts have few real mistakes; an empty list is a good answer.
+Follow the channel's own guide and keep its deliberate words: slang, regional speech and jargon are choices, not mistakes; only correct how they are written, and not even that for the words you are told to keep. Never make the narration more formal, never change facts, names, numbers, dates or meaning, and never rewrite the style. Most scripts have few real mistakes; an empty list is a good answer.
 
-say: words a text-to-speech voice is likely to pronounce wrong: proper names, place names, foreign words, acronyms, and words whose letters a voice could misread (for example "ll" read as "l": Valledupar as "Valedupar"). For each, a respelling with ordinary letters of the narration's language that forces the right sound ("Vayedupar"). Do not list ordinary words a voice reads correctly.`;
+say: words a text-to-speech voice in the narration's language is likely to pronounce wrong: proper names, words from another language (an English product name in Spanish narration, a French name in English), acronyms that are said as a word or letter by letter, and words whose letters the voice could misread. For each, a respelling with ordinary letters of the narration's language that forces the right sound. Do not list words the voice reads correctly.`;
 
 export function proofPrompt({ narration, cfg, known = {} }) {
   const s = cfg.script ?? {};
+  const p = cfg.agents?.proofread ?? {};
   return [
     `Language: ${s.language ?? 'English'}${cfg.niche?.regionCode ? `, as spoken in ${cfg.niche.regionCode}` : ''}.`,
     s.audience ? `Audience: ${s.audience}.` : '',
     s.channelVoice ? `How the channel talks: ${s.channelVoice}` : '',
+    p.guide ? `The channel's writing guide: ${p.guide}` : '',
+    p.keep?.length ? `Deliberate, keep exactly as written: ${p.keep.join(', ')}.` : '',
+    p.terms?.length ? `Names and terms are spelled exactly so: ${p.terms.join(', ')}.` : '',
     Object.keys(known).length ? `The voice already knows how to say: ${Object.keys(known).join(', ')}. Do not list these in say.` : '',
     '',
     'Narration:',
@@ -81,11 +85,15 @@ const wordIn = (word, text) => new RegExp(`(?<![\\p{L}\\p{N}])${escape(word)}(?!
 // What the model found, minus what it invented: a quote not in the
 // narration, a "fix" that changes nothing, a word to respell that the
 // narration does not have or the voice already knows.
-export function keepFindings(found, narration, known = {}) {
+export function keepFindings(found, narration, known = {}, { keep = [] } = {}) {
   const seen = new Set();
+  const kept = keep.map((k) => k.toLowerCase());
   const issues = (found.issues ?? []).filter((i) => {
     const q = i.quote?.trim();
     if (!q || !i.fix?.trim() || i.fix.trim() === q || !narration.includes(q) || seen.has(q)) return false;
+    // A fix that touches a word the channel keeps on purpose is not a fix.
+    const fixed = i.fix.toLowerCase();
+    if (kept.some((k) => q.toLowerCase().includes(k) && !fixed.includes(k))) return false;
     seen.add(q);
     return KINDS.includes(i.kind);
   }).map((i) => ({ ...i, quote: i.quote.trim(), fix: i.fix.trim() }));
@@ -98,6 +106,19 @@ export function keepFindings(found, narration, known = {}) {
     return true;
   }).map((w) => ({ ...w, word: w.word.trim(), as: w.as.trim() }));
   return { issues, say };
+}
+
+// Terms the channel spells one way, written another way in the narration
+// ("Github" for "GitHub", "postgresql" for "PostgreSQL"): found without the model.
+export function termIssues(narration, terms = []) {
+  const out = [];
+  for (const t of terms) {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escape(t)}(?![\\p{L}\\p{N}])`, 'giu');
+    for (const m of new Set(narration.match(re) ?? [])) {
+      if (m !== t) out.push({ quote: m, kind: 'consistency', problem: `the channel writes it "${t}"`, fix: t });
+    }
+  }
+  return out;
 }
 
 // Fixes go into the ## Script section only, and only where the quote is
@@ -151,7 +172,10 @@ export async function proofread(ctx, id, { apply = false } = {}) {
   } catch {
     throw new Error(`${s.ollamaModel} did not answer with a list of findings; try again`);
   }
-  const { issues, say } = keepFindings(found, narration, known);
+  const p = cfg.agents?.proofread ?? {};
+  const { issues: modelIssues, say } = keepFindings(found, narration, known, { keep: p.keep ?? [] });
+  const terms = termIssues(narration, p.terms ?? []);
+  const issues = [...terms, ...modelIssues.filter((i) => !terms.some((t) => t.quote === i.quote))];
   const report = { at: new Date(ctx.now ? ctx.now() : Date.now()).toISOString(), by: s.ollamaModel, issues, say, applied: [], learned: [] };
   if (apply) {
     const r = applyFixes(md, issues);

@@ -150,6 +150,29 @@ export const DEFAULTS = {
     // claims. See README: YouTube treats unreviewed mass-produced AI video as spam.
     required: true,
   },
+  // The agents are the same for every channel; these make them this one's.
+  agents: {
+    // Language of the narration ("es", "en"); default: the cloned voice's
+    // language, else the channel's languageCode, else "en".
+    language: null,
+    proofread: {
+      // How this channel writes, in plain words: what to keep, what to fix.
+      guide: '',
+      // Words and phrases that are deliberate (slang, regional speech, jargon):
+      // never "corrected".
+      keep: [],
+      // Names and terms spelled exactly so (people, places, products).
+      terms: [],
+    },
+    check: {
+      // LUFS of the finished video; YouTube plays at -14.
+      loudness: -14,
+      // Words the reviewer should not flag (ones Whisper mishears).
+      ignore: [],
+      // Look at the recurring characters again with the vision model.
+      vision: true,
+    },
+  },
 };
 
 function merge(base, over) {
@@ -191,7 +214,13 @@ export function loadConfig(dir = process.cwd()) {
 //   name, language ("Spanish"), languageCode ("es"), region ("CO"), audience,
 //   voice (how the narration sounds), format ("story" | "explainer"),
 //   arc (default story arc), arcs (more or replaced arcs), look, motifs,
-//   wikipedia (true: look ideas up in languageCode's Wikipedia; or "es")
+//   wikipedia (true: look ideas up in languageCode's Wikipedia; or "es"),
+//   agents (how the proofreader and the final reviewer judge this channel)
+// The narration's language, for the agents.
+export function agentLanguage(cfg) {
+  return cfg.agents?.language ?? cfg.render?.clone?.lang ?? cfg.youtube?.defaultLanguage ?? cfg.niche?.relevanceLanguage ?? 'en';
+}
+
 export function channelSettings(c) {
   const out = { niche: {}, script: {}, story: {}, render: {}, youtube: {}, sources: {} };
   if (c.language) out.script.language = c.language;
@@ -208,6 +237,7 @@ export function channelSettings(c) {
   if (c.wikipedia) out.sources.wikipedia = c.wikipedia === true ? c.languageCode ?? 'en' : String(c.wikipedia);
   if (c.look) out.render.look = c.look;
   if (c.motifs) out.render.motifs = c.motifs;
+  if (c.agents) out.agents = c.agents;
   return out;
 }
 

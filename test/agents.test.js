@@ -50,3 +50,41 @@ test('the check runs in the voice Python with the script model', () => {
   assert.ok(args.includes('/out/v1') && args.includes('--no-vision'));
   assert.equal(args[args.indexOf('--model') + 1], 'gemma4:31b');
 });
+
+import { termIssues } from '../src/proofread.js';
+import { agentLanguage, channelSettings } from '../src/config.js';
+
+test('a channel keeps its deliberate words: a fix that removes one is dropped', () => {
+  const found = { issues: [
+    { quote: 'Párele bola a esto', kind: 'grammar', problem: 'colloquial', fix: 'Preste atención a esto' },
+    { quote: 'se fue pa la casa', kind: 'spelling', problem: 'pa', fix: 'se fue para la casa' },
+  ], say: [] };
+  const text = 'Ajá, compadre. Párele bola a esto. Y se fue pa la casa.';
+  assert.equal(keepFindings(found, text, {}, { keep: ['párele bola'] }).issues.length, 1);
+  assert.equal(keepFindings(found, text, {}, { keep: ['párele bola', 'pa'] }).issues.length, 1, '"pa" is in "para", so that fix keeps it');
+});
+
+test('terms a channel spells one way are fixed without the model', () => {
+  const r = termIssues('We push to Github, then github runs the tests on Kubernetes.', ['GitHub', 'Kubernetes']);
+  assert.deepEqual(r.map((i) => [i.quote, i.fix]), [['Github', 'GitHub'], ['github', 'GitHub']]);
+});
+
+test('the channel guide, kept words and terms reach the prompt', () => {
+  const p = proofPrompt({ narration: 'x', cfg: { script: { language: 'English' }, agents: { proofread: { guide: 'Plain, no hype.', keep: ['LGTM'], terms: ['GitHub'] } } } });
+  assert.match(p, /writing guide: Plain, no hype\./);
+  assert.match(p, /keep exactly as written: LGTM/);
+  assert.match(p, /spelled exactly so: GitHub/);
+});
+
+test('the agents take the channel language, words to ignore and loudness', () => {
+  const cfg = { render: { clone: { lang: 'es' } }, agents: { check: { loudness: -16, ignore: ['párele'] } }, script: { ollamaModel: 'm', ollamaUrl: 'u' }, paths: { output: '/o' } };
+  const [, args] = checkCommand(cfg, 'v1');
+  assert.equal(args[args.indexOf('--lang') + 1], 'es');
+  assert.equal(args[args.indexOf('--loudness') + 1], '-16');
+  assert.equal(args[args.indexOf('--ignore') + 1], 'párele');
+  assert.equal(agentLanguage({ agents: { language: 'en' }, render: { clone: { lang: 'es' } } }), 'en');
+  assert.equal(agentLanguage({ render: {}, youtube: { defaultLanguage: 'en' } }), 'en');
+  const ch = channelSettings({ languageCode: 'en', agents: { check: { loudness: -16 } } });
+  assert.equal(ch.agents.check.loudness, -16);
+  assert.equal(agentLanguage({ render: {}, ...ch }), 'en', 'languageCode reaches the agents through youtube.defaultLanguage');
+});
