@@ -58,6 +58,30 @@ def pick_window(words: list[dict], max_s: float = 14.0, min_s: float = 6.0) -> t
     return 0, last + 1
 
 
+def heard_seconds(words: list[dict]) -> float:
+    return sum(max(0.0, w["end"] - w["start"]) for w in words)
+
+
+def heard_too_little(words: list[dict], speech_s: float) -> bool:
+    """True when Whisper's words cover under half of the speech in the
+    recording. The punctuated prompt sometimes makes Whisper skip a whole
+    reading and keep only its last words ("Ya está."): a 0.8 s reference
+    then clones the model's default accent, not the speaker's."""
+    return speech_s >= 3.0 and heard_seconds(words) < 0.5 * speech_s
+
+
+def speech_seconds(wav: Path, env: dict) -> float:
+    """Length of the recording minus its silences."""
+    import re
+
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(wav), "-af", "silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"],
+                       capture_output=True, text=True, env=env)
+    total = re.search(r"time=(\d+):(\d+):([\d.]+)", r.stderr.split("silencedetect")[-1])
+    whole = sum(float(x) * m for x, m in zip(total.groups(), (3600, 60, 1))) if total else 0.0
+    quiet = sum(float(x) for x in re.findall(r"silence_duration: ([\d.]+)", r.stderr))
+    return max(0.0, whole - quiet)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("src", type=Path)
@@ -88,6 +112,13 @@ def main(argv: list[str] | None = None) -> None:
         prompt = {"es": "Hola, compadre. ¿Cómo está? Bien, gracias.", "en": "Hello there. How are you? Fine, thanks."}.get(a.lang)
         t = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language=a.lang, word_timestamps=True, initial_prompt=prompt)
         words = [w for s in t["segments"] for w in s.get("words", [])]
+        speech = speech_seconds(wav, env)
+        if heard_too_little(words, speech):
+            print(f"Whisper heard {heard_seconds(words):.1f} s of {speech:.1f} s of speech; listening again without the prompt...", flush=True)
+            t = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language=a.lang, word_timestamps=True)
+            again = [w for s in t["segments"] for w in s.get("words", [])]
+            if heard_seconds(again) > heard_seconds(words):
+                words = again
         if not words:
             raise SystemExit("No speech found in the recording. Check the microphone and try again.")
         i, j = pick_window(words, max_s=a.max_seconds)

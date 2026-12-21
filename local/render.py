@@ -418,6 +418,26 @@ def scene_clips(work: Path, scenes: list[dict], durations: list[float]) -> list:
     return out
 
 
+def fitted_animator(**kw):
+    """whiteboard-animator, with each drawing's schedule squeezed into the
+    time asked for. It traces pieces one after another and gives every piece
+    at least 0.05 s, so a Z-Image drawing with 400 specks of texture took 20 s
+    instead of 4: the screen stayed blank while the specks went first, and the
+    picture was finished only as its scene ended (or never)."""
+    from whiteboard_animator.animator import WhiteboardAnimator
+
+    class Fitted(WhiteboardAnimator):
+        def _schedule_components(self, components, draw_duration, start=0.0):
+            s = super()._schedule_components(components, draw_duration, start)
+            span = max((t + d for _, t, d in s), default=start) - start
+            if span <= draw_duration:
+                return s
+            k = draw_duration / span
+            return [(c, start + (t - start) * k, d * k) for c, t, d in s]
+
+    return Fitted(**kw)
+
+
 def paced_render_video(scenes: list[tuple[Path, Path]], out: Path, quality: str = "medium",
                        draw_fraction: float = 0.55, draw_max: float = 4.0) -> list[float]:
     """Animate (png, wav) scenes and join them. Each drawing is traced over
@@ -426,11 +446,10 @@ def paced_render_video(scenes: list[tuple[Path, Path]], out: Path, quality: str 
     over 70% of the scene, which feels slow on 10-second scenes)."""
     import numpy as np
     from PIL import Image
-    from whiteboard_animator.animator import WhiteboardAnimator
     from whiteboard_animator.render import QUALITY, concatenate, probe_duration
 
     settings = QUALITY.get(quality, QUALITY["medium"])
-    animator = WhiteboardAnimator(fade_duration=0.12)
+    animator = fitted_animator(fade_duration=0.12)
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
     durations = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -486,6 +505,84 @@ def pauses(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[float]
     starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr)]
     ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
     return [(a + b) / 2 for a, b in zip(starts, ends)]
+
+
+def silences(wav: Path, noise_db: int = -35, min_len: float = 0.12) -> list[tuple[float, float]]:
+    """(start, end) of each quiet gap; a gap running to the end ends at the file's end."""
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(wav), "-af", f"silencedetect=noise={noise_db}dB:d={min_len}",
+                        "-f", "null", "-"], capture_output=True, text=True, env=env)
+    starts = [max(0.0, float(x)) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    total = wav_seconds(wav)
+    return [(a, ends[i] if i < len(ends) else total) for i, a in enumerate(starts)]
+
+
+# ---------- subtitles ----------
+
+SUB_LINE = 42  # characters per line, two lines per cue at most
+
+
+def cue_chunks(sentence: str, limit: int = 2 * SUB_LINE) -> list[str]:
+    """A sentence as one cue, or cut at a comma (else a space) near its middle until each fits."""
+    if len(sentence) <= limit:
+        return [sentence]
+    mid = len(sentence) // 2
+    cuts = [m.end() for m in re.finditer(r"[,;:\u2014]\s", sentence)] or [m.start() for m in re.finditer(r" ", sentence)]
+    cut = min(cuts, key=lambda c: abs(c - mid))
+    return cue_chunks(sentence[:cut].strip(), limit) + cue_chunks(sentence[cut:].strip(), limit)
+
+
+def wrap_cue(text: str) -> str:
+    """Two balanced lines when the cue is longer than one line."""
+    if len(text) <= SUB_LINE:
+        return text
+    spaces = [i for i, ch in enumerate(text) if ch == " "]
+    cut = min(spaces, key=lambda i: abs(i - len(text) / 2))
+    return text[:cut] + "\n" + text[cut + 1:]
+
+
+def srt_time(t: float) -> str:
+    ms = int(round(t * 1000))
+    return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def scene_cues(narration: str, start: float, end: float, gaps: list[tuple[float, float]]) -> list[tuple[float, float, str]]:
+    """Cues for one scene's speech, from start to end (seconds in its wav).
+    Time is shared by length of text; a cut between sentences moves to the
+    middle of the nearest real pause."""
+    sentences = [x.strip() for x in re.findall(r"[^.!?]+(?:[.!?]+[\"'\u201d\u2019)]*|$)", re.sub(r"\s+", " ", narration)) if x.strip()]
+    pieces = [(c, k == len(cue_chunks(sn)) - 1) for sn in sentences for k, c in enumerate(cue_chunks(sn))]
+    total = sum(len(c) for c, _ in pieces) or 1
+    mids = [(a + b) / 2 for a, b in gaps if start < (a + b) / 2 < end]
+    cues, t, done = [], start, 0
+    for i, (text, sentence_end) in enumerate(pieces):
+        done += len(text)
+        nxt = end if i == len(pieces) - 1 else start + (end - start) * done / total
+        if sentence_end and i < len(pieces) - 1:
+            near = [m for m in mids if abs(m - nxt) <= 0.8 and m > t + 0.3]
+            if near:
+                nxt = min(near, key=lambda m: abs(m - nxt))
+        cues.append((t, nxt, text))
+        t = nxt
+    return cues
+
+
+def write_srt(path: Path, scenes: list[dict], wavs: list[Path], durations: list[float]) -> int:
+    """Subtitles from the approved words, timed by each scene's recording.
+    Returns the number of cues."""
+    out, at = [], 0.0
+    for sc, wav, dur in zip(scenes, wavs, durations):
+        gaps = silences(wav)
+        length = wav_seconds(wav)
+        start = next((b for a, b in gaps if a <= 0.05), 0.0)
+        end = next((a for a, b in gaps if b >= length - 0.05 and a > start), length)
+        for a, b, text in scene_cues(sc["narration"], start, end, gaps):
+            out.append((at + a, at + b, text))
+        at += dur
+    path.write_text("".join(f"{i}\n{srt_time(a)} --> {srt_time(b)}\n{wrap_cue(t)}\n\n" for i, (a, b, t) in enumerate(out, 1)),
+                    encoding="utf-8")
+    return len(out)
 
 
 def split_old_voices(work: Path, old: dict, scenes: list[dict]) -> dict[int, Path]:
@@ -791,7 +888,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
         "Describe concrete objects, people (as simple figures), arrows and their "
         "arrangement, in one to three sentences. Show a moment that is happening, caught in the middle of an "
         "action (he scratches out a line and stares at the page), never people posing or presenting to the "
-        "viewer. Where it fits, add one or two small, specific, lived-in details of "
+        "viewer. Nobody in the scene draws, writes or points at a board, a screen or the picture itself: the "
+        "drawing is the explanation, never someone showing it. Where it fits, add one or two small, specific, lived-in details of "
         f"{place} (a worn object, something left on a table), never a full background, and never the same "
         "detail in scene after scene. Do not draw maps, flags or diagrams: show places and journeys through "
         "people and objects (a suitcase, a bus, a small airplane). Keep recurring "
@@ -961,7 +1059,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--motif", action="append", default=[], help="how to draw a recurring object, e.g. \"button accordion: round buttons, no piano keys\"; repeatable")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
-    ap.add_argument("--tries", type=int, default=3, help="drawings per scene before keeping the last one")
+    ap.add_argument("--tries", type=int, default=3, help="drawings per scene; if none passes, the last one that passed the pixel test is kept")
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
@@ -999,12 +1097,16 @@ def main(argv: list[str] | None = None) -> None:
     planned = plan_scenes(script, a.scene_words, a.lang)
     key = lambda sc: (sc["narration"], sc.get("picture", ""))
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+    # Only a story (a script in beats) has people who recur. Asked for a cast,
+    # an explainer gets invented ones ("the tourist"), and their detailed looks
+    # turn the drawing into a photo of a person.
+    story = bool(script.get("beats"))
     if manifest and a.redraw_prompts:
         # New cast and drawing descriptions for every scene; voices are kept.
         print("Rewriting the cast and every drawing description (--redraw-prompts)...")
         body_idx = [i for i, sc in enumerate(manifest["scenes"]) if not sc.get("opening")]
         body = [manifest["scenes"][i] for i in body_idx]
-        cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in body], a.look, a.setting)
+        cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in body], a.look, a.setting) if story else []
         for c in cast:
             print(f"  {c['name']}: {c['look']}")
         new = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in body],
@@ -1024,6 +1126,8 @@ def main(argv: list[str] | None = None) -> None:
         fresh = {}
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
+            if cast is None and not story:
+                cast = []
             if cast is None:
                 print("Writing the cast: who recurs and how they look...")
                 cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in planned if not sc.get("opening")], a.look, a.setting)
@@ -1085,12 +1189,19 @@ def main(argv: list[str] | None = None) -> None:
         ol.unload(a.model)
         print(f"Loading Z-Image Turbo (first run downloads the weights)...")
         drawer = Drawer(a.quantize, a.image_model_path, a.steps, a.width, a.height)
+        unusable = []
         for sc in todo:
             png = work / f"scene_{sc['n']:02d}.png"
+            # The latest try that passed the pixel test: kept if no try passes
+            # every check, because the animator can still trace it.
+            usable = work / f"scene_{sc['n']:02d}.usable.png"
+            usable.unlink(missing_ok=True)
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + attempt - 1
                 drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
                 ok, why = pixel_check(png)
+                if ok:
+                    shutil.copyfile(png, usable)
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
                     v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look,
@@ -1106,10 +1217,24 @@ def main(argv: list[str] | None = None) -> None:
                 if ok:
                     break
             else:
-                print(f"  scene {sc['n']:02d}: kept the last try; look at {png} before uploading")
+                if not usable.exists():
+                    # Gray, textured or photo-like on every try: animating it
+                    # would make a bad video, so stop before animating.
+                    png.rename(work / f"scene_{sc['n']:02d}.rejected.png")
+                    unusable.append(sc["n"])
+                    print(f"  scene {sc['n']:02d}: no try passed the pixel test; set aside as scene_{sc['n']:02d}.rejected.png")
+                    continue
+                usable.replace(png)
+                print(f"  scene {sc['n']:02d}: kept the last try that passed the pixel test; look at {png} before uploading")
+            usable.unlink(missing_ok=True)
             if sc.get("opening"):
                 caption(png, sc["opening"]["song"], sc["opening"]["composer"])
                 print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
+        if unusable:
+            raise SystemExit(
+                f"No usable drawing for scene(s) {unusable}: every try was gray, textured or photo-like. "
+                f"Rewrite their \"drawing\" in {manifest_path} with fewer, simpler objects (or raise --tries), "
+                "then run again. The voice and the other drawings are kept.")
 
     # 6. Animate and join. A cue sheet (wbp sound) plans the music beat by
     # beat; without one, local/music.m4a plays under everything.
@@ -1139,6 +1264,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     if not durations or len(durations) != len(manifest["scenes"]):
         durations = [wav_seconds(audio[sc["n"]]) for sc in manifest["scenes"]]
+    srt = out.with_suffix(".srt")
+    n_cues = write_srt(srt, manifest["scenes"], [audio[sc["n"]] for sc in manifest["scenes"]], durations)
+    print(f"Subtitles: {n_cues} cues -> {srt}")
     layers, ledger = [], []
     if sheet:
         layers, ledger = sheet_layers(sheet, manifest["scenes"], durations, pads, a.job_dir, root)
