@@ -61,6 +61,18 @@
     </form>
   </dialog>
 
+  <dialog id="ask">
+    <form method="dialog">
+      <h2 id="ask-title"></h2>
+      <p id="ask-body"></p>
+      <textarea id="ask-text" rows="3" class="ask-text"></textarea>
+      <div class="row end">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button value="ok" id="ask-ok" class="primary"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="palette" class="palette" aria-label="Quick command palette">
     <div class="palette-head">
       <input type="text" id="palette-input" placeholder="Jump to a video, view, or action…" autocomplete="off" spellcheck="false">

@@ -85,9 +85,13 @@ CHECK_SCHEMA = {
         "matches_scene": {"type": "boolean"},
         "has_text": {"type": "boolean"},
         "wrong_motif": {"type": "boolean"},
+        "looks_like": {"type": "string"},
+        "subject_wrong": {"type": "boolean"},
         "problems": {"type": "string"},
     },
 }
+
+REWRITE_SCHEMA = {"type": "object", "required": ["drawing"], "properties": {"drawing": {"type": "string"}}}
 
 SAMPLE_RATE = 24_000  # Phonon: 16-bit mono PCM at 24 kHz
 CLONE_HELPER = Path(__file__).with_name("tts_clone.py")
@@ -960,6 +964,9 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
         "or missing decoration, or a different arrangement is fine and still counts as true.\n"
         "has_text: does it contain any letters, words or numbers?\n"
+        "looks_like: in a few plain words, what the main object in the image actually is.\n"
+        "subject_wrong: is the main object actually a different thing from the intended one (for example a "
+        "curling stone where a breaking ocean wave was meant, a rock where a fish was meant)?\n"
         + ("wrong_motif: is any of these objects in the image drawn differently from its description (for "
            "example piano keys on a button accordion, a Mexican sombrero instead of the woven one)? False if "
            "they are drawn right or not in the image.\n" + "\n".join(f"- {m}" for m in motifs) + "\n"
@@ -967,6 +974,39 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
     return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA)
+
+
+def check_note(v: dict | None, pixels: str) -> str:
+    """One line on a try, for the art director."""
+    if not v:
+        return pixels
+    seen = f"it looks like {v['looks_like']}" if v.get("looks_like") else ""
+    return "; ".join(x for x in (v.get("problems", "").strip(), seen) if x) or pixels
+
+
+def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str = "", look: str = "sketch",
+                    cast: list[dict] | None = None) -> str:
+    """The art director: a new description for a scene the image model drew
+    badly, from what the checks saw and what the person asked for."""
+    names = [c["name"] for c in cast or [] if c["name"] in (sc.get("cast") or [])]
+    seen = [x for x in seen if x]
+    prompt = (
+        "You are the art director of a whiteboard explainer video. The image model drew this scene badly; "
+        "write a new description for it.\n\n"
+        f"Narration during the scene: {sc['narration']}\n"
+        f"The description it was given: {sc['drawing']}\n"
+        + ("What the checker saw in the drawings it made:\n" + "\n".join(f"- {x}" for x in seen[-6:]) + "\n" if seen else "")
+        + (f"What the person making the video asks for: {note}\n" if note else "")
+        + (f"Keep these characters by name and do not describe their looks: {', '.join(names)}\n" if names else "")
+        + "\nRules: one to three sentences in English. Show the main idea with one or two big, concrete objects in "
+        "plain everyday words, and leave out the rest. Avoid words an image model can take for something else "
+        "(\"a curling wave\" became a curling stone; say \"a tall breaking ocean wave\"). Say which way arrows "
+        "point. Nobody draws on or points at a board or screen. No words, labels or numbers in the drawing. Do not "
+        "describe the style, the background or the medium."
+        + (" Name the main color of each important object." if look == "color" else "")
+    )
+    out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA)
+    return (out.get("drawing") or "").strip() or sc["drawing"]
 
 
 class Drawer:
@@ -1059,6 +1099,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--motif", action="append", default=[], help="how to draw a recurring object, e.g. \"button accordion: round buttons, no piano keys\"; repeatable")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--rewrites", type=int, default=2, help="times the art director rewrites a scene that fails every try")
+    ap.add_argument("--improve", type=int, action="append", default=[], help="scene number to improve: the art director rewrites its drawing and it is drawn again; repeatable")
+    ap.add_argument("--note", default="", help="with --improve: what to change, in your words (\"the arrow points up the hill\")")
     ap.add_argument("--tries", type=int, default=3, help="drawings per scene; if none passes, the last one that passed the pixel test is kept")
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
@@ -1183,21 +1226,42 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  voice {sc['n']:02d}: {secs:.1f} s")
         ol.unload(a.voice_model)
 
-    # 4-5. Drawings, checked and redrawn.
+    # Improve on request (wbp ui's Improve button): the art director rewrites
+    # the scene's drawing from what the check sees in it and the person's note.
+    for n in a.improve:
+        sc = next((x for x in manifest["scenes"] if x["n"] == n), None)
+        if sc is None:
+            raise SystemExit(f"There is no scene {n}")
+        png = work / f"scene_{n:02d}.png"
+        seen = []
+        if png.exists() and not a.no_vision_check:
+            seen.append(check_note(vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look), ""))
+        print(f"Improving scene {n:02d}{f' ({a.note})' if a.note else ''}...")
+        old = sc["drawing"]
+        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, a.note, a.look, manifest.get("cast") or [])
+        sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": a.note})
+        sc["check"] = None
+        if png.exists():
+            png.replace(work / f"scene_{n:02d}.before.png")
+        print(f"  new drawing: {sc['drawing']}")
+    if a.improve:
+        save()
+
+    # 4-5. Drawings, checked and redrawn. A scene that fails every try goes to
+    # the art director, who rewrites it from what the checks saw, up to
+    # --rewrites times.
     todo = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.png").exists()]
     if todo:
         ol.unload(a.model)
         print(f"Loading Z-Image Turbo (first run downloads the weights)...")
         drawer = Drawer(a.quantize, a.image_model_path, a.steps, a.width, a.height)
         unusable = []
-        for sc in todo:
-            png = work / f"scene_{sc['n']:02d}.png"
-            # The latest try that passed the pixel test: kept if no try passes
-            # every check, because the animator can still trace it.
-            usable = work / f"scene_{sc['n']:02d}.usable.png"
-            usable.unlink(missing_ok=True)
+
+        def draw_tries(sc: dict, rnd: int, seen: list[str], png: Path, usable: Path) -> bool:
+            """Up to --tries drawings of one description; True when one passes every check.
+            The latest try that passed the pixel test is copied to `usable`."""
             for attempt in range(1, a.tries + 1):
-                seed = sc["seed"] + attempt - 1
+                seed = sc["seed"] + 10 * rnd + attempt - 1
                 drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
                 ok, why = pixel_check(png)
                 if ok:
@@ -1209,14 +1273,38 @@ def main(argv: list[str] | None = None) -> None:
                     verdict["vision"] = v
                     # The opening's drawing illustrates the song, not the verse's words.
                     fits = v["matches_scene"] or bool(sc.get("opening"))
-                    ok = v["white_background"] and v.get("line_art", True) and fits and not v["has_text"] and not v.get("wrong_motif")
+                    ok = (v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
+                          and not v.get("wrong_motif") and not v.get("subject_wrong"))
                     why = v.get("problems") or why
-                sc["check"] = {**verdict, "passed": ok, "attempts": attempt}
+                seen.append(check_note(verdict.get("vision"), why))
+                sc["check"] = {**verdict, "passed": ok, "attempts": attempt, "round": rnd}
                 save()
                 print(f"  draw {sc['n']:02d} try {attempt}: {'ok' if ok else 'redo'} ({why})")
                 if ok:
+                    return True
+            return False
+
+        for sc in todo:
+            png = work / f"scene_{sc['n']:02d}.png"
+            # The latest try that passed the pixel test: kept if no try passes
+            # every check, because the animator can still trace it.
+            usable = work / f"scene_{sc['n']:02d}.usable.png"
+            usable.unlink(missing_ok=True)
+            seen: list[str] = []
+            rounds = 1 if sc.get("opening") else a.rewrites + 1
+            passed = False
+            for rnd in range(rounds):
+                if rnd:
+                    old = sc["drawing"]
+                    sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, a.note if sc["n"] in a.improve else "",
+                                                    a.look, manifest.get("cast") or [])
+                    sc.setdefault("rewrites", []).append({"from": old, "why": seen[-a.tries:]})
+                    save()
+                    print(f"  scene {sc['n']:02d}: the art director rewrote it: {sc['drawing']}")
+                passed = draw_tries(sc, rnd, seen, png, usable)
+                if passed:
                     break
-            else:
+            if not passed:
                 if not usable.exists():
                     # Gray, textured or photo-like on every try: animating it
                     # would make a bad video, so stop before animating.

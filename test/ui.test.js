@@ -89,7 +89,18 @@ test('approve keeps the review gate; ticking claims in the saved file lets it th
     t = await s.waitTask(r.json.id);
     assert.equal(t.status, 'done');
     assert.equal(s.store.get(s.job.id).stage, 'approved');
-    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/script`, { markdown: md })).status, 409, 'approved scripts are not edited here');
+    // An approved script can still change, but never past the review gate.
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/script`, { markdown: md });
+    assert.equal(r.status, 400, 'an unticked claim is refused after approval too');
+    assert.match(r.json.error, /not ticked/);
+    const ticked = md.replaceAll('- [ ]', '- [x]');
+    const script = /## Script\s*\n([\s\S]*?)\n## /.exec(ticked)[1].trim();
+    const changed = ticked.replace(script, `${script} One more sentence.`);
+    r = await s.call('PUT', `/api/jobs/${s.job.id}/script`, { markdown: changed });
+    assert.equal(r.status, 200);
+    assert.equal(s.store.get(s.job.id).stage, 'approved', 'it stays approved');
+    assert.match(s.store.get(s.job.id).script.script, /One more sentence\.$/);
+    assert.match(fs.readFileSync(path.join(s.cfg.paths.output, s.job.id, 'script.md'), 'utf8'), /One more sentence\./);
   } finally {
     await s.close();
   }
@@ -612,6 +623,23 @@ test('render: setting and "New characters and drawings" reach render.py', async 
   cfg.render.sceneWords = 15;
   const sw = renderCommand(cfg, 'v1')[1];
   assert.equal(sw[sw.indexOf('--scene-words') + 1], '15');
+});
+
+test('improve: one scene and the person\'s note reach render.py', async () => {
+  const { renderCommand } = await import('../src/ui/server.js');
+  const cfg = makeCfg('/ch', { render: { engine: 'local', python: '/py' } });
+  const args = renderCommand(cfg, 'v1', { improve: 3, note: 'the arrow points up the hill' })[1];
+  assert.equal(args[args.indexOf('--improve') + 1], '3');
+  assert.equal(args[args.indexOf('--note') + 1], 'the arrow points up the hill');
+  assert.ok(!renderCommand(cfg, 'v1', { improve: 3 })[1].includes('--note'), 'no note, no flag');
+  assert.ok(!renderCommand(cfg, 'v1')[1].includes('--improve'));
+  const s = await setup();
+  try {
+    const r = await s.call('POST', '/api/run', { action: 'render', id: s.job.id, improve: 'all' });
+    assert.equal(r.status, 400, 'improve takes a scene number');
+  } finally {
+    await s.close();
+  }
 });
 
 test('sources: paste one, list it, write the brief again from it, remove it', async () => {

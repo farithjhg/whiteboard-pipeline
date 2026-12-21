@@ -237,6 +237,24 @@ export function approve(ctx, id, { force = false } = {}) {
   return updated;
 }
 
+// An approved script, changed before its video is made. The same checks as
+// approve; render.py redoes only the scenes whose words changed.
+export function editApproved(ctx, id, markdown) {
+  const { cfg, store } = ctx;
+  const job = store.get(id);
+  if (job.stage !== 'approved') throw new Error(`${id} is ${job.stage}; only an approved script is changed this way`);
+  const parsed = fromMarkdown(markdown);
+  if (parsed.unchecked.length) throw new Error(`${parsed.unchecked.length} claim(s) are not ticked. Check each one ("- [x]") or delete it with its sentence.`);
+  if (!parsed.script) throw new Error('The "## Script" section is empty');
+  const opening = openingProblems(parsed.opening);
+  if (opening.length) throw new Error(opening.join('; '));
+  const facts = beatFactProblems(cfg, id, parsed.beats);
+  if (facts.length) throw new Error(`${facts.join('; ')}. Tick the fact in brief.md, or take it out of the beat.`);
+  fs.writeFileSync(path.join(cfg.paths.output, id, 'script.md'), markdown);
+  const { unchecked, ...script } = parsed;
+  return store.update(id, { script, editedAt: new Date(ctx.now()).toISOString() }, 'script edited after approval');
+}
+
 export function reject(ctx, id, reason = '') {
   const job = ctx.store.get(id);
   if (!['idea', 'briefed', 'scripted'].includes(job.stage)) throw new Error(`${id} is ${job.stage}; only ideas, briefs and scripts can be rejected`);

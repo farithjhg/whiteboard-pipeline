@@ -91,14 +91,14 @@ export class Tasks {
 
 // ---- local render: local/render.py in the Python from step 6 ----
 
-export function renderCommand(cfg, id, { redraw = false } = {}) {
+export function renderCommand(cfg, id, { redraw = false, improve = null, note = '' } = {}) {
   const r = cfg.render;
   const python = expandHome(r.python);
   const c = r.clone;
   const voice = c
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
     : r.voice ? ['--voice', r.voice] : [];
-  const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : [])];
+  const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : []), ...(improve ? ['--improve', String(improve), ...(note ? ['--note', note] : [])] : [])];
   // render.py finds music/library.json on its own; a library elsewhere is named.
   const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
   const loud = cfg.agents?.check?.loudness;
@@ -128,11 +128,14 @@ function runRender(cfg, id, append, task, spawnImpl = spawn, opts = {}) {
 
 function startAction(app, body) {
   const { action, id, query, reason, force, redraw } = body ?? {};
+  const improve = body?.improve == null ? null : Number(body.improve);
+  if (improve !== null && !(Number.isInteger(improve) && improve >= 1 && improve <= 999)) throw new HttpError(400, 'improve is a scene number');
+  const note = typeof body?.note === 'string' ? body.note.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
   const spec = ACTIONS[action];
   if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
   const { cfg } = app;
-  const label = `${spec.label}${id ? ` ${id}` : ''}`;
+  const label = improve ? `Improve scene ${improve} of ${id}` : `${spec.label}${id ? ` ${id}` : ''}`;
   if (action === 'render') {
     const busy = app.tasks.running('render');
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
@@ -183,7 +186,7 @@ function startAction(app, body) {
         P.reject(ctx, id, reason ?? '');
         return append(`${id} rejected`);
       case 'render':
-        return runRender(cfg, id, append, task, app.spawn, { redraw: redraw === true });
+        return runRender(cfg, id, append, task, app.spawn, { redraw: redraw === true, improve, note });
       case 'attach': {
         const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
         P.attach(ctx, id, video);
@@ -341,9 +344,18 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/script$/))) {
       if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
       const job = app.ctx().store.get(g[1]);
-      if (job.stage !== 'scripted') throw new HttpError(409, `${job.id} is ${job.stage}; only scripts waiting for review can be edited here`);
+      if (!['scripted', 'approved'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; the script can only change before the video is used`);
       const { markdown } = await readJson(req);
       if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
+      if (job.stage === 'approved') {
+        if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+        try {
+          P.editApproved(app.ctx(), job.id, markdown);
+        } catch (err) {
+          throw new HttpError(400, err.message);
+        }
+        return send(res, 200, jobDetail(cfg, app.ctx().store.get(job.id)));
+      }
       fromMarkdown(markdown); // refuse a file approve could not read
       fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), markdown);
       return send(res, 200, jobDetail(cfg, job));

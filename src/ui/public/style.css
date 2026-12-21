@@ -1230,6 +1230,10 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 dialog h2 { font-size: var(--step-1); margin-bottom: 8px; }
+.ask-text { width: 100%; min-width: min(460px, 80vw); margin-bottom: 18px; font: inherit; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
+.script-edit { margin-top: 28px; }
+.script-edit textarea { width: 100%; min-height: 320px; margin: 12px 0; }
 dialog p { color: var(--ink-soft); margin-bottom: 20px; line-height: 1.5; }
 
 dialog.palette {

@@ -54,6 +54,20 @@ function confirmBox(title, body, ok) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true }));
 }
 
+// Like confirmBox, with a text box: resolves to the text, or null on Cancel.
+function askBox(title, body, placeholder, ok) {
+  const d = document.getElementById('ask');
+  document.getElementById('ask-title').textContent = title;
+  document.getElementById('ask-body').textContent = body;
+  document.getElementById('ask-ok').textContent = ok;
+  const t = document.getElementById('ask-text');
+  t.value = '';
+  t.placeholder = placeholder;
+  d.showModal();
+  t.focus();
+  return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? t.value.trim() : null), { once: true }));
+}
+
 function openLightbox(src, title, caption) {
   const d = document.getElementById('lightbox');
   const img = document.getElementById('lightbox-img');
@@ -698,13 +712,25 @@ function renderSection(d, { canAttach }) {
       ),
     );
     if (failedScenes.length) {
-      bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: `To redo one: edit its "drawing" in output/${job.id}/local/scenes.json with simpler objects, delete its scene_NN.png, and render again.` }));
+      bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: 'Press Improve on a scene: the art director looks at the drawing, rewrites its description and draws it again. Say what to change, or leave it to the agent.' }));
     }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
       const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
       const editable = job.stage === 'approved' && !running;
+      const failed = c && !c.passed && c.source !== 'upload';
       const imageTools = editable && h('div', { class: 'row scene-tools' },
+        s.image && c?.source !== 'upload' && h('button', {
+          class: `${failed ? 'primary' : 'quiet'} small`,
+          title: 'The art director looks at this drawing, rewrites its description and draws it again. The voice and the other scenes are kept.',
+          onclick: async (e) => {
+            const note = await askBox(`Improve scene ${s.n}`,
+              `Now: ${s.drawing}${failed ? `\nThe check said: ${c.vision?.problems || c.pixels}` : ''}\n\nWhat should change? Leave it empty and the agent decides from what it sees.`,
+              'e.g. the arrow points up the hill; no people; draw the bus from the side', 'Improve');
+            if (note === null) return;
+            act('render', { id: job.id, improve: s.n, note }, e.currentTarget);
+          },
+        }, s.rewrites ? `Improve again (${s.rewrites})` : 'Improve'),
         pickButton('Replace image', 'image/*', async (f) => {
           await sendMedia(job.id, 'scene-image', f, s.n);
           toast(`Scene ${s.n} uses your image. Render again to use it.`);
@@ -745,6 +771,38 @@ function renderSection(d, { canAttach }) {
   }
 
   return h('section', {}, bits);
+}
+
+// The approved script stays editable until the video is used. Saving runs the
+// same checks as approving, then the proofreader reads it; the next render
+// redoes only the scenes whose words changed.
+function approvedScriptEditor(d) {
+  const job = d.job;
+  let saved = d.scriptMd ?? '';
+  const rendering = state.tasks.some((t) => t.status === 'running' && t.action === 'render' && t.jobId === job.id);
+  const ta = h('textarea', { class: 'editor', spellcheck: 'true', 'aria-label': 'script.md', disabled: rendering });
+  ta.value = saved;
+  const saveBtn = h('button', { class: 'primary', disabled: true }, 'Save and proofread');
+  ta.addEventListener('input', () => { saveBtn.disabled = ta.value === saved; });
+  saveBtn.onclick = async (e) => {
+    try {
+      const r = await api('PUT', `/api/jobs/${job.id}/script`, { markdown: ta.value });
+      saved = r.scriptMd;
+      saveBtn.disabled = true;
+      toast('Saved. The proofreader is reading it; render again to redo the scenes that changed.');
+      act('proofread', { id: job.id }, e.currentTarget);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  return h('details', { class: 'script-edit' },
+    h('summary', { style: 'cursor:pointer;font-weight:600;color:var(--ink-soft)', text: 'Edit the script' }),
+    h('p', { class: 'meta', style: 'margin-top:10px', text: rendering
+      ? 'A render of this video is running; stop it to change the script.'
+      : 'Change the words, keep every claim ticked. Only the scenes whose words change get a new voice and drawing.' }),
+    ta,
+    h('div', { class: 'row' }, saveBtn),
+  );
 }
 
 async function jobView(id) {
@@ -804,12 +862,7 @@ async function jobView(id) {
       body.push(musicBox(d));
       body.push(clipBox(d));
       body.push(renderSection(d, { canAttach: true }));
-      body.push(
-        h('details', { style: 'margin-top:28px' },
-          h('summary', { style: 'cursor:pointer;font-weight:600;color:var(--ink-soft)', text: 'View approved script' }),
-          h('p', { class: 'readonly', style: 'margin-top:12px', text: job.script?.script ?? '' }),
-        ),
-      );
+      body.push(approvedScriptEditor(d));
       break;
     case 'rendered':
       body.push(

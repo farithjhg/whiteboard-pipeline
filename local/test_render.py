@@ -128,6 +128,8 @@ class FakeOllama(BaseHTTPRequestHandler):
             ok = not FakeOllama.reject_first_drawing
             FakeOllama.reject_first_drawing = False
             out = {"white_background": True, "line_art": True, "matches_scene": ok, "has_text": False, "problems": "" if ok else "no thermometer"}
+        elif msg["content"].startswith("You are the art director"):
+            out = {"drawing": "a tall breaking ocean wave, drawn simply"}
         elif msg["content"].startswith("CAST LIST"):
             out = {"characters": [{"name": "the composer", "look": "a thin man of about 30, faded yellow shirt with a missing button"}]}
         else:
@@ -933,7 +935,7 @@ class EndToEnd(unittest.TestCase):
                     Image.new("RGB", (640, 360), (150, 150, 150)).save(out)
 
         FakeOllama.reject_first_drawing = True  # the vision check turns down try 1
-        job, args = self._render_with(GoodThenGray)
+        job, args = self._render_with(GoodThenGray, ["--rewrites", "0"])
         try:
             import whiteboard_animator  # noqa: F401
         except ImportError:
@@ -945,6 +947,42 @@ class EndToEnd(unittest.TestCase):
         self.assertFalse(json.loads((work / "scenes.json").read_text())["scenes"][0]["check"]["passed"])
         self.assertTrue((work / "video.mp4").exists())
         self.assertFalse(list(work.glob("*.usable.png")))
+
+    def test_a_scene_that_fails_every_try_is_rewritten_by_the_art_director(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        job, args = self._render_with(FakeDrawer, ["--tries", "1"])
+        render.main(args)
+        scenes = json.loads((job / "local" / "scenes.json").read_text())["scenes"]
+        self.assertEqual(scenes[0]["drawing"], "a tall breaking ocean wave, drawn simply")
+        self.assertEqual(len(scenes[0]["rewrites"]), 1)
+        self.assertIn("no thermometer", scenes[0]["rewrites"][0]["why"][0], "the director is told what the check saw")
+        self.assertTrue(scenes[0]["check"]["passed"])
+        self.assertEqual(scenes[0]["check"]["round"], 1)
+        self.assertIn(1010, FakeDrawer.seeds, "a new round draws with new seeds")
+        self.assertNotIn("rewrites", scenes[1])
+
+    def test_improve_rewrites_one_scene_with_the_persons_note(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        job, args = self._render_with(FakeDrawer)
+        render.main(args)
+        work = job / "local"
+        drawn = len(FakeDrawer.seeds)
+        FakeOllama.calls.clear()
+        render.main(args + ["--improve", "2", "--note", "the arrow points up the hill"])
+        scenes = json.loads((work / "scenes.json").read_text())["scenes"]
+        self.assertEqual(scenes[1]["drawing"], "a tall breaking ocean wave, drawn simply")
+        self.assertEqual(scenes[1]["rewrites"][-1]["note"], "the arrow points up the hill")
+        self.assertTrue((work / "scene_02.before.png").exists(), "the old drawing is kept to compare")
+        self.assertEqual(len(FakeDrawer.seeds), drawn + 1, "only that scene is drawn again")
+        asked = [c[2]["messages"][-1]["content"] for c in FakeOllama.calls if c[1] == "/api/chat"]
+        self.assertTrue(any("the arrow points up the hill" in q for q in asked))
+        self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "the voice is kept")
 
     def test_a_cue_sheet_adds_an_interlude_and_writes_the_ledger(self):
         try:

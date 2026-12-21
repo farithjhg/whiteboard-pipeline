@@ -42,7 +42,7 @@ export function jobDetail(cfg, job) {
         cast: m.cast ?? null,
         scenes: m.scenes.map((s) => {
           const png = `local/scene_${String(s.n).padStart(2, '0')}.png`;
-          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null, cast: s.cast ?? [] };
+          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null, cast: s.cast ?? [], rewrites: s.rewrites?.length ?? 0 };
         }),
       };
     } catch {}
