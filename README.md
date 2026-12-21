@@ -186,4 +186,4 @@ npm test
 python3 -m unittest discover -s local    # local renderer; the end-to-end tests need numpy, Pillow, ffmpeg and whiteboard-animator
 ```
 
-The tests use a fake Ollama server and fake YouTube clients, plus a local HTTP server that cuts a resumable upload partway through, so they need no models, no keys and no network.
+The tests use a fake Ollama server and fake YouTube clients, plus a local HTTP server that cuts a resumable upload partway through, so they need no models, no keys and no network. GitHub Actions runs both on every pull request (`.github/workflows/test.yml`: Node 22 on Linux; Python 3.12 on an Apple Silicon Mac with ffmpeg, numpy, Pillow and whiteboard-animator).
