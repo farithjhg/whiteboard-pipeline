@@ -9,6 +9,8 @@
 //   - a scene whose drawing failed (a character drawn twice or not as cast, a
 //     drawing that never passed its check): the art director rewrites it with
 //     the reviewer's words as the note, and it is drawn again.
+// After the first round, only the redrawn scenes' characters are looked at
+// again (the slow part: half a minute each); voices are always heard in full.
 // Everything else (loudness, a video shorter than its scenes, things marked
 // "listen" or "look") is left for the person, with the review.
 //
@@ -47,6 +49,7 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
   const work = path.join(cfg.paths.output, id, 'local');
   const manifestFile = path.join(work, 'scenes.json');
   const history = [];
+  let changed = null; // scenes redrawn in the last round, the only ones looked at again; null: all of them
 
   if (!fs.existsSync(path.join(work, 'video.mp4')) || !fs.existsSync(manifestFile)) {
     log('Director: no video yet; rendering it first.');
@@ -55,7 +58,7 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
 
   for (let round = 1; ; round++) {
     log(`Director: round ${round}, the final check.`);
-    const review = (await check()) ?? readReview(cfg, id);
+    const review = (await check({ only: changed })) ?? readReview(cfg, id);
     if (!review) throw new Error('The check wrote no review.json');
     if (review.passed) {
       log(`Director: it passes${round > 1 ? ` after ${round - 1} round(s) of fixes` : ''}. Watch it, then "Use this video".`);
@@ -84,6 +87,7 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
     fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
     for (const [n, note] of Object.entries(picture)) log(`  art director, scene ${n}: ${note}`);
     history.push({ round, voice: Object.keys(voice).map(Number), picture: Object.keys(picture).map(Number) });
+    changed = Object.keys(picture).map(Number);
     await render({ improveNotes: picture });
   }
 }
@@ -92,6 +96,6 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
 export function directorSteps(cfg, id, { append, task, spawnImpl } = {}) {
   return {
     render: (opts) => runRender(cfg, id, { append, task, spawnImpl, ...opts }),
-    check: () => runCheck(cfg, id, { append, task, spawnImpl }),
+    check: ({ only = null } = {}) => runCheck(cfg, id, { only, append, task, spawnImpl }),
   };
 }

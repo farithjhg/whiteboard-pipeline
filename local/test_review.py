@@ -89,3 +89,54 @@ class Cast(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnlySomeScenes(unittest.TestCase):
+    """The director's later rounds: the characters of redrawn scenes are looked at again, the rest kept."""
+
+    def test_the_last_verdict_on_untouched_scenes_is_kept(self):
+        import json
+        import tempfile
+        import render
+
+        asked = []
+
+        class FakeOllama:
+            def __init__(self, url):
+                pass
+
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["images"][0])
+                return {"count": 1, "looks_right": True, "differences": ""}
+
+        real_ollama, real_hear = render.Ollama, R.hear
+        render.Ollama = FakeOllama
+        R.hear = lambda wav, lang=None: [{"word": " hola", "start": 0.0, "end": 0.4}]
+        self.addCleanup(setattr, render, "Ollama", real_ollama)
+        self.addCleanup(setattr, R, "hear", real_hear)
+        with tempfile.TemporaryDirectory() as d:
+            job = Path(d)
+            work = job / "local"
+            work.mkdir()
+            work.joinpath("scenes.json").write_text(json.dumps({
+                "cast": [{"name": "Ana", "look": "a woman with short grey hair"}],
+                "scenes": [{"n": n, "narration": "Hola.", "cast": ["Ana"]} for n in (1, 2, 3)],
+            }))
+            for n in (1, 2, 3):
+                (work / f"scene_0{n}.wav").write_bytes(b"x")
+                (work / f"scene_0{n}.png").write_bytes(f"png{n}".encode())
+            old = [{"area": "picture", "scene": 1, "severity": "fix", "by": "character checker", "text": "Ana seems drawn 2 times"},
+                   {"area": "picture", "scene": 2, "severity": "fix", "by": "character checker", "text": "Ana does not look as described"},
+                   {"area": "voice", "scene": 3, "severity": "fix", "text": "skips \"hola\""}]
+            work.joinpath("review.json").write_text(json.dumps({"passed": False, "problems": old}))
+
+            r = R.review(job, "http://x", "m", log=lambda *_: None, only=(2,))
+            self.assertEqual(len(asked), 1, "only scene 2 is looked at again")
+            texts = [p["text"] for p in r["problems"]]
+            self.assertIn("Ana seems drawn 2 times", texts, "scene 1's verdict is kept")
+            self.assertNotIn("Ana does not look as described", texts, "scene 2 was redrawn and now passes")
+            self.assertNotIn('skips "hola"', texts, "voices are heard again in full, never carried over")
+
+            asked.clear()
+            R.review(job, "http://x", "m", log=lambda *_: None, only=(0,))
+            self.assertEqual(asked, [], "0: no drawing looked at again")

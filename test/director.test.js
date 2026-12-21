@@ -41,9 +41,10 @@ test('produce sends back what failed, round after round, until the check passes'
   const reviews = [{ passed: false, problems: [voiceSkip, twice] }, { passed: false, problems: [voiceSkip] }, { passed: true, problems: [] }];
   const renders = [];
   const lines = [];
+  const looked = [];
   const r = await produce({
     cfg, id: 'v1', log: (l) => lines.push(l),
-    check: async () => reviews.shift(),
+    check: async ({ only }) => (looked.push(only), reviews.shift()),
     render: async (opts) => {
       renders.push({ opts, wav2: fs.existsSync(path.join(work, 'scene_02.wav')), retry: JSON.parse(fs.readFileSync(path.join(work, 'scenes.json'))).scenes[1].voice_retry });
       fs.writeFileSync(path.join(work, 'scene_02.wav'), 'new');
@@ -56,6 +57,7 @@ test('produce sends back what failed, round after round, until the check passes'
   assert.ok(fs.existsSync(path.join(work, 'scene_01.wav')), 'a scene that passed keeps its voice');
   assert.ok(lines.some((l) => /art director, scene 1/.test(l)));
   assert.ok(lines.at(-1).includes('passes after 2 round(s)'));
+  assert.deepEqual(looked, [null, [1], []], 'all characters first, then only the redrawn scenes, then none');
 });
 
 test('produce stops when only the person can fix what is left, or after its rounds', async () => {
@@ -97,4 +99,13 @@ test('renderCommand passes the director\'s notes to render.py', () => {
   assert.ok(i > 0);
   assert.deepEqual(JSON.parse(args[i + 1]), { 4: 'Ana seems drawn 2 times' });
   assert.ok(!renderCommand(cfg, 'v1', { improveNotes: {} })[1].includes('--improve-notes'));
+});
+
+test('checkCommand: the director\'s later rounds look only at redrawn scenes', async () => {
+  const { checkCommand } = await import('../src/check.js');
+  const cfg = makeCfg(tmpDir());
+  const tail = (only) => checkCommand(cfg, 'v1', { only })[1].filter((a, i, all) => a === '--only' || all[i - 1] === '--only');
+  assert.deepEqual(tail(null), []);
+  assert.deepEqual(tail([4, 9]), ['--only', '4', '--only', '9']);
+  assert.deepEqual(tail([]), ['--only', '0'], 'none looked at again, every verdict kept');
 });

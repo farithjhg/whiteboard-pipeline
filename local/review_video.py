@@ -230,10 +230,10 @@ def cast_question(name: str, look: str) -> str:
 def cast_problems(n: int, name: str, verdict: dict) -> list[dict]:
     out = []
     if verdict.get("count", 1) > 1:
-        out.append({"area": "picture", "scene": n, "severity": "fix",
+        out.append({"area": "picture", "scene": n, "severity": "fix", "by": "character checker",
                     "text": f"{name} seems drawn {verdict['count']} times"})
     if verdict.get("count", 1) >= 1 and not verdict.get("looks_right", True):
-        out.append({"area": "picture", "scene": n, "severity": "fix",
+        out.append({"area": "picture", "scene": n, "severity": "fix", "by": "character checker",
                     "text": f"{name} does not look as described: {verdict.get('differences') or 'see the drawing'}"})
     return out
 
@@ -250,9 +250,15 @@ def duration(path: Path) -> float:
 # ---------- the run ----------
 
 def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=print, lang: str | None = "es",
-           ignore: tuple[str, ...] = (), loudness_target: float = -14.0) -> dict:
+           ignore: tuple[str, ...] = (), loudness_target: float = -14.0, only: tuple[int, ...] = ()) -> dict:
+    """only: look at the characters of these scenes again and keep the last
+    review's verdict on the others (the director, after redrawing a few). The
+    voices and the sound, which are quick, are always checked in full."""
     work = job_dir / "local"
     manifest = json.loads((work / "scenes.json").read_text())
+    before = {}
+    if only and (work / "review.json").exists():
+        before = json.loads((work / "review.json").read_text())
     scenes = manifest["scenes"]
     cast = {c["name"]: c["look"] for c in manifest.get("cast", [])}
     video = work / "video.mp4"
@@ -291,7 +297,11 @@ def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=
         sys.path.insert(0, str(HERE))
         from render import Ollama
         ol = Ollama(ollama_url)
-        with_cast = [sc for sc in scenes if sc.get("cast")]
+        with_cast = [sc for sc in scenes if sc.get("cast") and (not only or sc["n"] in only)]
+        if only:
+            kept = [p for p in before.get("problems", []) if p.get("by") == "character checker" and p.get("scene") not in only]
+            problems += kept
+            log(f"Keeping the last look at the characters outside scene(s) {', '.join(map(str, only))} ({len(kept)} problem(s)).")
         log(f"Looking at the characters in {len(with_cast)} drawings with {model}...")
         for sc in with_cast:
             png = work / f"scene_{sc['n']:02d}.png"
@@ -321,9 +331,11 @@ def main() -> None:
     ap.add_argument("--lang", default="es", help="language of the narration (es, en, ...)")
     ap.add_argument("--ignore", action="append", default=[], help="a word not to flag; repeatable")
     ap.add_argument("--loudness", type=float, default=-14.0, help="the channel's loudness target in LUFS")
+    ap.add_argument("--only", type=int, action="append", default=[],
+                    help="look at the characters of this scene again, keep the last verdict on the rest; repeatable; 0 keeps them all")
     a = ap.parse_args()
     r = review(Path(a.job_dir), a.ollama_url, a.model, vision=not a.no_vision, lang=a.lang, ignore=tuple(a.ignore),
-               loudness_target=a.loudness)
+               loudness_target=a.loudness, only=tuple(a.only))
     fixes = [p for p in r["problems"] if p["severity"] == "fix"]
     notes = [p for p in r["problems"] if p["severity"] != "fix"]
     print(f"\n{'Passed' if r['passed'] else f'{len(fixes)} thing(s) to fix'}"
