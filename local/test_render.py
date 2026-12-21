@@ -189,6 +189,23 @@ class VoiceWindow(unittest.TestCase):
         self.assertLessEqual(w[j - 1]["end"] - w[0]["start"], 14)
         self.assertEqual(j, 28)
 
+    def test_a_transcript_that_skipped_the_reading_is_noticed(self):
+        import voice_prep
+
+        last_words = [{"word": "Ya", "start": 21.0, "end": 21.2}, {"word": "está.", "start": 21.2, "end": 21.45}]
+        self.assertTrue(voice_prep.heard_too_little(last_words, speech_s=17.0))
+        self.assertFalse(voice_prep.heard_too_little(self.words(" ".join(f"w{k}" for k in range(40))), speech_s=17.0))
+        self.assertFalse(voice_prep.heard_too_little(last_words, speech_s=1.0), "a short recording is short")
+
+    def test_speech_seconds_leaves_out_the_silences(self):
+        import voice_prep
+
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d) / "v.wav"
+            render.write_wav(w, b"\x00\x00" * 24_000 + b"\x00\x10" * 24_000 * 3, pad_seconds=1.0)
+            env = {**__import__("os").environ, "PATH": "/opt/homebrew/bin:" + __import__("os").environ.get("PATH", "")}
+            self.assertAlmostEqual(voice_prep.speech_seconds(w, env), 3.0, delta=0.3)
+
     def test_short_recordings_are_kept_whole(self):
         import voice_prep
 
