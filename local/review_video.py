@@ -37,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from tts_clone import number_es, spoken_es  # noqa: E402
+from agentlog import step  # noqa: E402
 
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 ENV = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
@@ -152,8 +153,9 @@ def voice_problems(n: int, diffs: list[dict]) -> list[dict]:
 
 def hear(wav: Path, lang: str | None = None) -> list[dict]:
     import mlx_whisper
-    r = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language=(lang or None), word_timestamps=True,
-                               condition_on_previous_text=False)
+    with step("listener", "Whisper", wav.stem.replace("_", " ")):
+        r = mlx_whisper.transcribe(str(wav), path_or_hf_repo=WHISPER, language=(lang or None), word_timestamps=True,
+                                   condition_on_previous_text=False)
     return [w for s in r.get("segments", []) for w in s.get("words", [])]
 
 
@@ -300,7 +302,7 @@ def review(job_dir: Path, ollama_url: str, model: str, vision: bool = True, log=
                 if name not in cast:
                     continue
                 v = ol.chat_json(model, [{"role": "user", "content": cast_question(name, cast[name]), "images": [img]}],
-                                 CAST_SCHEMA)
+                                 CAST_SCHEMA, agent="character checker", what=f"scene {sc['n']}, {name}")
                 found = cast_problems(sc["n"], name, v)
                 problems += found
                 log(f"  scene {sc['n']:02d} {name}: {'; '.join(p['text'] for p in found) or 'ok'}")

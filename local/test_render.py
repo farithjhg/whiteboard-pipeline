@@ -6,7 +6,11 @@ a fake Ollama server answers, and a fake drawer paints simple shapes.
 The end-to-end test also needs whiteboard-animator and ffmpeg; it is skipped
 without them.
 """
+import argparse
+import contextlib
+import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -261,7 +265,7 @@ class Beats(unittest.TestCase):
         class Recorder:
             prompt = None
 
-            def chat_json(self, model, messages, schema):
+            def chat_json(self, model, messages, schema, **_):
                 Recorder.prompt = messages[0]["content"]
                 return {"scenes": [{"index": 1, "drawing": "d1"}, {"index": 2, "drawing": "d2"}]}
 
@@ -984,6 +988,33 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(any("the arrow points up the hill" in q for q in asked))
         self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "the voice is kept")
 
+    def test_the_director_sends_scenes_back_each_with_its_own_note_and_the_panel_sees_every_step(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        job, args = self._render_with(FakeDrawer)
+        render.main(args)
+        FakeOllama.calls.clear()
+        out = io.StringIO()
+        notes = {"1": "Ana seems drawn 2 times", "2": "the drawing never passed its check: a photo"}
+        os.environ["WBP_ACTIVITY"] = "1"
+        self.addCleanup(os.environ.pop, "WBP_ACTIVITY", None)
+        with contextlib.redirect_stdout(out):
+            render.main(args + ["--improve-notes", json.dumps(notes)])
+        scenes = json.loads((job / "local" / "scenes.json").read_text())["scenes"]
+        self.assertEqual([sc["rewrites"][-1]["note"] for sc in scenes[:2]], list(notes.values()))
+        asked = [c[2]["messages"][-1]["content"] for c in FakeOllama.calls if c[1] == "/api/chat"]
+        for note in notes.values():
+            self.assertTrue(any(note in q for q in asked), note)
+        steps = [json.loads(l[len(render.AGENT_PREFIX):]) for l in out.getvalue().splitlines() if l.startswith(render.AGENT_PREFIX)]
+        started = {(s["agent"], s["model"]) for s in steps if s["status"] == "start"}
+        self.assertIn(("art director", "gemma4:31b"), started)
+        self.assertIn(("illustrator", "Z-Image Turbo"), started)
+        self.assertIn(("drawing checker", "gemma4:31b"), started)
+        ids = [s["id"] for s in steps]
+        self.assertTrue(all(ids.count(i) == 2 for i in ids), "every step that starts also ends")
+
     def test_a_cue_sheet_adds_an_interlude_and_writes_the_ledger(self):
         try:
             import whiteboard_animator  # noqa: F401
@@ -1029,3 +1060,60 @@ class EndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DirectorVoice(unittest.TestCase):
+    """A scene the director sent back is spoken again from new seeds, with more takes."""
+
+    def test_retry_settings_go_to_the_voice_helper_for_that_scene_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            fake = d / "python"
+            fake.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "job = json.load(sys.stdin)\n"
+                "open(sys.argv[0] + '.job', 'w').write(json.dumps(job))\n"
+                "print('@@agent ' + json.dumps({'id': '1', 'agent': 'narrator', 'model': 'VoxCPM2', 'status': 'start'}), flush=True)\n"
+                "for it in job['items']:\n"
+                "    open(it['out'], 'wb').write(b'0' * 2000)\n"
+                "    print(json.dumps({'out': it['out'], 'seconds': 1.0}), flush=True)\n"
+            )
+            fake.chmod(0o755)
+            ref = d / "ref.wav"
+            ref.write_bytes(b"x")
+            a = argparse.Namespace(tts_python=str(fake), ref_audio=str(ref), ref_text="hola", tts_engine="voxcpm2",
+                                   tts_model=None, tts_takes=2, tts_seed=7, tts_style=None, lang="es")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                render.clone_voices(a, [(1, "uno", d / "scene_01.wav"), (2, "dos", d / "scene_02.wav")],
+                                    {2: {"seed_offset": 100, "takes": 4}})
+            job = json.loads(Path(str(fake) + ".job").read_text())
+            self.assertNotIn("seed_offset", job["items"][0])
+            self.assertEqual((job["items"][1]["seed_offset"], job["items"][1]["takes"]), (100, 4))
+            self.assertIn(render.AGENT_PREFIX, out.getvalue(), "the helper's steps are passed on to the panel")
+            self.assertIn("voice 02: 1.0 s", out.getvalue())
+
+
+class AgentLog(unittest.TestCase):
+    def test_lines_only_for_wbp_ui_and_every_start_has_an_end(self):
+        import agentlog
+        out = io.StringIO()
+        os.environ.pop("WBP_ACTIVITY", None)
+        with contextlib.redirect_stdout(out):
+            with agentlog.step("listener", "Whisper", "scene 1"):
+                pass
+        self.assertEqual(out.getvalue(), "", "a terminal sees nothing")
+        os.environ["WBP_ACTIVITY"] = "1"
+        self.addCleanup(os.environ.pop, "WBP_ACTIVITY", None)
+        with contextlib.redirect_stdout(out):
+            with agentlog.step("listener", "Whisper", "scene 1"):
+                pass
+            with self.assertRaises(ValueError):
+                with agentlog.step("art director", "gemma4:31b", "scene 2"):
+                    raise ValueError("Ollama answered 500")
+        steps = [json.loads(l[len(agentlog.PREFIX):]) for l in out.getvalue().splitlines()]
+        self.assertEqual([s["status"] for s in steps], ["start", "done", "start", "error"])
+        self.assertEqual(steps[0]["agent"], "listener")
+        self.assertIn("500", steps[3]["detail"])
+        self.assertEqual(steps[2]["id"], steps[3]["id"])

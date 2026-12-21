@@ -33,7 +33,8 @@ export function runCheck(cfg, id, { vision = true, append, task, spawnImpl = spa
   if (!fs.existsSync(path.join(cfg.paths.output, id, 'local', 'scenes.json'))) throw new Error(`${id} has not been rendered yet`);
   const [python, args] = checkCommand(cfg, id, { vision });
   if (!fs.existsSync(python)) throw new Error(`No Python at ${python}. The check uses the voice's Python (docs/mac-mini-local.md, "A voice in another language").`);
-  const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+  // WBP_ACTIVITY only when the output is read (wbp ui): in a terminal it would be noise.
+  const env = { ...process.env, PYTHONUNBUFFERED: '1', ...(append ? { WBP_ACTIVITY: '1' } : {}) };
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
   return new Promise((resolve, reject) => {
     const child = spawnImpl(python, args, { cwd: cfg.paths.root, env, stdio: append ? 'pipe' : 'inherit' });

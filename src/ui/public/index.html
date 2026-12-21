@@ -29,6 +29,10 @@
     </nav>
 
     <div class="top-right">
+      <button type="button" class="cmd-trigger models-trigger" id="models-toggle" aria-controls="models" aria-expanded="false" title="What the models are doing">
+        <span class="models-dot" id="models-dot" aria-hidden="true"></span>
+        <span id="models-label">Models idle</span>
+      </button>
       <button type="button" class="cmd-trigger" id="cmd-open" title="Quick jump (Cmd/Ctrl+K)">
         <span aria-hidden="true">⌘K</span>
         <span class="cmd-label">Jump</span>
@@ -47,6 +51,22 @@
       <span class="tray-marker is-ink"></span>
     </div>
   </div>
+
+  <aside class="models" id="models" aria-label="What the models are doing" hidden>
+    <div class="models-head">
+      <h2>Models at work</h2>
+      <button type="button" class="models-close" id="models-close" aria-label="Close the panel">×</button>
+    </div>
+    <div class="models-loaded" id="models-loaded"></div>
+    <section aria-label="Working now">
+      <h3>Now</h3>
+      <ol class="steps" id="models-now"></ol>
+    </section>
+    <section aria-label="Done lately">
+      <h3>Lately</h3>
+      <ol class="steps" id="models-done"></ol>
+    </section>
+  </aside>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 

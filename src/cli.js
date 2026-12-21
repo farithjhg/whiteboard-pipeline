@@ -13,6 +13,7 @@ import { planSound, readSound, describeSheet, soundProblems } from './sound.js';
 import { listSources, addSource, removeSource } from './sources.js';
 import { proofread, describeReport } from './proofread.js';
 import { runCheck } from './check.js';
+import { produce, directorSteps } from './director.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
@@ -50,6 +51,8 @@ const HELP = `wbp: whiteboard video pipeline
   wbp render                       list approved scripts and the command that renders each
   wbp check <id> [--no-vision]     the final reviewer: hears every scene back, measures the sound,
                                    looks at the characters again (output/<id>/local/review.json)
+  wbp produce <id> [--rounds N]    the director: render, check, send failed voices and drawings back to
+                                   their agent, until the check passes (default 3 rounds); never attaches
   wbp attach <id> [video.mp4]      use a rendered video (default: output/<id>/local/video.mp4)
   wbp unattach <id>                set a rendered video aside, back to approved, to change and render again
   wbp auth-youtube                 sign in to the YouTube channel (once)
@@ -100,6 +103,7 @@ async function main(argv) {
       remove: { type: 'string' },
       apply: { type: 'boolean' },
       'no-vision': { type: 'boolean' },
+      rounds: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -209,6 +213,14 @@ async function main(argv) {
       store.get(id);
       const r = await runCheck(cfg, id, { vision: !o['no-vision'] });
       if (r && !r.passed) process.exitCode = 1;
+      return;
+    }
+    case 'produce': {
+      const id = need(args[0], 'job id', 'wbp produce <id> [--rounds N]');
+      const job = store.get(id);
+      if (job.stage !== 'approved') throw new Error(`${id} is ${job.stage}; the director works on approved scripts`);
+      const r = await produce({ cfg, id, rounds: num(o.rounds) ?? 3, ...directorSteps(cfg, id) });
+      if (!r.passed) process.exitCode = 1;
       return;
     }
     case 'reject':

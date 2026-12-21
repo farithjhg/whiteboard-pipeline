@@ -2,6 +2,7 @@
 // read the pipeline. It never runs an action itself; it proposes one, the page
 // shows it as a button, and only the person's click runs it.
 import { jobDetail, ACTIONS } from './shared.js';
+import { modelStep } from '../activity.js';
 
 const MAX_ROUNDS = 6;
 const MAX_HISTORY = 40;
@@ -120,7 +121,7 @@ export async function assistantTurn({ app, messages, focusJob, fetchImpl = globa
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let res;
     try {
-      res = await fetchImpl(url, {
+      res = await modelStep({ agent: 'assistant', model, what: round ? 'reading what it looked up' : 'your question' }, () => fetchImpl(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -131,7 +132,7 @@ export async function assistantTurn({ app, messages, focusJob, fetchImpl = globa
           options: { num_ctx: cfg.script.ollamaNumCtx, temperature: 0.3 },
           messages: [{ role: 'system', content: systemPrompt(cfg, focusJob) }, ...history, ...added],
         }),
-      });
+      }));
     } catch (err) {
       throw new Error(`Could not reach Ollama at ${cfg.script.ollamaUrl} (${err.message}). Open the Ollama app.`);
     }

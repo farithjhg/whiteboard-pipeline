@@ -84,6 +84,7 @@ export async function writeBrief({ idea, cfg, sources = [], fetchImpl = globalTh
   const reply = await askOllama({
     fetchImpl, s: cfg.script, prompt: briefPrompt({ idea, cfg, sources: fitted }),
     system: sources.length ? SYSTEM + SOURCE_RULES : SYSTEM, schema: briefSchema(sources), temperature: 0.2,
+    agent: 'fact finder', what: idea?.source?.title ?? idea?.title ?? '',
   });
   let out;
   try {

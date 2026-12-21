@@ -112,7 +112,7 @@ export async function exploreNiches(ctx, seed, { count = 6, maxSearches = 20 } =
   const base = cfg.niche;
   const s = cfg.script;
   const prompt = `Seed: ${seed}\nLanguage: ${s.language}\nRegion: ${base.regionCode}\nAudience: ${s.audience}\nPropose ${count} niches.`;
-  const reply = await askOllama({ fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch, s, prompt, system: EXPLORE_SYSTEM, schema: EXPLORE_SCHEMA, temperature: 0.4 });
+  const reply = await askOllama({ fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch, s, prompt, system: EXPLORE_SYSTEM, schema: EXPLORE_SCHEMA, temperature: 0.4, agent: 'niche explorer' });
   let candidates;
   try {
     candidates = JSON.parse(reply.text).niches.slice(0, count);

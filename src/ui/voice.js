@@ -103,7 +103,7 @@ export function useVoice(cfg, name) {
 }
 
 export function runPython(app, python, args, { stdin, append, task, cwd }) {
-  const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+  const env = { ...process.env, PYTHONUNBUFFERED: '1', WBP_ACTIVITY: '1' };
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
   return new Promise((resolve, reject) => {
     const child = (app.spawn ?? spawn)(python, args, { cwd, env });

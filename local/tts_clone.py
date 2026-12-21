@@ -45,6 +45,9 @@ import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+from agentlog import step  # noqa: E402
+
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 MODELS = {
     "voxcpm2": "mlx-community/VoxCPM2-8bit",
@@ -225,6 +228,7 @@ def main() -> None:
     from mlx_audio.tts.utils import load_model
 
     engine = job.get("engine") or "qwen3"
+    engine_name = {"voxcpm2": "VoxCPM2", "qwen3": "Qwen3-TTS"}.get(engine, engine)
     if engine not in MODELS:
         raise SystemExit(f"Unknown engine {engine!r}; use one of {', '.join(MODELS)}")
     model = load_model(model_path=job.get("model") or MODELS[engine])
@@ -263,8 +267,11 @@ def main() -> None:
             # Whisper writes numbers as digits; compare in words on both sides.
             target = spoken_es(calm(item["text"])) if lang == "es" else text
             best = None
-            for t in range(takes):
-                audio = speak(text, base_seed + t)
+            offset = int(item.get("seed_offset") or 0)
+            item_takes = max(1, int(item.get("takes") or takes))
+            for t in range(item_takes):
+                with step("narrator", engine_name, f"{text[:60]} (take {t + 1})"):
+                    audio = speak(text, base_seed + offset + t)
                 clip = Path(tmp) / f"clip{n}_{t}.wav"
                 sf.write(str(clip), audio, sr)
                 r = mlx_whisper.transcribe(str(clip), path_or_hf_repo=WHISPER, language=lang, word_timestamps=True)
@@ -285,11 +292,11 @@ def main() -> None:
             sf.write(str(raw), audio, sr)
             out = Path(item["out"])
             level(raw, out, lufs, master)
-            note = f", take {t + 1}, {score:.0%} of words heard right" if takes > 1 else ""
-            note += f", seed {base_seed + t}"
+            note = f", take {t + 1}, {score:.0%} of words heard right" if item_takes > 1 else ""
+            note += f", seed {base_seed + offset + t}"
             if cut:
                 note += f", cut {cut:.1f} s of repeated reference"
-            print(json.dumps({"out": str(out), "seconds": round(len(audio) / sr, 2), "cut": round(cut, 2), "match": round(score, 3), "seed": base_seed + t, "text": text, "note": note}), flush=True)
+            print(json.dumps({"out": str(out), "seconds": round(len(audio) / sr, 2), "cut": round(cut, 2), "match": round(score, 3), "seed": base_seed + offset + t, "text": text, "note": note}), flush=True)
 
 
 if __name__ == "__main__":

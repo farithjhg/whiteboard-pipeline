@@ -1,6 +1,7 @@
 // Writes an original narration script, returned as JSON that matches
 // SCRIPT_SCHEMA, with a local model served by Ollama. The old video supplies
 // the topic, never the words.
+import { modelStep } from './activity.js';
 
 export const SCRIPT_SCHEMA = {
   type: 'object',
@@ -76,7 +77,12 @@ function validate(out) {
 
 // Ollama's /api/chat with "format" set to a JSON schema constrains the reply
 // to that schema. Runs on your own machine.
-export async function askOllama({ fetchImpl, s, prompt, system = SYSTEM, schema = SCRIPT_SCHEMA, temperature = s.ollamaTemperature }) {
+// agent and what name the step in wbp ui's activity panel.
+export async function askOllama({ fetchImpl, s, prompt, system = SYSTEM, schema = SCRIPT_SCHEMA, temperature = s.ollamaTemperature, agent = 'scriptwriter', what = '' }) {
+  return modelStep({ agent, model: s.ollamaModel, what }, () => callOllama({ fetchImpl, s, prompt, system, schema, temperature }));
+}
+
+async function callOllama({ fetchImpl, s, prompt, system, schema, temperature }) {
   const url = `${s.ollamaUrl.replace(/\/$/, '')}/api/chat`;
   let res;
   try {
@@ -212,7 +218,7 @@ export async function writeStory({ idea, brief, cfg, avoidTitles, fetchImpl = gl
   const usage = { input_tokens: 0, output_tokens: 0 };
   for (let attempt = 1; attempt <= 2; attempt++) {
     const prompt = storyPrompt({ idea, brief, cfg, avoidTitles, feedback });
-    const reply = await askOllama({ fetchImpl, s, prompt, system: STORY_SYSTEM, schema: STORY_SCHEMA });
+    const reply = await askOllama({ fetchImpl, s, prompt, system: STORY_SYSTEM, schema: STORY_SCHEMA, agent: 'storyteller', what: 'the story, beat by beat' });
     usage.input_tokens += reply.usage.input_tokens;
     usage.output_tokens += reply.usage.output_tokens;
     let parsed;
@@ -239,7 +245,7 @@ export async function writeScript({ idea, cfg, avoidTitles, fetchImpl = globalTh
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     const prompt = buildPrompt({ idea, cfg, avoidTitles, feedback });
-    const reply = await askOllama({ fetchImpl, s, prompt });
+    const reply = await askOllama({ fetchImpl, s, prompt, what: 'the script' });
     usage.input_tokens += reply.usage.input_tokens;
     usage.output_tokens += reply.usage.output_tokens;
     let parsed;

@@ -753,3 +753,50 @@ test('sound: plan the cue sheet, edit it by ear, listen to library tracks, give 
     await s.close();
   }
 });
+
+test('the models panel: a render\'s steps, Node\'s own model calls, and what Ollama holds in memory', async () => {
+  const step = (ev) => `@@agent ${JSON.stringify(ev)}\n`;
+  const spawnImpl = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = () => {};
+    child.env = opts.env;
+    setImmediate(() => {
+      child.stdout.emit('data', Buffer.from(step({ id: '9-1', agent: 'art director', model: 'gemma4:31b', what: 'scene 4', status: 'start' })));
+      child.stdout.emit('data', Buffer.from(`Improving scene 04...\n${step({ id: '9-1', status: 'done', ms: 8100 })}`));
+      child.emit('close', 0, null);
+    });
+    spawned.push(child);
+    return child;
+  };
+  const spawned = [];
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/api/ps')) return new Response(JSON.stringify({ models: [{ name: 'gemma4:31b', size_vram: 21_400_000_000, expires_at: '2026-12-21T10:05:00Z' }] }));
+    return new Response(JSON.stringify({ message: { content: '{"spelling":[],"names":[]}' } }));
+  };
+  const s = await setup({ spawnImpl, fetchImpl, stage: 'approved' });
+  try {
+    const r = await s.call('POST', '/api/run', { action: 'render', id: s.job.id });
+    const t = await s.waitTask(r.json.id);
+    assert.equal(spawned[0].env.WBP_ACTIVITY, '1', 'render.py is asked for its steps');
+    assert.deepEqual(t.log.filter((l) => !l.startsWith('$')), ['Improving scene 04...'], 'the steps stay out of the log');
+    const a = await s.call('GET', '/api/activity');
+    const [st] = a.json.steps;
+    assert.deepEqual([st.agent, st.model, st.what, st.status, st.ms, st.jobId, st.taskId], ['art director', 'gemma4:31b', 'scene 4', 'done', 8100, s.job.id, t.id]);
+    assert.deepEqual(a.json.loaded, [{ name: 'gemma4:31b', gb: 21.4, until: '2026-12-21T10:05:00Z' }]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the director runs as one task, and only on an approved script', async () => {
+  const s = await setup({ stage: 'scripted' });
+  try {
+    const r = await s.call('POST', '/api/run', { action: 'produce', id: s.job.id });
+    assert.equal(r.status, 400);
+    assert.match(r.json.error, /approve the script first/);
+  } finally {
+    await s.close();
+  }
+});

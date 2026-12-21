@@ -165,7 +165,7 @@ export async function proofread(ctx, id, { apply = false } = {}) {
   const known = readPronunciations(cfg);
   const s = cfg.script;
   log(`${id}: proofreading ${narration.split(/\s+/).length} words with ${s.ollamaModel}...`);
-  const res = await askOllama({ fetchImpl: ctx.deps?.fetch?.() ?? globalThis.fetch, s, prompt: proofPrompt({ narration, cfg, known }), system: SYSTEM, schema: PROOF_SCHEMA, temperature: 0.2 });
+  const res = await askOllama({ fetchImpl: ctx.deps?.fetch?.() ?? globalThis.fetch, s, prompt: proofPrompt({ narration, cfg, known }), system: SYSTEM, schema: PROOF_SCHEMA, temperature: 0.2, agent: 'proofreader' });
   let found;
   try {
     found = JSON.parse(res.text);

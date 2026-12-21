@@ -156,7 +156,7 @@ export async function planSound(ctx, id, { again = false } = {}) {
     log(`${id}: the music library has no usable track, so the plan has no music. Add some: wbp music add <file> --licence … --source …`);
   } else {
     const s = cfg.script;
-    const res = await askOllama({ fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch, s, prompt: planPrompt(beats, tracks, opening), system: SYSTEM, schema: schemaFor(tracks, beats.length), temperature: 0.3 });
+    const res = await askOllama({ fetchImpl: ctx.deps.fetch?.() ?? globalThis.fetch, s, prompt: planPrompt(beats, tracks, opening), system: SYSTEM, schema: schemaFor(tracks, beats.length), temperature: 0.3, agent: 'music planner', what: `${beats.length} beats` });
     try {
       plan = JSON.parse(res.text);
     } catch {

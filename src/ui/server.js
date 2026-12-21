@@ -20,13 +20,17 @@ import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSo
 import { loadLibrary } from '../music.js';
 import { proofread, describeReport } from '../proofread.js';
 import { runCheck } from '../check.js';
+import { renderCommand, runRender, RENDER_PY } from '../renderer.js';
+import { produce, directorSteps } from '../director.js';
+
+export { renderCommand, RENDER_PY };
+import { Activity, PREFIX as AGENT_PREFIX, addSink, inTask } from '../activity.js';
 import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
-export const RENDER_PY = path.join(HERE, '..', '..', 'local', 'render.py');
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8' };
 
@@ -42,25 +46,35 @@ const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice
 // ---- tasks: every action runs as one, so the page can follow its log ----
 
 export class Tasks {
-  constructor() {
+  // activity: where the "@@agent" lines of a task's output go (the panel).
+  constructor({ activity = null } = {}) {
     this.items = new Map();
     this.seq = 0;
+    this.activity = activity;
   }
 
   start({ action, jobId, label }, fn) {
     const id = `t${++this.seq}`;
     const task = { id, action, jobId: jobId ?? null, label, status: 'running', log: [], startedAt: Date.now(), endedAt: null, error: null, listeners: new Set() };
     this.items.set(id, task);
+    const scope = { taskId: id, jobId: jobId ?? null };
+    let torn = ''; // an "@@agent" line cut between two reads of a pipe
     const append = (line) => {
-      for (const l of String(line).split(/\r|\n/)) {
+      const parts = String(line).split(/\r|\n/);
+      if (torn) parts[0] = torn + parts[0];
+      torn = '';
+      for (const [i, l] of parts.entries()) {
+        if (l.startsWith(AGENT_PREFIX)) {
+          if (!this.activity?.recordLine(l, scope) && i === parts.length - 1) torn = l;
+          continue; // the panel shows these, not the log
+        }
         if (!l.trim() || l.includes('%|')) continue; // tqdm progress bars
         task.log.push(l);
         if (task.log.length > 2000) task.log.splice(0, task.log.length - 2000);
         for (const fn of task.listeners) fn({ type: 'log', line: l });
       }
     };
-    Promise.resolve()
-      .then(() => fn(append, task))
+    inTask(scope, () => Promise.resolve().then(() => fn(append, task)))
       .then(
         () => (task.status = 'done'),
         (err) => {
@@ -71,6 +85,7 @@ export class Tasks {
       )
       .finally(() => {
         task.endedAt = Date.now();
+        this.activity?.endTask(id, task.status);
         for (const fn of task.listeners) fn({ type: 'end', status: task.status, error: task.error });
       });
     return task;
@@ -89,41 +104,9 @@ export class Tasks {
   }
 }
 
-// ---- local render: local/render.py in the Python from step 6 ----
-
-export function renderCommand(cfg, id, { redraw = false, improve = null, note = '' } = {}) {
-  const r = cfg.render;
-  const python = expandHome(r.python);
-  const c = r.clone;
-  const voice = c
-    ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
-    : r.voice ? ['--voice', r.voice] : [];
-  const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : []), ...(improve ? ['--improve', String(improve), ...(note ? ['--note', note] : [])] : [])];
-  // render.py finds music/library.json on its own; a library elsewhere is named.
-  const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
-  const loud = cfg.agents?.check?.loudness;
-  const level = typeof loud === 'number' && loud !== -14 ? ['--loudness', String(loud)] : [];
-  const args = [RENDER_PY, path.join(cfg.paths.output, id), ...voice, ...look, ...level, ...library, ...(r.extraArgs ?? [])];
-  // caffeinate keeps the Mac awake for a long render.
-  return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
-}
-
-function runRender(cfg, id, append, task, spawnImpl = spawn, opts = {}) {
-  const python = expandHome(cfg.render.python);
-  if (!fs.existsSync(python)) throw new Error(`No Python at ${python}. Create it (docs/mac-mini-local.md, step 6) or set render.python in wbp.config.json.`);
-  const [cmd, args] = renderCommand(cfg, id, opts);
-  const env = { ...process.env, PYTHONUNBUFFERED: '1' };
-  // ffmpeg from Homebrew, even when the UI was started from a bare shell.
-  if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
-  append(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.clone ? ` --tts clone --ref-audio ${cfg.render.clone.refAudio}` : cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
-  return new Promise((resolve, reject) => {
-    const child = spawnImpl(cmd, args, { cwd: cfg.paths.root, env });
-    task.kill = () => child.kill('SIGINT');
-    child.stdout.on('data', (b) => append(b.toString()));
-    child.stderr.on('data', (b) => append(b.toString()));
-    child.on('error', reject);
-    child.on('close', (code, signal) => (code === 0 ? resolve() : reject(new Error(signal ? `Render stopped (${signal})` : `render.py exited with code ${code}`))));
-  });
+// The task rendering now: a render, or the director (which renders too).
+function rendering(app) {
+  return app.tasks.running('render') ?? app.tasks.running('produce');
 }
 
 function startAction(app, body) {
@@ -136,14 +119,14 @@ function startAction(app, body) {
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
   const { cfg } = app;
   const label = improve ? `Improve scene ${improve} of ${id}` : `${spec.label}${id ? ` ${id}` : ''}`;
-  if (action === 'render') {
-    const busy = app.tasks.running('render');
+  if (action === 'render' || action === 'produce') {
+    const busy = rendering(app);
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
   }
-  if (action === 'check' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; check it when it is done');
-  if (action === 'sound' && app.tasks.running('render')?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
+  if (action === 'check' && rendering(app)?.jobId === id) throw new HttpError(409, 'This video is rendering; check it when it is done');
+  if (action === 'sound' && rendering(app)?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
   return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
     const ctx = app.ctx(append);
@@ -185,8 +168,14 @@ function startAction(app, body) {
       case 'reject':
         P.reject(ctx, id, reason ?? '');
         return append(`${id} rejected`);
+      case 'produce': {
+        const rounds = Number.isInteger(body.rounds) && body.rounds >= 1 && body.rounds <= 6 ? body.rounds : 3;
+        const r = await produce({ cfg, id, rounds, log: append, ...directorSteps(cfg, id, { append, task, spawnImpl: app.spawn }) });
+        if (!r.passed) throw new Error(`The director stopped after ${r.rounds} round(s); ${r.review.problems.filter((p) => p.severity === 'fix').length} thing(s) still need you (see the log and the check)`);
+        return;
+      }
       case 'render':
-        return runRender(cfg, id, append, task, app.spawn, { redraw: redraw === true, improve, note });
+        return runRender(cfg, id, { append, task, spawnImpl: app.spawn, redraw: redraw === true, improve, note });
       case 'attach': {
         const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
         P.attach(ctx, id, video);
@@ -210,6 +199,19 @@ function startAction(app, body) {
         return append(`${id} is back in ${ctx.store.get(id).stage}`);
     }
   });
+}
+
+// What Ollama holds in memory now (its /api/ps): name, size, until when.
+// Empty when Ollama does not answer within a second.
+async function loadedModels(cfg, fetchImpl) {
+  try {
+    const res = await fetchImpl(`${cfg.script.ollamaUrl.replace(/\/$/, '')}/api/ps`, { signal: AbortSignal.timeout(1000) });
+    if (!res.ok) return [];
+    const body = await res.json();
+    return (body.models ?? []).map((m) => ({ name: m.name ?? m.model, gb: Math.round(((m.size_vram ?? m.size ?? 0) / 1e9) * 10) / 10, until: m.expires_at ?? null }));
+  } catch {
+    return [];
+  }
 }
 
 // ---- HTTP ----
@@ -269,9 +271,13 @@ function inside(base, rel) {
 }
 
 export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {}) {
+  const activity = new Activity();
   const app = {
     cfg,
-    tasks: new Tasks(),
+    activity,
+    tasks: new Tasks({ activity }),
+    // Node's own calls to Ollama (script, proofreader, assistant) show up too.
+    stopActivity: addSink((ev) => activity.record(ev)),
     spawn: spawnImpl,
     ctx: (log = () => {}) => {
       const c = context(cfg, { log });
@@ -348,7 +354,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       const { markdown } = await readJson(req);
       if (typeof markdown !== 'string' || !markdown.trim()) throw new HttpError(400, 'markdown is empty');
       if (job.stage === 'approved') {
-        if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+        if (rendering(app)?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
         try {
           P.editApproved(app.ctx(), job.id, markdown);
         } catch (err) {
@@ -366,7 +372,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
       const job = app.ctx().store.get(g[1]);
       if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}; the music can only change before the video is made`);
-      if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      if (rendering(app)?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
       const body = await readJson(req);
       const beats = storyBeats(cfg, job.id);
       if (!beats) throw new HttpError(400, 'Only a story in beats has a cue sheet');
@@ -404,7 +410,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       const store = app.ctx().store;
       const job = store.get(g[1]);
       if (!['scripted', 'approved'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; the opening can only change before the video is made`);
-      const busy = app.tasks.running('render');
+      const busy = rendering(app);
       if (busy?.jobId === job.id) throw new HttpError(409, 'A render of this video is running; stop it first');
       const body = await readJson(req);
       const clean = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : '');
@@ -458,7 +464,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       const { cast } = await readJson(req);
       const job = app.ctx().store.get(g[1]);
       if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}`);
-      if (app.tasks.running('render')?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
+      if (rendering(app)?.jobId === job.id) throw new HttpError(409, 'This video is rendering; stop it first');
       if (!Array.isArray(cast) || cast.length > 8) throw new HttpError(400, 'cast is a list of {name, look}');
       const dir = path.join(cfg.paths.output, job.id, 'local');
       const file = path.join(dir, 'scenes.json');
@@ -512,6 +518,22 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       return;
     }
 
+    if (req.method === 'GET' && pathname === '/api/activity') {
+      return send(res, 200, { steps: activity.list(), loaded: await loadedModels(cfg, fetchImpl) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/activity/stream') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      const listener = (step) => res.write(`data: ${JSON.stringify(step)}\n\n`);
+      activity.listeners.add(listener);
+      const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
+      req.on('close', () => {
+        clearInterval(ping);
+        activity.listeners.delete(listener);
+      });
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/assistant') {
       const { messages, focusJob } = await readJson(req);
       if (!Array.isArray(messages)) throw new HttpError(400, 'messages must be a list');
@@ -555,6 +577,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
 export function startServer({ cfg, port, fetchImpl, spawnImpl } = {}) {
   const app = createApp({ cfg, fetchImpl, spawnImpl });
   const server = http.createServer(app.handler);
+  server.on('close', app.stopActivity);
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port ?? cfg.ui?.port ?? 4777, '127.0.0.1', () => resolve({ server, app, port: server.address().port }));

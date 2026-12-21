@@ -41,6 +41,9 @@ import urllib.request
 import wave
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+from agentlog import PREFIX as AGENT_PREFIX, step  # noqa: E402
+
 STYLE = (
     "Hand-drawn whiteboard sketch. Black marker line art on a pure white background, "
     "thick clean outlines, a few flat accent colors at most, generous empty white space. "
@@ -784,21 +787,24 @@ class Ollama:
         except urllib.error.URLError as e:
             raise SystemExit(f"Could not reach Ollama at {self.url} ({e.reason}). Open the Ollama app first.")
 
-    def chat_json(self, model: str, messages: list[dict], schema: dict, num_ctx: int = 16384) -> dict:
-        out = json.loads(
-            self._post(
-                "/api/chat",
-                {"model": model, "stream": False, "format": schema, "messages": messages,
-                 "options": {"num_ctx": num_ctx, "temperature": 0.4}},
+    def chat_json(self, model: str, messages: list[dict], schema: dict, num_ctx: int = 16384,
+                  agent: str = "model", what: str = "") -> dict:
+        with step(agent, model, what):
+            out = json.loads(
+                self._post(
+                    "/api/chat",
+                    {"model": model, "stream": False, "format": schema, "messages": messages,
+                     "options": {"num_ctx": num_ctx, "temperature": 0.4}},
+                )
             )
-        )
         return json.loads(out["message"]["content"])
 
     def speak(self, model: str, voice: str | None, text: str) -> bytes:
         body = {"model": model, "input": text, "response_format": "pcm"}
         if voice:
             body["voice"] = voice
-        return self._post("/v1/audio/speech", body)
+        with step("narrator", model, text[:80]):
+            return self._post("/v1/audio/speech", body)
 
     def loaded(self) -> set[str]:
         try:
@@ -853,7 +859,7 @@ def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str 
         "next to on a bus, never as beautiful, handsome or model-like. Real people from the story are drawn "
         "as simple cartoon characters, not as likenesses. Return an empty list if nobody recurs."
     )
-    out = ol.chat_json(model, [{"role": "user", "content": prompt}], CAST_SCHEMA)
+    out = ol.chat_json(model, [{"role": "user", "content": prompt}], CAST_SCHEMA, agent="cast writer", what=title)
     cast = [{"name": c["name"].strip(), "look": c["look"].strip()} for c in out.get("characters", [])
             if c.get("name", "").strip() and c.get("look", "").strip()]
     return cast[:5]
@@ -904,7 +910,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     )
     names = {c["name"].lower(): c["name"] for c in cast or []}
     for _ in range(2):
-        out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA)
+        out = ol.chat_json(model, [{"role": "user", "content": prompt}], DRAWINGS_SCHEMA,
+                           agent="storyboard writer", what=f"{len(scenes)} scenes")
         items = {}
         for x in out.get("scenes", []):
             d = x.get("drawing", "").strip()
@@ -973,7 +980,8 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
            if motifs else "") +
         "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
-    return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA)
+    return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA,
+                        agent="drawing checker", what=png.stem.replace("_", " "))
 
 
 def check_note(v: dict | None, pixels: str) -> str:
@@ -1005,7 +1013,8 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         "describe the style, the background or the medium."
         + (" Name the main color of each important object." if look == "color" else "")
     )
-    out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA)
+    out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
+                       agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""))
     return (out.get("drawing") or "").strip() or sc["drawing"]
 
 
@@ -1035,8 +1044,10 @@ class Drawer:
 
 # ---------- cloned voice (mlx-audio, in its own Python) ----------
 
-def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
-    """Narrate (n, text, wav) items in the --ref-audio voice with local/tts_clone.py."""
+def clone_voices(a, items: list[tuple[int, str, Path]], retry: dict[int, dict] | None = None) -> None:
+    """Narrate (n, text, wav) items in the --ref-audio voice with local/tts_clone.py.
+    retry: {n: {"seed_offset", "takes"}} for scenes the director sent back."""
+    retry = retry or {}
     python = Path(os.path.expanduser(a.tts_python))
     if not python.exists():
         raise SystemExit(f"No Python at {python}. Create it (docs/mac-mini-local.md, \"A voice in another language\") or pass --tts-python.")
@@ -1049,7 +1060,7 @@ def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
         "engine": getattr(a, "tts_engine", "qwen3"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
         "seed": getattr(a, "tts_seed", None), "style": getattr(a, "tts_style", None),
         "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
-        "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
+        "items": [{"text": text, "out": str(wav.resolve()), **(retry.get(n) or {})} for n, text, wav in items],
     }
     names = {str(wav.resolve()): n for n, _, wav in items}
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
@@ -1058,6 +1069,9 @@ def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
     proc.stdin.write(json.dumps(job))
     proc.stdin.close()
     for line in proc.stdout:
+        if line.startswith(AGENT_PREFIX):
+            print(line.rstrip(), flush=True)  # the activity panel's lines, passed on
+            continue
         if not line.startswith("{"):
             continue  # mlx-audio's own progress output
         r = json.loads(line)
@@ -1101,6 +1115,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--rewrites", type=int, default=2, help="times the art director rewrites a scene that fails every try")
     ap.add_argument("--improve", type=int, action="append", default=[], help="scene number to improve: the art director rewrites its drawing and it is drawn again; repeatable")
+    ap.add_argument("--improve-notes", default="", help='JSON {"scene": "note"}: scenes to improve, each with its own note (the director uses this)')
     ap.add_argument("--note", default="", help="with --improve: what to change, in your words (\"the arrow points up the hill\")")
     ap.add_argument("--tries", type=int, default=3, help="drawings per scene; if none passes, the last one that passed the pixel test is kept")
     ap.add_argument("--no-vision-check", action="store_true")
@@ -1219,15 +1234,21 @@ def main(argv: list[str] | None = None) -> None:
     missing = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.wav").exists()]
     if a.tts == "clone":
         if missing:
-            clone_voices(a, [(sc["n"], sc["narration"], work / f"scene_{sc['n']:02d}.wav") for sc in missing])
+            # A scene the director sent back is spoken again from new seeds, with more takes.
+            retry = {sc["n"]: {"seed_offset": 100 * sc["voice_retry"], "takes": min(6, getattr(a, "tts_takes", 1) + 2 * sc["voice_retry"])}
+                     for sc in missing if sc.get("voice_retry")}
+            clone_voices(a, [(sc["n"], sc["narration"], work / f"scene_{sc['n']:02d}.wav") for sc in missing], retry)
     else:
         for sc in missing:
             secs = write_wav(work / f"scene_{sc['n']:02d}.wav", ol.speak(a.voice_model, a.voice, sc["narration"]))
             print(f"  voice {sc['n']:02d}: {secs:.1f} s")
         ol.unload(a.voice_model)
 
-    # Improve on request (wbp ui's Improve button): the art director rewrites
-    # the scene's drawing from what the check sees in it and the person's note.
+    # Improve on request (wbp ui's Improve button, or the director): the art
+    # director rewrites the scene's drawing from what the check sees in it and
+    # the note (the person's words, or what the final reviewer found).
+    notes = {int(k): str(v) for k, v in json.loads(a.improve_notes or "{}").items()}
+    a.improve = sorted(set(a.improve) | set(notes))
     for n in a.improve:
         sc = next((x for x in manifest["scenes"] if x["n"] == n), None)
         if sc is None:
@@ -1236,10 +1257,11 @@ def main(argv: list[str] | None = None) -> None:
         seen = []
         if png.exists() and not a.no_vision_check:
             seen.append(check_note(vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look), ""))
-        print(f"Improving scene {n:02d}{f' ({a.note})' if a.note else ''}...")
+        print(f"Improving scene {n:02d}{f' ({notes.get(n, a.note)})' if notes.get(n, a.note) else ''}...")
         old = sc["drawing"]
-        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, a.note, a.look, manifest.get("cast") or [])
-        sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": a.note})
+        note = notes.get(n, a.note)
+        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [])
+        sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": note})
         sc["check"] = None
         if png.exists():
             png.replace(work / f"scene_{n:02d}.before.png")
@@ -1262,7 +1284,8 @@ def main(argv: list[str] | None = None) -> None:
             The latest try that passed the pixel test is copied to `usable`."""
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + 10 * rnd + attempt - 1
-                drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
+                with step("illustrator", "Z-Image Turbo", f"scene {sc['n']}, try {attempt}"):
+                    drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
                 ok, why = pixel_check(png)
                 if ok:
                     shutil.copyfile(png, usable)
@@ -1296,7 +1319,7 @@ def main(argv: list[str] | None = None) -> None:
             for rnd in range(rounds):
                 if rnd:
                     old = sc["drawing"]
-                    sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, a.note if sc["n"] in a.improve else "",
+                    sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, notes.get(sc["n"], a.note) if sc["n"] in a.improve else "",
                                                     a.look, manifest.get("cast") or [])
                     sc.setdefault("rewrites", []).append({"from": old, "why": seen[-a.tries:]})
                     save()

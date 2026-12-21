@@ -623,7 +623,7 @@ function castBox(d, editable) {
 
 function renderSection(d, { canAttach }) {
   const job = d.job;
-  const running = state.tasks.find((t) => t.status === 'running' && t.action === 'render');
+  const running = state.tasks.find((t) => t.status === 'running' && (t.action === 'render' || t.action === 'produce'));
   const mine = running?.jobId === job.id;
   const L = d.local;
   const bits = [];
@@ -669,6 +669,17 @@ function renderSection(d, { canAttach }) {
       title: running ? `A render is running (${running.jobId})` : '',
       onclick: (e) => act('render', { id: job.id }, e.currentTarget),
     }, L?.video ? 'Render again' : 'Render video'));
+    actions.append(h('button', {
+      class: 'quiet',
+      disabled: Boolean(running),
+      title: 'The director renders if needed, checks the video, and sends every voice the listener heard wrong and every drawing the reviewer flagged back to its agent, until the check passes (at most 3 rounds). It never uses or uploads the video: you still watch it.',
+      onclick: async (e) => {
+        if (await confirmBox('Let the director fix it?', 'Render if needed, check, then redo the voices and drawings that fail, and check again: up to 3 rounds. It can take a while; the Models panel shows each step.', 'Start the director')) {
+          setModelsOpen(true);
+          act('produce', { id: job.id }, e.currentTarget);
+        }
+      },
+    }, 'Fix until it passes'));
   }
   if (state.config.engine === 'local' && job.stage === 'approved' && !mine && L?.scenes?.length) {
     actions.append(h('button', {
@@ -1823,6 +1834,98 @@ window.addEventListener('hashchange', async () => {
   route();
   view.focus({ preventScroll: true });
 });
+
+// ---- models at work: what every agent is asking every model, live ----
+// Steps come over /api/activity/stream: one per thing one agent asks one model
+// (the art director rewriting scene 4, the narrator's second take, the
+// proofreader...). Running ones tick every second, so a long one is visibly
+// alive rather than a silent, humming Mac.
+
+const models = { steps: new Map(), loaded: [], open: false, es: null };
+
+function fmtMs(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
+}
+
+function stepItem(st) {
+  const ms = st.status === 'running' ? Date.now() - st.startedAt : st.ms ?? 0;
+  return h('li', { class: `step ${st.status}` },
+    h('span', { class: 'who', text: st.agent }),
+    h('span', { class: 'time', text: st.status === 'running' ? fmtMs(ms) : st.status === 'error' ? `failed · ${fmtMs(ms)}` : fmtMs(ms) }),
+    st.what ? h('span', { class: 'what', title: st.what, text: st.what }) : null,
+    h('span', { class: 'model', text: st.model }),
+    st.jobId ? h('span', { class: 'job' }, h('a', { href: `#/job/${st.jobId}`, text: st.jobId })) : null,
+    st.status === 'error' && st.detail ? h('span', { class: 'detail', text: st.detail }) : null,
+  );
+}
+
+function renderModels() {
+  const all = [...models.steps.values()];
+  const now = all.filter((s) => s.status === 'running').sort((a, b) => a.startedAt - b.startedAt);
+  const done = all.filter((s) => s.status !== 'running').sort((a, b) => (b.startedAt + (b.ms ?? 0)) - (a.startedAt + (a.ms ?? 0))).slice(0, 30);
+  const dot = document.getElementById('models-dot');
+  dot.className = `models-dot${now.length ? ' on' : done[0]?.status === 'error' ? ' err' : ''}`;
+  document.getElementById('models-label').textContent = now.length
+    ? `${now.length === 1 ? now[0].agent : `${now.length} models`} working`
+    : 'Models idle';
+  if (!models.open) return;
+  document.getElementById('models-now').replaceChildren(...(now.length ? now.map(stepItem) : [h('li', { class: 'empty', text: 'Nothing running. Steps show up here as soon as an agent asks a model.' })]));
+  document.getElementById('models-done').replaceChildren(...(done.length ? done.map(stepItem) : [h('li', { class: 'empty', text: 'Nothing yet.' })]));
+  document.getElementById('models-loaded').replaceChildren(...(models.loaded.length
+    ? models.loaded.map((m) => h('span', { class: 'chip', title: m.until ? `in memory until ${new Date(m.until).toLocaleTimeString()}` : '', text: `${m.name}${m.gb ? ` · ${m.gb} GB` : ''}` }))
+    : [h('span', { class: 'none', text: 'Ollama holds no model in memory.' })]));
+}
+
+function setModelsOpen(open) {
+  models.open = open;
+  localStorage.setItem('wbp.models', open ? 'open' : 'closed');
+  document.getElementById('models').hidden = !open;
+  document.body.classList.toggle('models-open', open);
+  document.getElementById('models-toggle').setAttribute('aria-expanded', String(open));
+  if (open) loadModels();
+  renderModels();
+}
+
+async function loadModels() {
+  try {
+    const a = await api('GET', '/api/activity');
+    models.loaded = a.loaded;
+    for (const st of a.steps) models.steps.set(st.key, st);
+    renderModels();
+  } catch {}
+}
+
+function watchModels() {
+  models.es?.close();
+  const es = new EventSource('/api/activity/stream');
+  models.es = es;
+  es.onmessage = (e) => {
+    const st = JSON.parse(e.data);
+    const fresh = !models.steps.has(st.key);
+    models.steps.set(st.key, st);
+    if (models.steps.size > 300) models.steps.delete(models.steps.keys().next().value);
+    renderModels();
+    if (fresh && models.open) loadModels(); // a new step may have loaded a model
+  };
+  es.onerror = () => {
+    es.close();
+    setTimeout(watchModels, 3000);
+  };
+}
+
+document.getElementById('models-toggle').addEventListener('click', () => setModelsOpen(!models.open));
+document.getElementById('models-close').addEventListener('click', () => setModelsOpen(false));
+setModelsOpen(localStorage.getItem('wbp.models') === 'open');
+loadModels();
+watchModels();
+setInterval(() => {
+  if (document.hidden) return;
+  if ([...models.steps.values()].some((s) => s.status === 'running')) renderModels();
+}, 1000);
+setInterval(() => {
+  if (!document.hidden && models.open) loadModels();
+}, 10000);
 
 await refresh().catch((err) => toast(err.message, true));
 route();
