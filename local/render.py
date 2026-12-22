@@ -934,6 +934,26 @@ def motif_pattern(key: str) -> str:
     return r"\b" + r"\s+".join(words) + r"\b"
 
 
+def motif_names(key: str) -> list[str]:
+    """The names a motif is found by: the ones written in its key ("vallenato
+    accordion|accordion"), and the last word of a name of two or more, its
+    main noun ("vallenato accordion" is found in "a red accordion"; the
+    art director does not always use the full name)."""
+    names = [n.strip() for n in key.split("|") if n.strip()]
+    heads = [n.split()[-1] for n in names if len(n.split()) > 1 and len(n.split()[-1]) > 3]
+    return list(dict.fromkeys(names + heads))
+
+
+def motif_name(m: str) -> str:
+    """A motif's own name: "vallenato accordion" for "vallenato accordion|accordion: a small red ..."."""
+    return m.partition(":")[0].split("|")[0].strip()
+
+
+def motif_in(m: str, text: str) -> bool:
+    """Is this motif ("name: how it looks") in the text?"""
+    return any(re.search(motif_pattern(n), text, re.IGNORECASE) for n in motif_names(m.partition(":")[0]))
+
+
 def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | None = None) -> str:
     """What the image model gets: the drawing, with each character's looks
     right after their name (so they stay tied to what that person does), how
@@ -953,8 +973,8 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
             extra.append(f"{c['name'][0].upper() + c['name'][1:]}: {c['look']}")
     for m in motifs or []:
         key, _, look = m.partition(":")
-        if look.strip() and key.strip() and re.search(motif_pattern(key.strip()), text, re.IGNORECASE):
-            extra.append(f"The {key.strip()} is {look.strip().rstrip('.')}.")
+        if look.strip() and key.strip() and motif_in(m, text):
+            extra.append(f"The {motif_name(m)} is {look.strip().rstrip('.')}.")
     return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 
@@ -1008,7 +1028,7 @@ ART_DIRECTOR_WAIT = 150  # seconds
 
 
 def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str = "", look: str = "sketch",
-                    cast: list[dict] | None = None) -> str:
+                    cast: list[dict] | None = None, motifs: list[str] | None = None) -> str:
     """The art director: a new description for a scene the image model drew
     badly, from what the checks saw and what the person asked for."""
     who = [c for c in cast or [] if c["name"] in (sc.get("cast") or [])]
@@ -1028,6 +1048,9 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
            "Keep them by name and do not describe their looks or clothes: never dress them differently from "
            "this (no wedding dress, uniform or costume of your own), or the character checker will fail it.\n"
            if who else "")
+        + ("This channel's recurring objects, whose looks the image model is given when their name is in the "
+           "description. If one is in the scene, call it by exactly this name and do not describe it: "
+           + "; ".join(motif_name(m) for m in motifs) + "\n" if motifs else "")
         + "\nRules: one to three sentences in English. Show the main idea with one or two big, concrete objects in "
         "plain everyday words, and leave out the rest. Avoid words an image model can take for something else "
         "(\"a curling wave\" became a curling stone; say \"a tall breaking ocean wave\"). Say which way arrows "
@@ -1301,7 +1324,7 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Improving scene {n:02d}{f' ({notes.get(n, a.note)})' if notes.get(n, a.note) else ''}...")
         old = sc["drawing"]
         note = notes.get(n, a.note)
-        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [])
+        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [], a.motif)
         sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": note})
         sc.pop("hand", None)  # Improve hands it back to the art director
         sc["check"] = None
@@ -1345,7 +1368,7 @@ def main(argv: list[str] | None = None) -> None:
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
                     v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look,
-                                     [m for m in a.motif if re.search(motif_pattern(m.partition(":")[0].strip()), sc["drawing"], re.IGNORECASE)])
+                                     [m for m in a.motif if motif_in(m, sc["drawing"])])
                     verdict["vision"] = v
                     # The opening's drawing illustrates the song, not the verse's words.
                     fits = v["matches_scene"] or bool(sc.get("opening"))
@@ -1380,7 +1403,7 @@ def main(argv: list[str] | None = None) -> None:
                 if rnd:
                     old = sc["drawing"]
                     sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, notes.get(sc["n"], a.note) if sc["n"] in a.improve else "",
-                                                    a.look, manifest.get("cast") or [])
+                                                    a.look, manifest.get("cast") or [], a.motif)
                     if sc["drawing"] == old:
                         break  # no new words: drawing the same ones again would fail the same way
                     sc.setdefault("rewrites", []).append({"from": old, "why": seen[-a.tries:]})

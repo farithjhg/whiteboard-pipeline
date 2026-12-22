@@ -1262,3 +1262,35 @@ class ArtDirector(unittest.TestCase):
 
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(render.rewrite_drawing(Ol(), "m", {"n": 1, "narration": "x", "drawing": "old"}, []), "a bus")
+
+
+class Motifs(unittest.TestCase):
+    ACC = "vallenato accordion: a small red diatonic button accordion; never piano keys"
+
+    def test_a_motif_is_found_by_its_main_noun_too(self):
+        p = render.scene_prompt({"drawing": "A man plays a red accordion."}, [], "STYLE", [self.ACC])
+        self.assertIn("The vallenato accordion is a small red diatonic button accordion", p)
+        self.assertTrue(render.motif_in(self.ACC, "two accordions"))
+        self.assertFalse(render.motif_in("sombrero vueltiao: cream hat", "a straw hat"),
+                         "only the names, not words of its looks")
+        self.assertFalse(render.motif_in("caja vallenata: a drum", "the vallenato band"), "nor a word like one of them")
+
+    def test_names_written_in_the_key(self):
+        m = "sombrero vueltiao|sombrero|hat: cream woven hat"
+        self.assertTrue(render.motif_in(m, "he wears a straw hat"))
+        self.assertEqual(render.motif_name(m), "sombrero vueltiao")
+        p = render.scene_prompt({"drawing": "a man in a hat"}, [], "S", [m])
+        self.assertIn("The sombrero vueltiao is cream woven hat.", p)
+
+    def test_the_art_director_is_told_the_names(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["content"])
+                return {"drawing": "x"}
+
+        render.rewrite_drawing(Ol(), "m", {"n": 1, "narration": "n", "drawing": "d"}, [],
+                               motifs=[self.ACC, "sombrero vueltiao|hat: cream"])
+        self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[0])
+        self.assertNotIn("never piano keys", asked[0], "only the names: the looks go to the image model")

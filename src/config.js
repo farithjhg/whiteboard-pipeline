@@ -116,7 +116,9 @@ export const DEFAULTS = {
     // with flat marker colour, the editorial-marker look).
     look: 'sketch',
     // How to draw recurring objects, so the image model gets them right, e.g.
-    // "sombrero vueltiao: cream woven hat with black stripe bands".
+    // "sombrero vueltiao: cream woven hat with black stripe bands". A motif is
+    // found by its name, the name's last word ("accordion" for "vallenato
+    // accordion") and more names after "|": "sombrero vueltiao|hat: ...".
     motifs: [],
     // Where the stories happen, for small lived-in details in the drawings,
     // e.g. "the Colombian Caribbean coast".
