@@ -1068,7 +1068,8 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
             out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
                                agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""),
                                timeout=ART_DIRECTOR_WAIT)
-            drawing = (out.get("drawing") or "").strip()
+            # gemma4 sometimes marks the names it was given: `vallenato accordion`.
+            drawing = re.sub(r"[`*]", "", out.get("drawing") or "").strip()
             if drawing:
                 return drawing
             why = "an empty answer"

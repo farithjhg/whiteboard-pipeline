@@ -1288,9 +1288,11 @@ class Motifs(unittest.TestCase):
         class Ol:
             def chat_json(self, model, messages, schema, **_):
                 asked.append(messages[0]["content"])
-                return {"drawing": "x"}
+                return {"drawing": "A red `vallenato accordion` on a **chair**."}
 
+        self.assertEqual(render.rewrite_drawing(Ol(), "m", {"n": 1, "narration": "n", "drawing": "d"}, [],
+                                                motifs=[self.ACC]), "A red vallenato accordion on a chair.", "no marks")
         render.rewrite_drawing(Ol(), "m", {"n": 1, "narration": "n", "drawing": "d"}, [],
                                motifs=[self.ACC, "sombrero vueltiao|hat: cream"])
-        self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[0])
-        self.assertNotIn("never piano keys", asked[0], "only the names: the looks go to the image model")
+        self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[-1])
+        self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
