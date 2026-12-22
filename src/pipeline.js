@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas, subjectKey } from './research.js';
 import { pickNiche, nicheList } from './niches.js';
-import { listSources, addSource } from './sources.js';
+import { listSources, addSource, MAX_CHARS } from './sources.js';
 import { findArticle, getArticle } from './wikipedia.js';
 import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
 import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
+import { webSearch, webFetch, searchKey } from './websearch.js';
+import { modelStep } from './activity.js';
 import { cleanMetadata, videoResource } from './youtube.js';
 import { rightsProblems, musicCredits } from './music.js';
 import { agentLanguage } from './config.js';
@@ -35,7 +37,11 @@ export async function research(ctx, queries, { niche } = {}) {
   const created = [];
   for (const n of niches) {
     if (niches.length > 1) log(`niche "${n.name}":`);
-    const ideas = await findIdeas({ yt, cfg, niche: n, queries: queries?.length ? queries : n.queries, skipSourceIds: known, skipKeys: keys, log, now: ctx.now() });
+    const qs = queries?.length ? queries : n.queries;
+    // YouTube is no model, but the Models panel shows the search too, so a
+    // click on "Find topics" is seen doing something.
+    const ideas = await modelStep({ agent: 'researcher', model: 'YouTube search', what: qs.join(', ').slice(0, 120) },
+      () => findIdeas({ yt, cfg, niche: n, queries: qs, skipSourceIds: known, skipKeys: keys, log, now: ctx.now() }));
     for (const v of ideas) {
       keys.push(v.key);
       created.push(store.create({
@@ -48,6 +54,9 @@ export async function research(ctx, queries, { niche } = {}) {
     }
   }
   log(`${created.length} new ideas (${yt.searchCalls} searches, about ${yt.searchCalls * 100} of the 10,000 daily quota units)`);
+  if (!created.length) {
+    log('Find topics only looks on YouTube for old videos that did very well (see the channel\'s "niche" settings), to tell their story again. For a new subject, research it on the web instead: "Research a topic" (wbp topic "…").');
+  }
   if (cfg.sources.wikipedia && created.length) {
     let found = 0;
     for (let i = 0; i < created.length; i++) {
@@ -408,4 +417,49 @@ export function retry(ctx, id) {
   const back = { brief: 'idea', script: hasBrief ? 'briefed' : 'idea', render: 'approved', upload: 'rendered' }[job.failedStage];
   if (!back) throw new Error(`Don't know how to retry stage ${job.failedStage}`);
   return store.update(id, { stage: back, lastError: null }, 'retry');
+}
+
+// ---- a topic you name, researched on the web ----
+
+// A new idea for a subject a person names (a product launched this month,
+// say): the web search finds pages about it and the best few are kept as the
+// idea's sources (output/<id>/sources/S1.md...). The script or the brief is
+// then written from them, and every claim still waits to be ticked.
+export async function topic(ctx, query, { pages = 4 } = {}) {
+  const { cfg, store, log } = ctx;
+  const subject = String(query ?? '').replace(/\s+/g, ' ').trim();
+  if (!subject) throw new Error('Say what the video is about');
+  const key = searchKey(cfg);
+  const fetchImpl = ctx.deps.web?.() ?? globalThis.fetch;
+  log(`Searching the web for "${subject}"...`);
+  const results = (await webSearch({ query: subject, max: Math.min(10, pages * 2), key, fetchImpl })).filter((r) => r.url);
+  if (!results.length) throw new Error(`The web search found nothing for "${subject}"; try other words`);
+  const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase() } });
+  let kept = 0;
+  for (const r of results) {
+    if (kept >= pages) break;
+    let { title, content: text } = r;
+    try {
+      const page = await webFetch({ url: r.url, key, fetchImpl });
+      if ((page.content ?? '').length > text.length) {
+        text = page.content;
+        title = page.title || title;
+      }
+    } catch (err) {
+      log(`  could not read ${r.url} (${err.message}); keeping what the search showed`);
+    }
+    try {
+      const s = addSource(cfg, job.id, { label: title || r.url, url: r.url, text: text.slice(0, MAX_CHARS), kind: 'web' });
+      kept++;
+      log(`  ${s.id}: ${s.label} (${r.url})`);
+    } catch (err) {
+      log(`  left out ${r.url}: ${err.message}`);
+    }
+  }
+  if (!kept) {
+    store.update(job.id, { stage: 'rejected', rejectReason: 'no page could be read' }, 'no page could be read');
+    throw new Error(`None of the pages found for "${subject}" could be read`);
+  }
+  log(`${job.id}: a new idea with ${kept} source(s) from the web. Write its ${cfg.script.format === 'story' ? 'brief' : 'script'} next; it will use them.`);
+  return store.get(job.id);
 }

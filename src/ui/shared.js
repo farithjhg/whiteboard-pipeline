@@ -74,6 +74,7 @@ export function jobDetail(cfg, job) {
 
 export const ACTIONS = {
   research: { label: 'Find topics', needsId: false },
+  topic: { label: 'Research a topic on the web', needsId: false },
   brief: { label: 'Write fact brief', needsId: true },
   rebrief: { label: 'Write the brief again', needsId: true },
   wikipedia: { label: 'Look it up on Wikipedia', needsId: true },

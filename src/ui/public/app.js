@@ -337,9 +337,18 @@ function boardView() {
         await refresh();
       }, 'quiet'),
       h('button', {
+        class: 'quiet',
+        title: 'Search the web for a subject you name (a new product, an event) and make an idea from the best pages',
+        onclick: async (e) => {
+          const btn = e.currentTarget;
+          const q = await askBox('Research a topic', 'What is the video about? The web search finds pages about it; the best ones become the idea\'s sources, and its script is written from them.', 'e.g. the new AWS Context and how it improves RAG', 'Research');
+          if (q) act('topic', { query: q }, btn);
+        },
+      }, 'Research a topic'),
+      h('button', {
         class: 'primary',
+        title: state.config.youtubeResearch ? 'Old YouTube videos that did very well in this channel\'s niche, to tell their subject again' : 'Add YOUTUBE_API_KEY to .env first',
         disabled: !state.config.youtubeResearch,
-        title: state.config.youtubeResearch ? '' : 'Add YOUTUBE_API_KEY to .env first',
         onclick: (e) => act('research', {}, e.currentTarget),
       }, 'Find topics'),
     ),

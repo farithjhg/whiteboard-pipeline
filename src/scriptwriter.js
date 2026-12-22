@@ -2,6 +2,7 @@
 // SCRIPT_SCHEMA, with a local model served by Ollama. The old video supplies
 // the topic, never the words.
 import { modelStep } from './activity.js';
+import { listSources, fitSources, sourceBudget } from './sources.js';
 
 export const SCRIPT_SCHEMA = {
   type: 'object',
@@ -42,12 +43,16 @@ export function estimateMinutes(script, wordsPerMinute) {
   return wordCount(script) / wordsPerMinute;
 }
 
-export function buildPrompt({ idea, cfg, avoidTitles = [], feedback }) {
+export function buildPrompt({ idea, cfg, avoidTitles = [], feedback, sources = [] }) {
   const s = cfg.script;
   const { target: words, max } = wordLimits(s);
+  const web = idea.source?.kind === 'web';
   const lines = [
-    `Topic inspiration: an older video titled "${idea.source.title}" (${idea.source.views.toLocaleString()} views, ${Math.round(idea.source.seconds / 60)} min long, ${idea.source.publishedAt.slice(0, 4)}).`,
-    `Niche search term: ${idea.source.query}`,
+    ...(web
+      ? [`Topic: ${idea.source.title}`,
+        'It is new, so do not rely on what you remember about it: take every fact from the sources below (pages a web search found), and list each fact you state in claims_to_verify so a person checks it. Where the sources disagree or say little, say so plainly.']
+      : [`Topic inspiration: an older video titled "${idea.source.title}" (${idea.source.views.toLocaleString()} views, ${Math.round(idea.source.seconds / 60)} min long, ${idea.source.publishedAt.slice(0, 4)}).`,
+        `Niche search term: ${idea.source.query}`]),
     ...(idea.research?.mode === 'untold'
       ? ['The video is a popular song. Your topic is the true story behind that song: who wrote it, for whom or about what, and how it became known. Tell only what is well documented; where accounts differ or you are unsure, say so in the narration and list it in claims_to_verify. Never invent people, places, dates or anecdotes.']
       : []),
@@ -58,6 +63,9 @@ export function buildPrompt({ idea, cfg, avoidTitles = [], feedback }) {
   ];
   if (avoidTitles.length) {
     lines.push(`The channel already has these videos; choose an angle that does not repeat them:\n${avoidTitles.map((t) => `- ${t}`).join('\n')}`);
+  }
+  if (sources.length) {
+    lines.push(`Sources:\n\n${sources.map((x) => `[${x.id}] ${x.label}${x.url ? ` (${x.url})` : ''}${x.cut ? ' (shortened to fit)' : ''}\n${x.text}`).join('\n\n---\n\n')}`);
   }
   if (feedback) lines.push(`A previous draft had this problem; fix it: ${feedback}`);
   return lines.join('\n\n');
@@ -242,9 +250,11 @@ export async function writeScript({ idea, cfg, avoidTitles, fetchImpl = globalTh
   const { max: maxWords, target } = wordLimits(s);
   let feedback;
   const usage = { input_tokens: 0, output_tokens: 0 };
+  // Pages kept for the idea (a topic researched on the web): the script is written from them.
+  const sources = idea.id && cfg.paths?.output ? fitSources(listSources(cfg, idea.id), sourceBudget(s)) : [];
 
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const prompt = buildPrompt({ idea, cfg, avoidTitles, feedback });
+    const prompt = buildPrompt({ idea, cfg, avoidTitles, feedback, sources });
     const reply = await askOllama({ fetchImpl, s, prompt, what: 'the script' });
     usage.input_tokens += reply.usage.input_tokens;
     usage.output_tokens += reply.usage.output_tokens;

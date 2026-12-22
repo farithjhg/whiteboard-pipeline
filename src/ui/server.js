@@ -119,7 +119,8 @@ function startAction(app, body) {
   if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
   const { cfg } = app;
-  const label = improve ? `Improve scene ${improve} of ${id}` : `${spec.label}${id ? ` ${id}` : ''}`;
+  if (action === 'topic' && !String([].concat(query ?? '')[0] ?? '').trim()) throw new HttpError(400, 'Say what the video is about');
+  const label = improve ? `Improve scene ${improve} of ${id}` : action === 'topic' ? `Research "${String([].concat(query)[0]).trim().slice(0, 60)}"` : `${spec.label}${id ? ` ${id}` : ''}`;
   if (action === 'render' || action === 'produce') {
     const busy = rendering(app);
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
@@ -135,6 +136,11 @@ function startAction(app, body) {
       case 'research': {
         const created = await P.research(ctx, query ? [].concat(query) : undefined);
         for (const j of created) append(`${j.id}  score ${j.research.score}  "${j.source.title}"`);
+        return;
+      }
+      case 'topic': {
+        const job = await P.topic(ctx, [].concat(query ?? '')[0]);
+        task.jobId = job.id;
         return;
       }
       case 'brief':
@@ -271,7 +277,7 @@ function inside(base, rel) {
   return full;
 }
 
-export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {}) {
+export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFetchImpl } = {}) {
   const activity = new Activity();
   const app = {
     cfg,
@@ -280,9 +286,11 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
     // Node's own calls to Ollama (script, proofreader, assistant) show up too.
     stopActivity: addSink((ev) => activity.record(ev)),
     spawn: spawnImpl,
+    webFetch: webFetchImpl, // ollama.com web search (tests pass a fake)
     ctx: (log = () => {}) => {
       const c = context(cfg, { log });
       c.deps.fetch = () => fetchImpl;
+      if (webFetchImpl) c.deps.web = () => webFetchImpl;
       return c;
     },
   };

@@ -49,6 +49,8 @@ const HELP = `wbp: whiteboard video pipeline
   wbp sound <id> [--again]         plan the music of an approved story, beat by beat (sound.json)
   wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
                                    the licence of a file uploaded for one video (e.g. music.m4a)
+  wbp topic "<subject>"            research a subject you name on the web (needs OLLAMA_API_KEY in .env):
+                                   the best pages become the new idea's sources; draft it next
   wbp from-audio <file> [--title "…"] [--lang en]
                                    a video from a recording (podcast, talk, your narration): Whisper writes it
                                    down as the script, the editor titles it; approve it, then render: the
@@ -229,6 +231,8 @@ async function main(argv) {
       if (!r.passed) process.exitCode = 1;
       return;
     }
+    case 'topic':
+      return table([await P.topic(ctx, args.join(' '))]);
     case 'from-audio': {
       const file = need(args[0], 'recording', 'wbp from-audio <file> [--title "…"] [--lang en]');
       return table([await fromAudio(ctx, path.resolve(file), { title: o.title ?? '', lang: o.lang ?? '' })]);

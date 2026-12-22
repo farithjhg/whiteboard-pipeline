@@ -3,6 +3,7 @@
 // shows it as a button, and only the person's click runs it.
 import { jobDetail, ACTIONS } from './shared.js';
 import { modelStep } from '../activity.js';
+import { webSearch, webFetch, searchKey } from '../websearch.js';
 
 const MAX_ROUNDS = 6;
 const MAX_HISTORY = 40;
@@ -24,14 +25,24 @@ const TOOLS = [
     parameters: { type: 'object', properties: { task_id: { type: 'string' } } },
   },
   {
+    name: 'web_search',
+    description: 'Search the web (Ollama Web Search) for something recent or not in the pipeline: a product, an event, a fact to check. Returns titles, addresses and snippets. Cite the addresses you use.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  {
+    name: 'web_fetch',
+    description: 'Read one web page found with web_search: its title and main text (shortened).',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+  },
+  {
     name: 'propose_action',
     description: 'Offer the person a button that runs one pipeline action. Nothing runs until they click it. Use it when the person asks for an action or it is clearly the next step.',
     parameters: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: Object.keys(ACTIONS) },
-        id: { type: 'string', description: 'Job id; every action except research needs one' },
-        query: { type: 'string', description: 'research only: a search phrase instead of the configured ones' },
+        id: { type: 'string', description: 'Job id; every action except research and topic needs one' },
+        query: { type: 'string', description: 'topic: what the video is about (required); research: a YouTube search phrase instead of the configured ones' },
         why: { type: 'string', description: 'One short sentence shown under the button' },
       },
       required: ['action', 'why'],
@@ -43,7 +54,8 @@ function systemPrompt(cfg, focusJob) {
   return `You are the studio assistant in "wbp ui", a local app that makes whiteboard explainer videos for one YouTube channel. You run on this Mac.
 
 The pipeline, in order:
-1. research: find old popular videos in each of the channel's niches (channel.json "niches"; YouTube API) -> ideas, one per subject, tagged with their niche
+1. research ("Find topics"): searches YouTube only, for OLD videos (the channel's "niche" date window) that got very many views, to tell their subject again. It cannot find anything new or recent, and it does not search the web.
+1a. topic ("Research a topic on the web", needs query): for a subject the person names, especially a new one (a product launched this month): searches the web, keeps the best pages as the idea's sources (output/<id>/sources/S1.md...) and makes a new idea. The script or brief is then written from those sources.
 ${cfg.script.format === 'story' ? `1b. sources: passages the person pastes (Sources box on the idea page) and, if on, the Wikipedia article research found (or the wikipedia action) -> output/<id>/sources/S1.md... The brief takes facts from them first and names the source of each; facts "from the model's memory" still need one found. After adding a source to a briefed job, rebrief writes the brief again (the old one, with its ticks, stays as brief.prev.md).
 2. brief: the local model lists the facts it believes are documented -> stage "briefed", output/<id>/brief.md. The person ticks each fact after checking it, adds a source, or deletes it. Only ticked facts reach the story.
 3. draft: the local model tells the story in beats (hook, setting, people...), using only ticked facts -> "scripted", output/<id>/script.md. The person edits it and ticks any extra claims.` : `2. draft: the local model writes an original script -> stage "scripted", saved as output/<id>/script.md
@@ -56,6 +68,8 @@ ${cfg.script.format === 'story' ? `4b. sound: the local model plans which licens
 
 Rules:
 - Use the tools to look things up; never guess a job id, a stage or what a script says.
+- For anything recent or outside the pipeline, use web_search (and web_fetch to read a page) before answering, and give the addresses you used. Never present what you remember as current.
+- To make a video about a subject the person names, propose the topic action with that subject as query, never research.
 - You cannot run actions. To offer one, call propose_action; the person decides. Say "I've put a button below" rather than claiming it ran.
 - Never tick facts or claims, or approve, on the person's behalf, and never suggest skipping the review: YouTube treats unreviewed mass-produced AI video as spam.
 - When asked to check claims, say which ones you are confident about and which need a source, and say you can be wrong. Suggest what to search for.
@@ -65,9 +79,16 @@ Rules:
 Settings: scripts by ${cfg.script.ollamaModel}; rendered on this Mac; voice ${cfg.render.voice ?? 'default'}.${focusJob ? `\nThe person is looking at job ${focusJob}.` : ''}`;
 }
 
-function runTool(app, name, args, proposals) {
+async function runTool(app, name, args, proposals, fetchImpl) {
   const store = app.ctx().store;
   switch (name) {
+    case 'web_search':
+      return (await webSearch({ query: args.query, max: 5, key: searchKey(app.cfg), fetchImpl: app.webFetch ?? globalThis.fetch }))
+        .map((r) => ({ ...r, content: r.content.slice(0, 1200) }));
+    case 'web_fetch': {
+      const page = await webFetch({ url: String(args.url ?? ''), key: searchKey(app.cfg), fetchImpl: app.webFetch ?? globalThis.fetch });
+      return { title: page.title, content: page.content.slice(0, 12000), ...(page.content.length > 12000 ? { shortened: true } : {}) };
+    }
     case 'list_jobs':
       return store.all().map((j) => ({ id: j.id, stage: j.stage, title: j.script?.title ?? j.source?.title, ...(j.stage === 'failed' ? { failedStage: j.failedStage, error: j.lastError } : {}), ...(j.youtube?.url ? { url: j.youtube.url } : {}) }));
     case 'read_job': {
@@ -99,7 +120,8 @@ function runTool(app, name, args, proposals) {
       if (!spec) return { error: `Unknown action ${args.action}` };
       if (spec.needsId && !args.id) return { error: `${args.action} needs a job id` };
       if (spec.needsId) store.get(String(args.id)); // throws for an unknown id
-      const p = { action: args.action, id: args.id ?? null, query: args.query ?? null, why: args.why ?? '', label: `${spec.label}${args.id ? ` ${args.id}` : ''}` };
+      if (args.action === 'topic' && !String(args.query ?? '').trim()) return { error: 'topic needs query: what the video is about' };
+      const p = { action: args.action, id: args.id ?? null, query: args.query ?? null, why: args.why ?? '', label: args.action === 'topic' ? `Research "${String(args.query).slice(0, 60)}"` : `${spec.label}${args.id ? ` ${args.id}` : ''}` };
       proposals.push(p);
       return { shown: true, note: 'The person sees a button for this. It has not run.' };
     }
@@ -154,7 +176,7 @@ export async function assistantTurn({ app, messages, focusJob, fetchImpl = globa
       }
       let result;
       try {
-        result = runTool(app, name, args, proposals);
+        result = await runTool(app, name, args, proposals, fetchImpl);
       } catch (err) {
         result = { error: err.message };
       }

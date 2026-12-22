@@ -212,6 +212,7 @@ export function loadConfig(dir = process.cwd()) {
     youtubeApiKey: process.env.YOUTUBE_API_KEY,
     youtubeClientId: process.env.YOUTUBE_CLIENT_ID,
     youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
+    ollamaApiKey: process.env.OLLAMA_API_KEY, // web search (src/websearch.js)
   };
   return cfg;
 }
