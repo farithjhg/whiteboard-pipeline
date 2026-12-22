@@ -492,7 +492,11 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
       }
       man.cast = next;
       fs.writeFileSync(file, JSON.stringify(man, null, 2));
-      return send(res, 200, { ...jobDetail(cfg, job), redrawn });
+      if (redrawn) {
+        P.staleRender(cfg, job.id);
+        app.ctx().store.update(job.id, { editedAt: new Date().toISOString() });
+      }
+      return send(res, 200, { ...jobDetail(cfg, app.ctx().store.get(job.id)), redrawn });
     }
 
     // A scene's drawing description (what the image model is asked for),
@@ -521,7 +525,10 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
       const png = path.join(dir, `scene_${String(sc.n).padStart(2, '0')}.png`);
       if (fs.existsSync(png)) fs.renameSync(png, png.replace(/\.png$/, '.before.png'));
       fs.writeFileSync(file, JSON.stringify(man, null, 2));
-      return send(res, 200, { ...jobDetail(cfg, job), redraw: true });
+      // The video still shows the old drawing: set aside until the next render.
+      P.staleRender(cfg, job.id);
+      const edited = app.ctx().store.update(job.id, { editedAt: new Date().toISOString() });
+      return send(res, 200, { ...jobDetail(cfg, edited), redraw: true });
     }
 
     // A video from a recording (wbp from-audio): the file is the body. It is

@@ -261,13 +261,18 @@ export function editApproved(ctx, id, markdown) {
   const facts = beatFactProblems(cfg, id, parsed.beats);
   if (facts.length) throw new Error(`${facts.join('; ')}. Tick the fact in brief.md, or take it out of the beat.`);
   fs.writeFileSync(path.join(cfg.paths.output, id, 'script.md'), markdown);
-  // The video made from the old words is stale: it goes, with its subtitles
-  // and its check, so it cannot be attached. Scenes, voices and drawings stay;
-  // the next render redoes only what changed.
-  const local = path.join(cfg.paths.output, id, 'local');
-  for (const f of ['video.mp4', 'video.srt', 'video.subs.mp4', 'review.json']) fs.rmSync(path.join(local, f), { force: true });
+  staleRender(cfg, id);
   const { unchecked, ...script } = parsed;
   return store.update(id, { script, editedAt: new Date(ctx.now()).toISOString() }, 'script edited after approval; render it again');
+}
+
+// After a change to an approved job (its words, a scene's prompt, a
+// pronunciation), the video made before it is stale: it goes, with its
+// subtitles and its check, so "Use this video" cannot attach it. Scenes,
+// voices and drawings stay; the next render redoes only what changed.
+export function staleRender(cfg, id) {
+  const local = path.join(cfg.paths.output, id, 'local');
+  for (const f of ['video.mp4', 'video.srt', 'video.subs.mp4', 'review.json']) fs.rmSync(path.join(local, f), { force: true });
 }
 
 export function reject(ctx, id, reason = '') {

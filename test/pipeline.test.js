@@ -232,3 +232,23 @@ test('editing an approved script takes away the video made from the old words', 
   const fresh = fakeLocalRender(ctx, j.id);
   assert.equal(P.attach(ctx, j.id, fresh).stage, 'rendered', 'a new render is accepted');
 });
+
+test('proofreading applied to an approved script sets its video aside, and a learned pronunciation re-voices its scenes', async () => {
+  const { proofread } = await import('../src/proofread.js');
+  const root = tmpDir();
+  const reply = { issues: [{ kind: 'spelling', quote: 'word1 word2', fix: 'word1 Word2', problem: 'p' }], say: [{ word: 'Wilfran', as: 'Uílfran', why: 'w' }] };
+  const ctx = makeCtx(root, { now: NOW, ollama: fakeOllama([ollamaReply(reply)]) });
+  const j = approvedJob(ctx, 20);
+  const dir = path.join(ctx.cfg.paths.output, j.id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'script.md'), toMarkdown(j).replace('word1 word2', 'word1 word2 Wilfran'));
+  const mp4 = fakeLocalRender(ctx, j.id);
+  const local = path.dirname(mp4);
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ scenes: [{ n: 1, narration: 'Hola Wilfran.' }, { n: 2, narration: 'Adiós.' }] }));
+  for (const n of [1, 2]) fs.writeFileSync(path.join(local, `scene_0${n}.wav`), 'wav');
+  await proofread(ctx, j.id, { apply: true });
+  assert.ok(!fs.existsSync(mp4), 'the stale video is gone');
+  assert.ok(ctx.store.get(j.id).editedAt);
+  assert.ok(!fs.existsSync(path.join(local, 'scene_01.wav')), 'the scene saying Wilfran is spoken again');
+  assert.ok(fs.existsSync(path.join(local, 'scene_02.wav')), 'the others are kept');
+});

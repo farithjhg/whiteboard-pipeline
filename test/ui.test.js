@@ -582,6 +582,7 @@ test('a scene\'s prompt: seen on the page, written by the person, its old pictur
   fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', cast: [],
     scenes: [{ n: 1, narration: 'Uno.', drawing: 'a bride', check: { passed: false } }, { n: 2, narration: 'Dos.', drawing: 'b', check: { source: 'upload', passed: true } }] }));
   for (const n of [1, 2]) fs.writeFileSync(path.join(local, `scene_0${n}.png`), 'png');
+  fs.writeFileSync(path.join(local, 'video.mp4'), 'old video');
   try {
     let r = await s.call('GET', `/api/jobs/${s.job.id}`);
     assert.equal(r.json.local.scenes[0].drawing, 'a bride');
@@ -595,6 +596,7 @@ test('a scene\'s prompt: seen on the page, written by the person, its old pictur
     assert.equal(sc.check, null);
     assert.deepEqual(sc.rewrites, [{ from: 'a bride', note: 'written by the person' }]);
     assert.equal(r.json.local.scenes[0].hand, true);
+    assert.ok(!fs.existsSync(path.join(local, 'video.mp4')), 'the video with the old drawing cannot be attached');
     assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/1/drawing`, { drawing: 'a young woman in a red dress waves goodbye' })).json.redraw, false, 'the same words change nothing');
     assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/1/drawing`, { drawing: ' ' })).status, 400);
     assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/2/drawing`, { drawing: 'x' })).status, 409, 'an uploaded image is the person\'s own');

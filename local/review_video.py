@@ -112,13 +112,16 @@ def compare(expected: str, heard: list[dict], unsure: float = 0.5, lang: str | N
                     (i1 > 0 and a[i1 - 1].endswith(a[i1].replace("y", "i"))) or
                     (i2 < len(a) and a[i2].startswith(a[i1].replace("y", "i")))):
                 continue
-            if skip and set(a[i1:i2]) <= skip:
+            # Ignored words are taken out of the group; the rest is still reported.
+            left = [w for w, k in zip(want[i1:i2], a[i1:i2]) if k not in skip]
+            if not left:
                 continue
-            out.append({"kind": "missing", "said": "", "want": meant, "at": at})
+            out.append({"kind": "missing", "said": "", "want": " ".join(left), "at": at})
         elif op == "insert":
-            if skip and set(b[j1:j2]) <= skip:
+            left = [w["word"].strip() for w, k in zip(got[j1:j2], b[j1:j2]) if k not in skip]
+            if not left:
                 continue
-            out.append({"kind": "extra", "said": said, "want": "", "at": at})
+            out.append({"kind": "extra", "said": " ".join(left), "want": "", "at": at})
         elif op == "replace":
             # Whisper joining or splitting words ("a el" / "al") is not an error.
             if "".join(a[i1:i2]) == "".join(b[j1:j2]):
@@ -126,9 +129,17 @@ def compare(expected: str, heard: list[dict], unsure: float = 0.5, lang: str | N
             # Digits against words in a language without number words: not judged.
             if bool(digits.search("".join(a[i1:i2]))) != bool(digits.search("".join(b[j1:j2]))):
                 continue
-            if skip and (set(a[i1:i2]) | set(b[j1:j2])) & skip:
-                continue
-            out.append({"kind": "changed", "said": said, "want": meant, "at": at})
+            if skip:
+                wa = [k for k in a[i1:i2] if k not in skip]
+                wb = [k for k in b[j1:j2] if k not in skip]
+                # What Whisper wrote in place of an ignored word is its way of
+                # hearing it ("padre le" for "Párele"): fine when nothing else
+                # was meant there.
+                if not wa or "".join(wa) == "".join(wb):
+                    continue
+                meant = " ".join(w for w, k in zip(want[i1:i2], a[i1:i2]) if k not in skip)
+                said = " ".join(w["word"].strip() for w, k in zip(got[j1:j2], b[j1:j2]) if k not in skip)
+            out.append({"kind": "changed" if meant and said else "missing" if meant else "extra", "said": said, "want": meant, "at": at})
         else:
             for w in got[j1:j2]:
                 if w.get("probability", 1.0) < unsure and sound_key(w["word"], lang) not in skip:

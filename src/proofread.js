@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { askOllama } from './scriptwriter.js';
 import { fromMarkdown } from './review.js';
+import { staleRender } from './pipeline.js';
 
 export const KINDS = ['spelling', 'accent', 'grammar', 'punctuation', 'clarity', 'consistency'];
 
@@ -188,6 +189,19 @@ export async function proofread(ctx, id, { apply = false } = {}) {
       fs.writeFileSync(pronunciationFile(cfg), `${JSON.stringify(out, null, 2)}\n`);
       report.learned = say.map((w) => w.word);
     }
+    // On an approved script, a change makes its video stale, and a learned
+    // pronunciation needs the scenes with that word spoken again.
+    if (job.stage === 'approved' && (report.applied.length || report.learned.length)) {
+      if (report.applied.length) {
+        const { unchecked, ...script } = fromMarkdown(r.md);
+        store.update(id, { script, editedAt: new Date(ctx.now ? ctx.now() : Date.now()).toISOString() }, 'proofreading applied');
+      } else {
+        store.update(id, { editedAt: new Date(ctx.now ? ctx.now() : Date.now()).toISOString() });
+      }
+      staleRender(cfg, id);
+      const redo = revoice(cfg, id, report.learned);
+      if (redo.length) log(`  scene(s) ${redo.join(', ')} will be spoken again with the new pronunciation on the next render`);
+    }
   }
   fs.writeFileSync(path.join(cfg.paths.output, id, 'proofread.json'), `${JSON.stringify(report, null, 2)}\n`);
   return report;
@@ -202,4 +216,22 @@ export function describeReport(r, id) {
   if (left && !r.applied.length && !r.learned.length) lines.push(`Apply them: wbp proofread ${id} --apply (or edit script.md yourself)`);
   else if (r.issues.length > r.applied.length && r.applied.length) lines.push('The rest appear more than once in the script; correct them by hand.');
   return lines;
+}
+
+// Deletes the voice of the scenes that say one of these words, so the next
+// render speaks them again (with the pronunciation just learned). A recording
+// (wbp from-audio) is never spoken again. Returns the scene numbers.
+export function revoice(cfg, id, words) {
+  const local = path.join(cfg.paths.output, id, 'local');
+  const file = path.join(local, 'scenes.json');
+  if (!words.length || !fs.existsSync(file) || fs.existsSync(path.join(cfg.paths.output, id, 'narration.json'))) return [];
+  const pattern = new RegExp(`(^|[^\\p{L}])(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?=$|[^\\p{L}])`, 'iu');
+  const out = [];
+  for (const sc of JSON.parse(fs.readFileSync(file, 'utf8')).scenes ?? []) {
+    if (pattern.test(sc.narration ?? '')) {
+      fs.rmSync(path.join(local, `scene_${String(sc.n).padStart(2, '0')}.wav`), { force: true });
+      out.push(sc.n);
+    }
+  }
+  return out;
 }

@@ -63,6 +63,12 @@ class OtherLanguages(unittest.TestCase):
         self.assertEqual([x["kind"] for x in R.compare("Ajá, compadre.", heard("Ajá compadre bola"), lang="es",
                                                        ignore=("Wilfran",))], ["extra"])
 
+    def test_an_ignored_word_grouped_with_another_leaves_only_the_other(self):
+        d = R.compare("Ajá, compadre Wilfran Castillo.", heard("Ajá compadre"), lang="es", ignore=("Wilfran",))
+        self.assertEqual([(x["kind"], x["want"]) for x in d], [("missing", "Castillo.")])
+        d = R.compare("Ajá, compadre.", heard("Ajá compadre Wilfran bola"), lang="es", ignore=("Wilfran",))
+        self.assertEqual([(x["kind"], x["said"]) for x in d], [("extra", "bola")])
+
     def test_ch_is_a_sound_of_its_own(self):
         self.assertNotEqual(R.sound_key("chico"), R.sound_key("cico"))
         self.assertEqual(R.sound_key("hola"), R.sound_key("ola"))
