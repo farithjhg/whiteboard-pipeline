@@ -328,6 +328,14 @@ function boardView() {
     ),
     h('div', { class: 'board-actions' },
       h('button', { class: 'quiet', onclick: () => (location.hash = '#/assistant') }, 'Ask the assistant'),
+      pickButton('From a recording…', 'audio/*,.mp3,.m4a,.wav,.ogg,.flac,.webm,.mpeg', async (f) => {
+        const q = new URLSearchParams({ name: f.name });
+        const res = await fetch(`/api/from-audio?${q}`, { method: 'POST', headers: { 'Content-Type': f.type || 'application/octet-stream' }, body: f });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+        toast(`Writing down ${f.name}. Its script shows up in "Scripts to review" in a minute or two.`);
+        await refresh();
+      }, 'quiet'),
       h('button', {
         class: 'primary',
         disabled: !state.config.youtubeResearch,
@@ -871,7 +879,7 @@ async function jobView(id) {
       h('h1', { text: title }),
       h('p', { class: 'row', style: 'margin-top:10px' },
         h('span', { class: `chip ${job.stage}`, text: job.stage }),
-        job.source && h('span', { class: 'meta', text: `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
+        job.source && h('span', { class: 'meta', text: job.source.kind === 'audio' ? `From the recording “${job.source.file}”` : `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
       ),
     ),
   );

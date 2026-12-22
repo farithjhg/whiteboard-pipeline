@@ -23,14 +23,15 @@ import { runCheck, readReview } from './check.js';
 const NEVER_PASSED = /never passed its check/;
 
 // What can be sent back from one review: {voice: {n: [why]}, picture: {n: note}, left: [problem]}.
-export function triage(review, manifest, { ownOpening = false } = {}) {
+export function triage(review, manifest, { ownOpening = false, recording = false } = {}) {
   const scenes = new Map((manifest?.scenes ?? []).map((sc) => [sc.n, sc]));
   const voice = {};
   const picture = {};
   const left = [];
   for (const p of review?.problems ?? []) {
     const sc = p.scene == null ? null : scenes.get(p.scene);
-    if (sc && p.area === 'voice' && p.severity === 'fix' && !(sc.opening && ownOpening)) {
+    // A recording (wbp from-audio) is the person's own voice: nobody speaks it again.
+    if (sc && p.area === 'voice' && p.severity === 'fix' && !recording && !(sc.opening && ownOpening)) {
       (voice[p.scene] ??= []).push(p.text);
     } else if (sc && p.area === 'picture' && !sc.opening && (p.severity === 'fix' || NEVER_PASSED.test(p.text))) {
       picture[p.scene] = picture[p.scene] ? `${picture[p.scene]}; ${p.text}` : p.text;
@@ -66,7 +67,8 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
     }
     const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     const ownOpening = fs.existsSync(path.join(work, 'opening_voice.wav'));
-    const { voice, picture, left } = triage(review, manifest, { ownOpening });
+    const recording = fs.existsSync(path.join(cfg.paths.output, id, 'narration.json'));
+    const { voice, picture, left } = triage(review, manifest, { ownOpening, recording });
     const sendBack = Object.keys(voice).length + Object.keys(picture).length;
     for (const p of left) log(`  for you: ${describe(p)}`);
     if (!sendBack) {

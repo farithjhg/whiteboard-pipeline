@@ -1296,3 +1296,39 @@ class Motifs(unittest.TestCase):
                                motifs=[self.ACC, "sombrero vueltiao|hat: cream"])
         self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[-1])
         self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
+
+
+class Recording(unittest.TestCase):
+    WORDS = [{"word": w, "start": i * 0.5, "end": i * 0.5 + 0.4} for i, w in enumerate(
+        "Welcome back to the show. Today we dive into Kiro Crew. It keeps work moving.".split())]
+
+    def test_each_scene_gets_its_own_piece_cut_in_the_pauses(self):
+        scenes = ["Welcome back to the show.", "Today we dive into Kiro Crew.", "It keeps work moving."]
+        cuts = render.narration_cuts(scenes, self.WORDS, 7.5)
+        self.assertEqual(cuts[0][0], 0.0)
+        self.assertEqual(cuts[-1][1], 7.5, "the whole recording is used")
+        self.assertEqual([c[1] for c in cuts[:-1]], [c[0] for c in cuts[1:]], "no gap, no overlap")
+        self.assertAlmostEqual(cuts[0][1], 2.45, places=3, msg="halfway between show (ends 2.4) and Today (starts 2.5)")
+
+    def test_a_word_fixed_by_hand_still_finds_its_place(self):
+        scenes = ["Welcome back to the show.", "Today we dive into Kiro Krew!", "It keeps work moving."]
+        exact = render.narration_cuts(["Welcome back to the show.", "Today we dive into Kiro Crew.", "It keeps work moving."], self.WORDS, 7.5)
+        self.assertEqual(render.narration_cuts(scenes, self.WORDS, 7.5), exact)
+
+    def test_render_cuts_the_recording_instead_of_speaking(self):
+        if not shutil.which("ffmpeg", path=f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"):
+            self.skipTest("needs ffmpeg")
+        import wave
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp)
+            with wave.open(str(job / "narration.wav"), "wb") as w:
+                w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(b"\0\0" * 24000 * 8)
+            (job / "narration.json").write_text(json.dumps({"duration": 7.5, "words": self.WORDS}))
+            self.assertEqual(render.recording_of(job), job / "narration.wav")
+            work = job / "local"; work.mkdir()
+            scenes = [{"n": i + 1, "narration": t} for i, t in enumerate(
+                ["Welcome back to the show.", "Today we dive into Kiro Crew.", "It keeps work moving."])]
+            self.assertEqual(render.cut_narration(job / "narration.wav", json.loads((job / "narration.json").read_text()), scenes, work), 3)
+            lens = [render.wav_seconds(work / f"scene_0{i}.wav") for i in (1, 2, 3)]
+            self.assertAlmostEqual(sum(lens), 7.5, delta=0.1)
+            self.assertEqual(render.cut_narration(job / "narration.wav", {"duration": 7.5, "words": self.WORDS}, scenes, work), 0, "kept")

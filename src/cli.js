@@ -14,6 +14,7 @@ import { listSources, addSource, removeSource } from './sources.js';
 import { proofread, describeReport } from './proofread.js';
 import { runCheck } from './check.js';
 import { produce, directorSteps } from './director.js';
+import { fromAudio } from './fromAudio.js';
 
 const HELP = `wbp: whiteboard video pipeline
 
@@ -48,6 +49,10 @@ const HELP = `wbp: whiteboard video pipeline
   wbp sound <id> [--again]         plan the music of an approved story, beat by beat (sound.json)
   wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
                                    the licence of a file uploaded for one video (e.g. music.m4a)
+  wbp from-audio <file> [--title "…"] [--lang en]
+                                   a video from a recording (podcast, talk, your narration): Whisper writes it
+                                   down as the script, the editor titles it; approve it, then render: the
+                                   recording is the voice, cut into scenes, and each scene is drawn
   wbp render                       list approved scripts and the command that renders each
   wbp check <id> [--no-vision]     the final reviewer: hears every scene back, measures the sound,
                                    looks at the characters again (output/<id>/local/review.json)
@@ -104,6 +109,7 @@ async function main(argv) {
       apply: { type: 'boolean' },
       'no-vision': { type: 'boolean' },
       rounds: { type: 'string' },
+      lang: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   });
@@ -222,6 +228,10 @@ async function main(argv) {
       const r = await produce({ cfg, id, rounds: num(o.rounds) ?? 3, ...directorSteps(cfg, id) });
       if (!r.passed) process.exitCode = 1;
       return;
+    }
+    case 'from-audio': {
+      const file = need(args[0], 'recording', 'wbp from-audio <file> [--title "…"] [--lang en]');
+      return table([await fromAudio(ctx, path.resolve(file), { title: o.title ?? '', lang: o.lang ?? '' })]);
     }
     case 'reject':
       return table([P.reject(ctx, need(args[0], 'job id', 'wbp reject <id>'), args.slice(1).join(' '))]);

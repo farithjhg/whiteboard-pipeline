@@ -22,6 +22,7 @@ import { proofread, describeReport } from '../proofread.js';
 import { runCheck } from '../check.js';
 import { renderCommand, runRender, RENDER_PY } from '../renderer.js';
 import { produce, directorSteps } from '../director.js';
+import { fromAudio, AUDIO } from '../fromAudio.js';
 
 export { renderCommand, RENDER_PY };
 import { Activity, PREFIX as AGENT_PREFIX, addSink, inTask } from '../activity.js';
@@ -513,6 +514,35 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl } = {})
       if (fs.existsSync(png)) fs.renameSync(png, png.replace(/\.png$/, '.before.png'));
       fs.writeFileSync(file, JSON.stringify(man, null, 2));
       return send(res, 200, { ...jobDetail(cfg, job), redraw: true });
+    }
+
+    // A video from a recording (wbp from-audio): the file is the body. It is
+    // kept in data/uploads, written down by Whisper and titled by the editor
+    // in a task; the script then waits for a person, like any other.
+    if (req.method === 'POST' && pathname === '/api/from-audio') {
+      const name = String(url.searchParams.get('name') ?? '').replace(/[^\p{L}\p{N} ._()-]/gu, '').slice(0, 120);
+      if (!AUDIO.test(name)) throw new HttpError(415, 'Send a recording: mp3, m4a, wav, ogg, flac or webm');
+      const busy = app.tasks.running('from-audio');
+      if (busy) throw new HttpError(409, `${busy.label} is still running`);
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) {
+        size += c.length;
+        if (size > 400 * 1024 * 1024) throw new HttpError(413, 'The recording is over 400 MB');
+        chunks.push(c);
+      }
+      if (size < 1000) throw new HttpError(400, 'The file is empty');
+      const uploads = path.join(cfg.paths.data, 'uploads');
+      fs.mkdirSync(uploads, { recursive: true });
+      const file = path.join(uploads, `${Date.now()}-${name.replace(/\s+/g, '_')}`);
+      fs.writeFileSync(file, Buffer.concat(chunks));
+      const title = String(url.searchParams.get('title') ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      const task = app.tasks.start({ action: 'from-audio', jobId: null, label: `Video from ${name}` }, async (append) => {
+        const job = await fromAudio(app.ctx(append), file, { title, name, append, spawnImpl: app.spawn });
+        task.jobId = job.id;
+        append(`${job.id}: read the script, then approve it to render`);
+      });
+      return send(res, 202, app.tasks.summary(task));
     }
 
     if (req.method === 'POST' && pathname === '/api/run') {

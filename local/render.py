@@ -733,6 +733,84 @@ def split_scenes(narration: str, target_words: int = 30, max_chars: int = 1500) 
 
 # ---------- audio ----------
 
+# ---------- a recording as the narration (wbp from-audio) ----------
+
+def _norm(w: str) -> str:
+    import unicodedata
+    w = unicodedata.normalize("NFD", w.lower())
+    return re.sub(r"[^a-z0-9]", "", "".join(c for c in w if unicodedata.category(c) != "Mn"))
+
+
+def narration_cuts(scenes: list[str], words: list[dict], duration: float) -> list[tuple[float, float]]:
+    """Where each scene's words are in the recording: [(start, end)] that
+    together cover it end to end, cut halfway through the pause between two
+    scenes. The scene text may differ a little from what Whisper wrote (a
+    word fixed by hand): the words that match place the cuts."""
+    from difflib import SequenceMatcher
+
+    toks, owner = [], []
+    for i, text in enumerate(scenes):
+        for w in text.split():
+            if _norm(w):
+                toks.append(_norm(w))
+                owner.append(i)
+    heard = [_norm(w["word"]) for w in words]
+    at = {}  # scene token -> word index
+    for blk in SequenceMatcher(None, toks, heard, autojunk=False).get_matching_blocks():
+        for k in range(blk.size):
+            at[blk.a + k] = blk.b + k
+    first, last = [None] * len(scenes), [None] * len(scenes)
+    for t, i in enumerate(owner):
+        if t in at:
+            j = at[t]
+            first[i] = j if first[i] is None else first[i]
+            last[i] = j
+    # A scene none of whose words were found: placed by its share of the words.
+    n_tok = max(1, len(toks))
+    for i in range(len(scenes)):
+        if first[i] is None:
+            pos = [t for t, o in enumerate(owner) if o == i]
+            lo, hi = (pos[0], pos[-1]) if pos else (0, 0)
+            first[i] = min(len(words) - 1, round(lo / n_tok * len(words)))
+            last[i] = min(len(words) - 1, max(first[i], round(hi / n_tok * len(words))))
+    # The cut goes before the next scene's first word when that word was
+    # found, else after this scene's last word when that one was.
+    edge_first = {i: owner.index(i) in at for i in set(owner)}
+    edge_last = {i: (len(owner) - 1 - owner[::-1].index(i)) in at for i in set(owner)}
+    cuts = [0.0]
+    for i in range(len(scenes) - 1):
+        nxt = first[i + 1] if edge_first.get(i + 1) or not edge_last.get(i) else last[i] + 1
+        nxt = min(max(nxt, 1), len(words) - 1)
+        end, start = words[nxt - 1]["end"], words[nxt]["start"]
+        cuts.append(round((end + start) / 2 if start >= end else start, 3))
+    cuts.append(duration)
+    return [(cuts[i], max(cuts[i + 1], cuts[i] + 0.3)) for i in range(len(scenes))]
+
+
+def recording_of(job_dir: Path) -> Path | None:
+    """The recording wbp from-audio keeps as the narration (narration.mp3, .m4a, .wav...), if any."""
+    if not (job_dir / "narration.json").exists():
+        return None
+    return next((f for f in sorted(job_dir.glob("narration.*")) if f.suffix.lower() != ".json"), None)
+
+
+def cut_narration(audio: Path, narration: dict, scenes: list[dict], work: Path) -> int:
+    """scene_NN.wav for every scene that has none, cut out of the recording."""
+    spans = narration_cuts([sc["narration"] for sc in scenes], narration["words"],
+                           narration.get("duration") or narration["words"][-1]["end"])
+    env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}
+    made = 0
+    for sc, (a, b) in zip(scenes, spans):
+        wav = work / f"scene_{sc['n']:02d}.wav"
+        if wav.exists():
+            continue
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{a:.3f}", "-to", f"{b:.3f}",
+                        "-i", str(audio), "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)],
+                       check=True, env=env)
+        made += 1
+    return made
+
+
 def write_wav(path: Path, pcm: bytes, pad_seconds: float = 0.35) -> float:
     """Write 16-bit mono PCM as a proper WAV (with real lengths), plus a short pause."""
     pcm = pcm + b"\x00\x00" * int(SAMPLE_RATE * pad_seconds)
@@ -1165,7 +1243,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-20 s of clean speech in the voice to use")
     ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
     ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")
-    ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")
+    ap.add_argument("--scene-words", type=int, default=None, help="narration words per scene (default 30, about 12 s; 40 for a recording, which runs long)")
     ap.add_argument("--quantize", type=int, default=8, choices=[4, 8])
     ap.add_argument("--image-model-path", default=None, help="a pre-quantized Z-Image Turbo repo or folder, e.g. filipstrand/Z-Image-Turbo-mflux-4bit")
     ap.add_argument("--steps", type=int, default=9)
@@ -1216,6 +1294,8 @@ def main(argv: list[str] | None = None) -> None:
 
     # 1-2. Scenes and drawing prompts. A scene whose narration and picture
     # are unchanged keeps its drawing, voice and check.
+    if a.scene_words is None:
+        a.scene_words = 40 if recording_of(a.job_dir) else 30
     planned = plan_scenes(script, a.scene_words, a.lang)
     key = lambda sc: (sc["narration"], sc.get("picture", ""))
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else None
@@ -1295,6 +1375,13 @@ def main(argv: list[str] | None = None) -> None:
         if sc.get("opening") and own.exists() and not wav.exists():
             shutil.copyfile(own, wav)
             print(f"  voice {sc['n']:02d}: your recording ({wav_seconds(wav):.1f} s)")
+    # A recording of the whole narration (wbp from-audio): each scene's piece
+    # is cut out of it, so nothing is spoken by a model.
+    recording = recording_of(a.job_dir)
+    if recording:
+        made = cut_narration(recording, json.loads((a.job_dir / "narration.json").read_text()), manifest["scenes"], work)
+        if made:
+            print(f"Cut {made} scene(s) out of {recording.name}")
     missing = [sc for sc in manifest["scenes"] if not (work / f"scene_{sc['n']:02d}.wav").exists()]
     if a.tts == "clone":
         if missing:
