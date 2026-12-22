@@ -1019,6 +1019,19 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("kept the one from before", sc["check"]["pixels"])
         self.assertTrue((work / "video.mp4").exists())
 
+    def test_an_improved_scene_is_drawn_from_new_seeds(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        job, args = self._render_with(FakeDrawer, ["--no-vision-check"])
+        render.main(args)
+        sc = json.loads((job / "local" / "scenes.json").read_text())["scenes"][1]
+        FakeDrawer.seeds.clear()
+        render.main(args + ["--improve", "2"])
+        self.assertTrue(FakeDrawer.seeds)
+        self.assertNotIn(sc["seed"], FakeDrawer.seeds, "the same words and seeds would draw the same picture")
+
     def test_a_prompt_written_by_the_person_is_drawn_as_written_or_the_old_picture_stays(self):
         try:
             import whiteboard_animator  # noqa: F401
@@ -1237,4 +1250,15 @@ class ArtDirector(unittest.TestCase):
             self.assertEqual(render.rewrite_drawing(Stalled(), "m", sc, []), "a bus")
         self.assertIn("did not answer", out.getvalue())
         self.assertLess(asked["timeout"], 180, "it is not waited for more than 3 minutes")
-        self.assertTrue(asked["max_tokens"], "and it cannot ramble on")
+        self.assertNotIn("max_tokens", asked, "a cap leaves gemma4's answer empty after it thinks")
+        self.assertEqual(out.getvalue().count("did not answer"), 2, "asked twice")
+
+    def test_an_empty_answer_is_asked_again(self):
+        answers = [{"drawing": ""}, {"drawing": "a bus"}]
+
+        class Ol:
+            def chat_json(self, *a, **k):
+                return answers.pop(0)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(render.rewrite_drawing(Ol(), "m", {"n": 1, "narration": "x", "drawing": "old"}, []), "a bus")

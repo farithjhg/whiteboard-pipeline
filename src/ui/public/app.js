@@ -68,8 +68,10 @@ function askBox(title, body, placeholder, ok) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? t.value.trim() : null), { once: true }));
 }
 
-function openLightbox(src, title, caption) {
+// extra: more under the picture (a scene's prompt, to read and change it big).
+function openLightbox(src, title, caption, extra = null) {
   const d = document.getElementById('lightbox');
+  document.getElementById('lightbox-extra').replaceChildren(...(extra ? [extra] : []));
   const img = document.getElementById('lightbox-img');
   img.src = src;
   img.alt = title;
@@ -769,7 +771,11 @@ function renderSection(d, { canAttach }) {
               type: 'button',
               class: 'scene-img-btn',
               title: 'Click to enlarge',
-              onclick: () => openLightbox(imgUrl, `Scene ${s.n}`, s.narration),
+              onclick: () => {
+                const p = promptBox(job, s, editable && c?.source !== 'upload');
+                p.open = true;
+                openLightbox(imgUrl, `Scene ${s.n}`, s.narration, p);
+              },
             }, h('img', { src: imgUrl, alt: s.drawing, loading: 'lazy' }))
           : h('div', { class: 'empty', text: 'Not drawn yet' }),
         h('figcaption', { style: 'display:grid;gap:5px' },
@@ -807,6 +813,8 @@ function promptBox(job, s, editable) {
     btn.disabled = true;
     try {
       const r = await api('PUT', `/api/jobs/${job.id}/scenes/${s.n}/drawing`, { drawing: box.value });
+      const lb = document.getElementById('lightbox');
+      if (lb.open) lb.close();
       if (draw && r.redraw) await run('render', { id: job.id });
       toast(!r.redraw ? 'No change' : draw ? `Drawing scene ${s.n} from your words` : `Saved. Scene ${s.n} is drawn again on the next render.`);
       route();
@@ -817,8 +825,8 @@ function promptBox(job, s, editable) {
     box,
     h('p', { class: 'meta', text: who }),
     editable && h('div', { class: 'row scene-tools' },
-      h('button', { class: 'small', title: 'Saves the words and draws only this scene now', onclick: (e) => save(true, e.currentTarget) }, 'Save and draw'),
-      h('button', { class: 'quiet small', title: 'Saves the words; the next render draws them', onclick: (e) => save(false, e.currentTarget) }, 'Save')));
+      h('button', { type: 'button', class: 'small', title: 'Saves the words and draws only this scene now', onclick: (e) => save(true, e.currentTarget) }, 'Save and draw'),
+      h('button', { type: 'button', class: 'quiet small', title: 'Saves the words; the next render draws them', onclick: (e) => save(false, e.currentTarget) }, 'Save')));
 }
 
 // The approved script stays editable until the video is used. Saving runs the

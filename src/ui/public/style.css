@@ -1230,8 +1230,10 @@ dialog::backdrop {
   backdrop-filter: blur(4px);
 }
 dialog h2 { font-size: var(--step-1); margin-bottom: 8px; }
-.ask-text { width: 100%; min-width: min(460px, 80vw); margin-bottom: 18px; font: inherit; padding: 10px 12px;
-  border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
+dialog#ask { max-width: 640px; width: min(92vw, 640px); }
+#ask-body { white-space: pre-wrap; max-height: 40vh; overflow-y: auto; }
+.ask-text { display: block; box-sizing: border-box; width: 100%; min-height: 110px; margin-bottom: 18px; font: inherit;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; resize: vertical; }
 .script-edit { margin-top: 28px; }
 .script-edit textarea { width: 100%; min-height: 320px; margin: 12px 0; }
 dialog p { color: var(--ink-soft); margin-bottom: 20px; line-height: 1.5; }
@@ -1294,6 +1296,10 @@ dialog.lightbox {
 .lightbox-card img { width: 100%; max-height: 70vh; object-fit: contain; border-radius: 10px; border: 1px solid var(--line); background: #fff; }
 .lightbox-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .lightbox-meta p { margin: 4px 0 0; font-size: var(--step--1); }
+.lightbox-card img { max-height: 58vh; }
+#lightbox-extra:empty { display: none; }
+#lightbox-extra .prompt-box textarea { min-height: 96px; font-size: 14px; }
+#lightbox-extra .prompt-box summary { font-size: var(--step--1); }
 
 @media (max-width: 860px) {
   .split, .tasks { grid-template-columns: 1fr; }
@@ -1369,7 +1375,7 @@ label.button { cursor: pointer; }
 .own-voice audio, .music-box audio { width: 100%; max-width: 520px; }
 .scene-tools { gap: 6px; }
 .prompt-box summary { cursor: pointer; }
-.prompt-box textarea { width: 100%; margin: 6px 0 2px; font-size: 13px; line-height: 1.4; resize: vertical; }
+.prompt-box textarea { box-sizing: border-box; width: 100%; font-family: inherit; margin: 6px 0 2px; font-size: 13px; line-height: 1.4; resize: vertical; }
 .prompt-box textarea:disabled { background: transparent; color: var(--ink-soft); border-color: transparent; padding-left: 0; }
 .prompt-box .meta { margin: 0 0 6px; }
 button.small { padding: 4px 10px; font-size: var(--step--1); }

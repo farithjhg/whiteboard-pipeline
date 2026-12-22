@@ -1035,18 +1035,25 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         "describe the style, the background or the medium."
         + (" Name the main color of each important object." if look == "color" else "")
     )
-    try:
-        # One to three sentences take gemma4 well under a minute; an answer
-        # that takes longer is stuck, and waiting for it only costs time.
-        out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
-                           agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""),
-                           timeout=ART_DIRECTOR_WAIT, max_tokens=400)
-    except (OSError, ValueError, SystemExit) as e:
-        # A model that stalls (the Mac short of memory with the image model
-        # loaded too) costs this scene its rewrite, not the whole render.
-        print(f"  scene {sc['n']:02d}: the art director did not answer ({e or type(e).__name__}); its description stays")
-        return sc["drawing"]
-    return (out.get("drawing") or "").strip() or sc["drawing"]
+    # One to three sentences take gemma4 well under a minute; an answer that
+    # takes longer is stuck, and waiting for it only costs time. No cap on its
+    # length: gemma4 thinks first, and a cap can leave its answer empty.
+    # One more go if it fails; then the scene keeps its description, so a
+    # model that stalls (the Mac short of memory) never stops the render.
+    for attempt in (1, 2):
+        try:
+            out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
+                               agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""),
+                               timeout=ART_DIRECTOR_WAIT)
+            drawing = (out.get("drawing") or "").strip()
+            if drawing:
+                return drawing
+            why = "an empty answer"
+        except (OSError, ValueError, SystemExit) as e:
+            why = str(e) or type(e).__name__
+        print(f"  scene {sc['n']:02d}: the art director did not answer ({why})"
+              + ("; asking again" if attempt == 1 else "; its description stays"))
+    return sc["drawing"]
 
 
 class Drawer:
@@ -1321,12 +1328,15 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Loading Z-Image Turbo (first run downloads the weights)...")
         drawer = Drawer(a.quantize, a.image_model_path, a.steps, a.width, a.height)
         unusable = []
+        # Each time a scene is improved, new seeds: the same words with the
+        # same seeds draw the very same picture.
+        new_seeds = {sc["n"]: 100 * len(sc.get("rewrites") or []) for sc in todo}
 
         def draw_tries(sc: dict, rnd: int, seen: list[str], png: Path, usable: Path) -> bool:
             """Up to --tries drawings of one description; True when one passes every check.
             The latest try that passed the pixel test is copied to `usable`."""
             for attempt in range(1, a.tries + 1):
-                seed = sc["seed"] + 10 * rnd + attempt - 1
+                seed = sc["seed"] + new_seeds.get(sc["n"], 0) + 10 * rnd + attempt - 1
                 with step("illustrator", "Z-Image Turbo", f"scene {sc['n']}, try {attempt}"):
                     drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
                 ok, why = pixel_check(png)
@@ -1341,6 +1351,11 @@ def main(argv: list[str] | None = None) -> None:
                     fits = v["matches_scene"] or bool(sc.get("opening"))
                     ok = (v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
                           and not v.get("wrong_motif") and not v.get("subject_wrong"))
+                    # A scene someone asked to improve passes only when the
+                    # checker finds nothing wrong at all ("the chair is not
+                    # empty" is the very thing they wanted changed).
+                    if ok and sc["n"] in a.improve and v.get("problems", "").strip():
+                        ok = False
                     why = v.get("problems") or why
                 seen.append(check_note(verdict.get("vision"), why))
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt, "round": rnd}
