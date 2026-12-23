@@ -1253,6 +1253,22 @@ class ArtDirector(unittest.TestCase):
         self.assertNotIn("max_tokens", asked, "a cap leaves gemma4's answer empty after it thinks")
         self.assertEqual(out.getvalue().count("did not answer"), 2, "asked twice")
 
+    def test_a_slow_thinker_is_asked_again_for_a_quick_answer(self):
+        thinks = []
+
+        class Slow:
+            def chat_json(self, *a, **k):
+                thinks.append(k.get("think"))
+                if k.get("think") is not False:
+                    raise TimeoutError("timed out")
+                return {"drawing": "two small figures look at a sheet of paper"}
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            got = render.rewrite_drawing(Slow(), "m", {"n": 12, "narration": "x", "drawing": "a pencil"}, [])
+        self.assertEqual(got, "two small figures look at a sheet of paper")
+        self.assertEqual(thinks, [None, False], "first as it likes, then without thinking")
+        self.assertIn("asking again for a quick answer", out.getvalue())
+
     def test_an_empty_answer_is_asked_again(self):
         answers = [{"drawing": ""}, {"drawing": "a bus"}]
 

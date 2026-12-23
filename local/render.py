@@ -866,13 +866,15 @@ class Ollama:
             raise SystemExit(f"Could not reach Ollama at {self.url} ({e.reason}). Open the Ollama app first.")
 
     def chat_json(self, model: str, messages: list[dict], schema: dict, num_ctx: int = 16384,
-                  agent: str = "model", what: str = "", timeout: float = 600, max_tokens: int | None = None) -> dict:
+                  agent: str = "model", what: str = "", timeout: float = 600, max_tokens: int | None = None,
+                  think: bool | None = None) -> dict:
         options = {"num_ctx": num_ctx, "temperature": 0.4, **({"num_predict": max_tokens} if max_tokens else {})}
         with step(agent, model, what):
             out = json.loads(
                 self._post(
                     "/api/chat",
-                    {"model": model, "stream": False, "format": schema, "messages": messages, "options": options},
+                    {"model": model, "stream": False, "format": schema, "messages": messages, "options": options,
+                     **({"think": think} if think is not None else {})},
                     timeout=timeout,
                 )
             )
@@ -1139,13 +1141,16 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
     # One to three sentences take gemma4 well under a minute; an answer that
     # takes longer is stuck, and waiting for it only costs time. No cap on its
     # length: gemma4 thinks first, and a cap can leave its answer empty.
-    # One more go if it fails; then the scene keeps its description, so a
-    # model that stalls (the Mac short of memory) never stops the render.
+    # One more go if it fails, without thinking: gemma4 thinking over a long
+    # prompt can take longer than the wait, and answers in seconds without
+    # it. Then the scene keeps its description, so a model that stalls (the
+    # Mac short of memory) never stops the render.
     for attempt in (1, 2):
         try:
             out = ol.chat_json(model, [{"role": "user", "content": prompt}], REWRITE_SCHEMA,
-                               agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else ""),
-                               timeout=ART_DIRECTOR_WAIT)
+                               agent="art director", what=f"scene {sc['n']}" + (f": {note}" if note else "")
+                               + (" (quick answer)" if attempt == 2 else ""),
+                               timeout=ART_DIRECTOR_WAIT, think=None if attempt == 1 else False)
             # gemma4 sometimes marks the names it was given: `vallenato accordion`.
             drawing = re.sub(r"[`*]", "", out.get("drawing") or "").strip()
             if drawing:
@@ -1154,7 +1159,7 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         except (OSError, ValueError, SystemExit) as e:
             why = str(e) or type(e).__name__
         print(f"  scene {sc['n']:02d}: the art director did not answer ({why})"
-              + ("; asking again" if attempt == 1 else "; its description stays"))
+              + ("; asking again for a quick answer" if attempt == 1 else "; its description stays"))
     return sc["drawing"]
 
 
