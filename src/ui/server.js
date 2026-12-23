@@ -147,6 +147,8 @@ function startAction(app, body) {
         return void (await P.brief(ctx, { ids: [id] }));
       case 'rebrief':
         return void (await P.brief(ctx, { ids: [id], again: true }));
+      case 'gaps':
+        return void (await P.fillGaps(ctx, id));
       case 'websources':
         return void (await P.webSources(ctx, id, [].concat(query ?? '')[0]));
       case 'wikipedia': {

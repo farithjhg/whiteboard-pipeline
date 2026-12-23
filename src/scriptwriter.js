@@ -50,7 +50,7 @@ export function buildPrompt({ idea, cfg, avoidTitles = [], feedback, sources = [
   const lines = [
     ...(web
       ? [`Topic: ${idea.source.title}`,
-        'It is new, so do not rely on what you remember about it: take every fact from the sources below (pages a web search found), and list each fact you state in claims_to_verify so a person checks it. Where the sources disagree or say little, say so plainly.']
+        'It is new, so do not rely on what you remember about it: take every fact from the sources below (pages a web search found), and list each fact you state in claims_to_verify so a person checks it. Sources marked (official) are the maker\'s own documentation and the source of truth: what the subject is, does and costs comes from them, and where another source disagrees, follow the official one. Take from the others only what the official ones do not cover (comparisons, alternatives, opinions), and say whose view it is. Where the sources say little, say so plainly.']
       : [`Topic inspiration: an older video titled "${idea.source.title}" (${idea.source.views.toLocaleString()} views, ${Math.round(idea.source.seconds / 60)} min long, ${idea.source.publishedAt.slice(0, 4)}).`,
         `Niche search term: ${idea.source.query}`]),
     ...(idea.research?.mode === 'untold'
@@ -65,7 +65,7 @@ export function buildPrompt({ idea, cfg, avoidTitles = [], feedback, sources = [
     lines.push(`The channel already has these videos; choose an angle that does not repeat them:\n${avoidTitles.map((t) => `- ${t}`).join('\n')}`);
   }
   if (sources.length) {
-    lines.push(`Sources:\n\n${sources.map((x) => `[${x.id}] ${x.label}${x.url ? ` (${x.url})` : ''}${x.cut ? ' (shortened to fit)' : ''}\n${x.text}`).join('\n\n---\n\n')}`);
+    lines.push(`Sources:\n\n${sources.map((x) => `[${x.id}]${x.kind === 'official' ? ' (official)' : ''} ${x.label}${x.url ? ` (${x.url})` : ''}${x.cut ? ' (shortened to fit)' : ''}\n${x.text}`).join('\n\n---\n\n')}`);
   }
   if (feedback) lines.push(`A previous draft had this problem; fix it: ${feedback}`);
   return lines.join('\n\n');

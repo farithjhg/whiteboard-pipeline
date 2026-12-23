@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findIdeas, subjectKey } from './research.js';
 import { pickNiche, nicheList } from './niches.js';
-import { listSources, addSource, MAX_CHARS } from './sources.js';
+import { listSources, addSource, MAX_CHARS, fitSources, sourceBudget } from './sources.js';
 import { findArticle, getArticle } from './wikipedia.js';
-import { writeScript, writeStory, estimateMinutes } from './scriptwriter.js';
+import { writeScript, writeStory, estimateMinutes, askOllama } from './scriptwriter.js';
 import { writeBrief, briefToMarkdown, briefFromMarkdown, briefProblems, numberFacts } from './brief.js';
 import { toMarkdown, fromMarkdown, openingProblems } from './review.js';
 import { webSearch, webFetch, searchKey } from './websearch.js';
@@ -430,29 +430,93 @@ export function retry(ctx, id) {
 // say): the web search finds pages about it and the best few are kept as the
 // idea's sources (output/<id>/sources/S1.md...). The script or the brief is
 // then written from them, and every claim still waits to be ticked.
-export async function topic(ctx, query, { pages = 4 } = {}) {
+export async function topic(ctx, query, { pages = 4, researcher = true } = {}) {
   const { cfg, store, log } = ctx;
   const subject = String(query ?? '').replace(/\s+/g, ' ').trim();
   if (!subject) throw new Error('Say what the video is about');
   const key = searchKey(cfg);
   const fetchImpl = ctx.deps.web?.() ?? globalThis.fetch;
-  log(`Searching the web for "${subject}"...`);
-  const results = (await webSearch({ query: subject, max: Math.min(10, pages * 2), key, lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
+  const lang = cfg.youtube?.defaultLanguage;
+  // Official documentation is the source of truth: the researcher names the
+  // sites that speak for the subject, and those are searched first.
+  const sites = researcher ? await officialSites(ctx, subject) : [];
+  let results = [];
+  if (sites.length) {
+    log(`Searching the official sites (${sites.join(', ')}) for "${subject}"...`);
+    results = await webSearch({ query: `${subject} ${siteFilter(sites)}`, max: Math.min(10, pages * 2), key, lang, fetchImpl }).catch((err) => {
+      log(`  ${err.message}`);
+      return [];
+    });
+  }
+  if (results.filter((r) => isOfficial(r.url, sites)).length < pages) {
+    log(`Searching the web for "${subject}"...`);
+    results = [...results, ...await webSearch({ query: subject, max: Math.min(10, pages * 2), key, lang, fetchImpl })];
+  }
+  results = results.filter((r) => r.url);
   if (!results.length) throw new Error(`The web search found nothing for "${subject}"; try other words`);
-  const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase() } });
-  const kept = await keepPages(ctx, job.id, results, pages, fetchImpl);
+  const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase(), official: sites } });
+  const kept = await keepPages(ctx, job.id, results, pages, fetchImpl, sites);
   if (!kept) {
     store.update(job.id, { stage: 'rejected', rejectReason: 'no page could be read' }, 'no page could be read');
     throw new Error(`None of the pages found for "${subject}" could be read`);
   }
-  log(`${job.id}: a new idea with ${kept} source(s) from the web. Write its ${cfg.script.format === 'story' ? 'brief' : 'script'} next; it will use them.`);
+  // The researcher then looks for what those pages leave out.
+  if (researcher) {
+    try {
+      await fillGaps(ctx, job.id);
+    } catch (err) {
+      log(`The researcher could not look for what is missing (${err.message}); the idea keeps the pages it has`);
+    }
+  }
+  const all = listSources(cfg, job.id);
+  log(`${job.id}: a new idea with ${all.length} source(s) from the web, ${all.filter((x) => x.kind === 'official').length} of them official. Write its ${cfg.script.format === 'story' ? 'brief' : 'script'} next; it will use them.`);
   return store.get(job.id);
+}
+
+// "site:a OR site:b" for a search.
+const siteFilter = (sites) => `(${sites.map((x) => `site:${x}`).join(' OR ')})`;
+
+export function isOfficial(url, sites = []) {
+  let host;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return sites.some((x) => host === x || host.endsWith(`.${x}`));
+}
+
+// The web sites that speak for a subject (its maker's documentation, the
+// standard's body, the project's own site), as the researcher names them.
+export async function officialSites(ctx, subject) {
+  const { cfg, log } = ctx;
+  try {
+    const reply = await askOllama({
+      fetchImpl: ctx.deps?.fetch?.() ?? globalThis.fetch, s: cfg.script,
+      prompt: `Subject of a video: ${subject}\n\nWhich web sites are the official sources for it: the documentation and announcements of the company, project or body that makes or owns what the subject is about (e.g. docs.aws.amazon.com and aws.amazon.com for an AWS service; python.org for Python). Give their domains only, at most 4, most authoritative first. No blogs, news, Medium or comparison sites. If the subject has no clear owner, give none.`,
+      system: 'You are the researcher of a video studio. Answer in JSON.',
+      schema: { type: 'object', properties: { sites: { type: 'array', maxItems: 4, items: { type: 'string' } } }, required: ['sites'] },
+      temperature: 0.1, agent: 'researcher', what: 'the official sites',
+    });
+    const sites = [...new Set((JSON.parse(reply.text).sites ?? [])
+      .map((x) => String(x).toLowerCase().trim().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, ''))
+      .filter((x) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x)))].slice(0, 4);
+    log(sites.length ? `Official sites: ${sites.join(', ')}` : 'The researcher found no official site for this subject');
+    return sites;
+  } catch (err) {
+    log(`The researcher could not name the official sites (${err.message}); searching the whole web`);
+    return [];
+  }
 }
 
 // Reads the pages found and keeps up to `pages` of them as the job's sources
 // (a page that cannot be read keeps what the search showed). Returns how many.
-async function keepPages(ctx, id, results, pages, fetchImpl) {
+async function keepPages(ctx, id, results, pages, fetchImpl, sites = ctx.store.get(id).research?.official ?? []) {
   const { cfg, log } = ctx;
+  // Official pages first, each address once.
+  const seen = new Set();
+  results = [...results.filter((r) => isOfficial(r.url, sites)), ...results.filter((r) => !isOfficial(r.url, sites))]
+    .filter((r) => !seen.has(r.url) && seen.add(r.url));
   const known = new Set(listSources(cfg, id).map((x) => x.url).filter(Boolean));
   let kept = 0;
   for (const r of results) {
@@ -469,9 +533,9 @@ async function keepPages(ctx, id, results, pages, fetchImpl) {
       log(`  could not read ${r.url} (${err.message}); keeping what the search showed`);
     }
     try {
-      const s = addSource(cfg, id, { label: title || r.url, url: r.url, text: text.slice(0, MAX_CHARS), kind: 'web' });
+      const s = addSource(cfg, id, { label: title || r.url, url: r.url, text: text.slice(0, MAX_CHARS), kind: isOfficial(r.url, sites) ? 'official' : 'web' });
       kept++;
-      log(`  ${s.id}: ${s.label} (${r.url})`);
+      log(`  ${s.id}${s.kind === 'official' ? ' (official)' : ''}: ${s.label} (${r.url})`);
     } catch (err) {
       log(`  left out ${r.url}: ${err.message}`);
     }
@@ -480,16 +544,100 @@ async function keepPages(ctx, id, results, pages, fetchImpl) {
 }
 
 // More pages for an idea, with search words a person chooses.
-export async function webSources(ctx, id, query, { pages = 3 } = {}) {
+export async function webSources(ctx, id, query, { pages = 3, official = false } = {}) {
   const { cfg, store, log } = ctx;
   const job = store.get(id);
   const words = String(query ?? '').replace(/\s+/g, ' ').trim() || job.source?.title;
   if (!words) throw new Error('Say what to search for');
   const fetchImpl = ctx.deps.web?.() ?? globalThis.fetch;
-  log(`Searching the web for "${words}"...`);
-  const results = (await webSearch({ query: words, max: 10, key: searchKey(cfg), lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
-  const kept = await keepPages(ctx, id, results, pages, fetchImpl);
+  const sites = job.research?.official ?? [];
+  const q = official && sites.length ? `${words} ${siteFilter(sites)}` : words;
+  log(`Searching ${official && sites.length ? 'the official sites' : 'the web'} for "${words}"...`);
+  const results = (await webSearch({ query: q, max: 10, key: searchKey(cfg), lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
+  let kept = await keepPages(ctx, id, results, pages, fetchImpl);
+  if (!kept && q !== words) {
+    log('  nothing new on the official sites; searching the whole web');
+    kept = await keepPages(ctx, id, (await webSearch({ query: words, max: 10, key: searchKey(cfg), lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url), pages, fetchImpl);
+  }
   if (!kept) throw new Error(`No new page found for "${words}"; try other words`);
   log(`${id}: ${kept} more source(s) from the web.${job.stage === 'briefed' ? ' Write the brief again to use them.' : ''}`);
+  return kept;
+}
+
+// ---- the researcher: what the sources still miss ----
+
+const GAPS_SCHEMA = {
+  type: 'object',
+  properties: {
+    missing: { type: 'string', description: 'In one or two sentences, what a good video on this subject needs that the sources do not cover' },
+    searches: {
+      type: 'array', maxItems: 3,
+      items: { type: 'object', properties: { query: { type: 'string' }, why: { type: 'string' }, official: { type: 'boolean', description: 'true when the official sites should have the answer' } }, required: ['query', 'why', 'official'] },
+    },
+  },
+  required: ['missing', 'searches'],
+};
+
+export function gapsPrompt({ job, sources, cfg }) {
+  const subject = job.idea?.subject ?? job.script?.title ?? job.source?.title ?? '';
+  return [
+    `Subject of a ${cfg.script.targetMinutes}-minute ${cfg.script.format === 'story' ? 'story' : 'explainer'} video: ${subject}`,
+    ...(job.idea?.angle ? [`Angle: ${job.idea.angle}`] : []),
+    `Audience: ${cfg.script.audience}`,
+    ...(job.research?.official?.length ? [`Its official sites (the source of truth): ${job.research.official.join(', ')}`] : []),
+    sources.length
+      ? `The sources it has so far:\n\n${sources.map((x) => `[${x.id}]${x.kind === 'official' ? ' (official)' : ''} ${x.label}${x.url ? ` (${x.url})` : ''}\n${x.text}`).join('\n\n---\n\n')}`
+      : 'It has no sources yet.',
+    'Say what the video still needs that these sources do not cover (a part of the subject the person asked about, a comparison, the alternatives, numbers, dates, who made it, a recent change), and write at most 3 web searches that would find it: short, specific, in the words a page about it would use. Do not search for what the sources already cover. Official documentation is the source of truth: look there first (official: true) for what the subject is and how it works; use other sites only for what the official ones would not say, such as comparisons with alternatives or opinions.',
+  ].join('\n\n');
+}
+
+// The researcher reads the idea's sources, says what is missing and searches
+// the web for it; the best new page of each search is kept as a source.
+export async function fillGaps(ctx, id) {
+  const { cfg, store, log } = ctx;
+  let job = store.get(id);
+  // An idea made before official sites were named gets them now, and the
+  // pages it has from them are marked official.
+  if (!Array.isArray(job.research?.official)) {
+    const official = await officialSites(ctx, job.source?.title ?? job.idea?.subject ?? id);
+    job = store.update(id, { research: { ...(job.research ?? {}), official } });
+    const dir = path.join(cfg.paths.output, id, 'sources');
+    for (const x of listSources(cfg, id)) {
+      if (x.kind === 'web' && isOfficial(x.url, official)) {
+        const f = path.join(dir, `${x.id}.md`);
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^Kind: web$/m, 'Kind: official'));
+        log(`  ${x.id} is from an official site`);
+      }
+    }
+  }
+  const sources = fitSources(listSources(cfg, id), Math.min(60_000, sourceBudget(cfg.script)));
+  const reply = await askOllama({
+    fetchImpl: ctx.deps?.fetch?.() ?? globalThis.fetch, s: cfg.script, prompt: gapsPrompt({ job, sources, cfg }),
+    system: 'You are the researcher of a video studio. You find what is missing from the sources of a video before it is written. Answer in JSON.',
+    schema: GAPS_SCHEMA, temperature: 0.2, agent: 'researcher', what: 'what the sources miss',
+  });
+  let plan;
+  try {
+    plan = JSON.parse(reply.text);
+  } catch {
+    throw new Error(`${cfg.script.ollamaModel} did not answer with a list of searches; try again`);
+  }
+  log(`Missing: ${plan.missing}`);
+  const searches = (plan.searches ?? []).map((x) => ({ ...x, query: String(x.query ?? '').trim() })).filter((x) => x.query).slice(0, 3);
+  if (!searches.length) {
+    log('The researcher found nothing missing.');
+    return 0;
+  }
+  let kept = 0;
+  for (const q of searches) {
+    log(`- "${q.query}"${q.official ? ' on the official sites' : ''} (${q.why})`);
+    try {
+      kept += await webSources(ctx, id, q.query, { pages: 1, official: Boolean(q.official) });
+    } catch (err) {
+      log(`  ${err.message}`);
+    }
+  }
+  log(`${id}: ${kept} new source(s) for what was missing (${searches.length} searches).${job.stage === 'briefed' ? ' Write the brief again to use them.' : job.stage === 'idea' ? '' : ' Write the script again to use them.'}`);
   return kept;
 }

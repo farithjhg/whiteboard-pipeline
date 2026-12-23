@@ -66,7 +66,7 @@ export function briefPrompt({ idea, cfg, sources = [] }) {
   const lines = [
     `Idea: ${idea.idea?.subject ?? idea.source?.title ?? ''}`,
     ...(idea.idea?.angle ? [`Angle: ${idea.idea.angle}`] : []),
-    ...(idea.source?.kind === 'web' ? ['It is a subject the person named; it may be new, so take every fact from the sources below, not from memory.'] : []),
+    ...(idea.source?.kind === 'web' ? ['It is a subject the person named; it may be new, so take every fact from the sources below, not from memory. Sources marked (official) are the source of truth; where another source disagrees with one, mark the fact disputed and follow the official one.'] : []),
     ...(idea.source && idea.source.kind !== 'web' ? [`It comes from a popular video titled "${idea.source.title}" (${idea.source.views?.toLocaleString()} views, ${idea.source.publishedAt?.slice(0, 4)}).`] : []),
     r.mode === 'untold'
       ? 'That video is a song. The story is the true story behind it: who wrote it, for whom or about what, and how it became known.'
@@ -75,7 +75,7 @@ export function briefPrompt({ idea, cfg, sources = [] }) {
     'List between 6 and 20 facts.',
   ];
   if (sources.length) {
-    lines.push(sources.map((x) => `[${x.id}] ${x.label}${x.url ? ` (${x.url})` : ''}${x.cut ? ' (shortened to fit)' : ''}\n${x.text}`).join('\n\n---\n\n'));
+    lines.push(sources.map((x) => `[${x.id}]${x.kind === 'official' ? ' (official)' : ''} ${x.label}${x.url ? ` (${x.url})` : ''}${x.cut ? ' (shortened to fit)' : ''}\n${x.text}`).join('\n\n---\n\n'));
   }
   return lines.join('\n\n');
 }

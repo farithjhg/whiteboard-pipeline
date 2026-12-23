@@ -5,7 +5,7 @@ import * as P from '../src/pipeline.js';
 import { listSources } from '../src/sources.js';
 import { buildPrompt } from '../src/scriptwriter.js';
 import { addSink } from '../src/activity.js';
-import { tmpDir, makeCtx, makeCfg } from './helpers.js';
+import { tmpDir, makeCtx, makeCfg, fakeOllama, ollamaReply } from './helpers.js';
 
 const PAGE = 'AWS Context keeps the documents an agent needs and hands them to the model when asked. '.repeat(5);
 
@@ -74,7 +74,7 @@ test('topic: a subject you name becomes an idea whose sources are the pages foun
   const ctx = makeCtx(root, { cfg });
   const web = fakeWeb();
   ctx.deps.web = () => web;
-  const job = await P.topic(ctx, 'AWS Context and RAG', { pages: 2 });
+  const job = await P.topic(ctx, 'AWS Context and RAG', { pages: 2, researcher: false });
   assert.equal(job.stage, 'idea');
   assert.equal(job.source.kind, 'web');
   const sources = listSources(cfg, job.id);
@@ -133,9 +133,33 @@ test('find more on the web: new pages are added to the idea, the ones it has are
   cfg.env.braveSearchApiKey = 'k1';
   const ctx = makeCtx(root, { cfg });
   ctx.deps.web = () => fakeWeb();
-  const job = await P.topic(ctx, 'AWS Context', { pages: 1 });
+  const job = await P.topic(ctx, 'AWS Context', { pages: 1, researcher: false });
   assert.equal(listSources(cfg, job.id).length, 1);
   assert.equal(await P.webSources(ctx, job.id, 'RAG on AWS'), 1, 'only the page it did not have');
   assert.deepEqual(listSources(cfg, job.id).map((x) => x.url), ['https://aws.example/context', 'https://blog.example/rag']);
   await assert.rejects(P.webSources(ctx, job.id, ''), /No new page/);
+});
+
+test('the researcher says what the sources miss and searches the web for it', async () => {
+  const root = tmpDir();
+  const cfg = makeCfg(root);
+  cfg.env.braveSearchApiKey = 'k1';
+  const plan = { missing: 'No comparison with the alternatives.', searches: [{ query: 'AWS Context vs LlamaIndex', why: 'the comparison', official: false }] };
+  const ctx = makeCtx(root, { cfg, ollama: fakeOllama([ollamaReply({ sites: ['https://aws.example/', 'not a site'] }), ollamaReply(plan)]) });
+  const web = fakeWeb();
+  ctx.deps.web = () => web;
+  const job = await P.topic(ctx, 'AWS Context', { pages: 1 });
+  const sources = listSources(cfg, job.id);
+  assert.equal(sources.length, 2, 'the first page, then one for the gap');
+  assert.deepEqual(ctx.store.get(job.id).research.official, ['aws.example']);
+  assert.match(new URL(web.calls[0].url).searchParams.get('q'), /AWS Context \(site:aws\.example\)/, 'the official site is searched first');
+  assert.equal(sources[0].kind, 'official');
+  assert.equal(sources[1].kind, 'web');
+  assert.match(buildPrompt({ idea: job, cfg, sources }), /\[S1\] \(official\) AWS Context, the page/);
+  assert.ok(web.calls.some((c) => c.url.includes('LlamaIndex')), 'it searched what the researcher asked for');
+  assert.ok(ctx.logs.some((l) => /Missing: No comparison/.test(l)));
+  const prompt = P.gapsPrompt({ job: ctx.store.get(job.id), sources, cfg });
+  assert.match(prompt, /\[S1\] \(official\) AWS Context, the page/);
+  assert.match(prompt, /official sites \(the source of truth\): aws\.example/);
+  assert.match(prompt, /at most 3 web searches/);
 });

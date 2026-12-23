@@ -918,7 +918,7 @@ async function jobView(id) {
           ),
         ),
       );
-      if (state.config.format === 'story' || job.source?.kind === 'web') body.push(sourcesBox(d));
+      body.push(sourcesBox(d));
       break;
     case 'briefed':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `brief.md can't be read: ${d.parseError}` }));
@@ -1346,7 +1346,7 @@ function sourcesBox(d) {
       : 'The brief takes its facts from these first and says which one each fact came from, so you check it there. Paste the passage itself: an interview, a book page, liner notes.' }),
     list.length > 0 && h('ul', { class: 'source-list' }, list.map((x) => h('li', {},
       h('div', { class: 'row between' },
-        h('strong', { text: `${x.id} \u00b7 ${x.label}` }),
+        h('span', {}, x.kind === 'official' && h('span', { class: 'chip ok', title: 'From the official documentation: the source of truth', text: 'official' }), ' ', h('strong', { text: `${x.id} \u00b7 ${x.label}` })),
         h('button', { class: 'quiet danger', onclick: async () => {
           try {
             await api('DELETE', `/api/jobs/${id}/sources/${x.id}`);
@@ -1364,11 +1364,12 @@ function sourcesBox(d) {
       h('div', { class: 'stack', style: 'margin-top:10px;display:grid;gap:8px' }, label, url, text,
         h('div', { class: 'row' }, h('button', { onclick: add }, 'Add source')))),
     h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'primary', title: 'Your model reads these sources, says what the video still needs, and searches the web for it (up to 3 searches)', onclick: (e) => act('gaps', { id }, e.currentTarget) }, 'Fill the gaps'),
       webWords,
       h('button', { title: 'Searches the web with these words and keeps up to 3 new pages here (one search)', onclick: (e) => act('websources', { id, query: webWords.value }, e.currentTarget) }, 'Find more on the web')),
     h('div', { class: 'row', style: 'margin-top:10px' },
-      wikiTitle,
-      h('button', { title: web ? 'Takes the Wikipedia article with exactly this title' : 'Finds the article about this song; with a title, takes that article', onclick: (e) => {
+      !web && wikiTitle,
+      !web && h('button', { title: web ? 'Takes the Wikipedia article with exactly this title' : 'Finds the article about this song; with a title, takes that article', onclick: (e) => {
         if (web && !wikiTitle.value.trim()) return toast('Type the exact title of a Wikipedia article first', true);
         act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget);
       } }, 'Look it up on Wikipedia'),
