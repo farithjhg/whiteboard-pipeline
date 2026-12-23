@@ -147,8 +147,13 @@ function startAction(app, body) {
         return void (await P.brief(ctx, { ids: [id] }));
       case 'rebrief':
         return void (await P.brief(ctx, { ids: [id], again: true }));
+      case 'websources':
+        return void (await P.webSources(ctx, id, [].concat(query ?? '')[0]));
       case 'wikipedia': {
         const job = ctx.store.get(id);
+        if (job.source?.kind === 'web' && !(typeof body.title === 'string' && body.title.trim())) {
+          throw new Error('This idea comes from the web: type the exact title of a Wikipedia article (e.g. "Retrieval-augmented generation"), or use "Find more on the web"');
+        }
         const r = await P.wikipediaSource(ctx, job, { title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : undefined });
         if (!r) throw new Error(`No Wikipedia article is clearly about "${job.source?.title}". If there is one, type its exact title.`);
         return append(`${id}: ${r.source.id} ${r.source.label} (${r.source.text.length.toLocaleString()} characters)`);

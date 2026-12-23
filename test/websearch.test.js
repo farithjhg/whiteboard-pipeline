@@ -126,3 +126,16 @@ test('serpapi: the key goes in the address, Google results; a SerpApi key on the
   assert.equal(searchKey({ env: { serperApiKey: 'a'.repeat(40) } }).service, 'serper');
   assert.equal(searchKey({ env: { serpapiApiKey: 'x' } }).service, 'serpapi');
 });
+
+test('find more on the web: new pages are added to the idea, the ones it has are skipped', async () => {
+  const root = tmpDir();
+  const cfg = makeCfg(root);
+  cfg.env.braveSearchApiKey = 'k1';
+  const ctx = makeCtx(root, { cfg });
+  ctx.deps.web = () => fakeWeb();
+  const job = await P.topic(ctx, 'AWS Context', { pages: 1 });
+  assert.equal(listSources(cfg, job.id).length, 1);
+  assert.equal(await P.webSources(ctx, job.id, 'RAG on AWS'), 1, 'only the page it did not have');
+  assert.deepEqual(listSources(cfg, job.id).map((x) => x.url), ['https://aws.example/context', 'https://blog.example/rag']);
+  await assert.rejects(P.webSources(ctx, job.id, ''), /No new page/);
+});

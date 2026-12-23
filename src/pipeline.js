@@ -440,8 +440,23 @@ export async function topic(ctx, query, { pages = 4 } = {}) {
   const results = (await webSearch({ query: subject, max: Math.min(10, pages * 2), key, lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
   if (!results.length) throw new Error(`The web search found nothing for "${subject}"; try other words`);
   const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase() } });
+  const kept = await keepPages(ctx, job.id, results, pages, fetchImpl);
+  if (!kept) {
+    store.update(job.id, { stage: 'rejected', rejectReason: 'no page could be read' }, 'no page could be read');
+    throw new Error(`None of the pages found for "${subject}" could be read`);
+  }
+  log(`${job.id}: a new idea with ${kept} source(s) from the web. Write its ${cfg.script.format === 'story' ? 'brief' : 'script'} next; it will use them.`);
+  return store.get(job.id);
+}
+
+// Reads the pages found and keeps up to `pages` of them as the job's sources
+// (a page that cannot be read keeps what the search showed). Returns how many.
+async function keepPages(ctx, id, results, pages, fetchImpl) {
+  const { cfg, log } = ctx;
+  const known = new Set(listSources(cfg, id).map((x) => x.url).filter(Boolean));
   let kept = 0;
   for (const r of results) {
+    if (known.has(r.url)) continue;
     if (kept >= pages) break;
     let { title, content: text } = r;
     try {
@@ -454,17 +469,27 @@ export async function topic(ctx, query, { pages = 4 } = {}) {
       log(`  could not read ${r.url} (${err.message}); keeping what the search showed`);
     }
     try {
-      const s = addSource(cfg, job.id, { label: title || r.url, url: r.url, text: text.slice(0, MAX_CHARS), kind: 'web' });
+      const s = addSource(cfg, id, { label: title || r.url, url: r.url, text: text.slice(0, MAX_CHARS), kind: 'web' });
       kept++;
       log(`  ${s.id}: ${s.label} (${r.url})`);
     } catch (err) {
       log(`  left out ${r.url}: ${err.message}`);
     }
   }
-  if (!kept) {
-    store.update(job.id, { stage: 'rejected', rejectReason: 'no page could be read' }, 'no page could be read');
-    throw new Error(`None of the pages found for "${subject}" could be read`);
-  }
-  log(`${job.id}: a new idea with ${kept} source(s) from the web. Write its ${cfg.script.format === 'story' ? 'brief' : 'script'} next; it will use them.`);
-  return store.get(job.id);
+  return kept;
+}
+
+// More pages for an idea, with search words a person chooses.
+export async function webSources(ctx, id, query, { pages = 3 } = {}) {
+  const { cfg, store, log } = ctx;
+  const job = store.get(id);
+  const words = String(query ?? '').replace(/\s+/g, ' ').trim() || job.source?.title;
+  if (!words) throw new Error('Say what to search for');
+  const fetchImpl = ctx.deps.web?.() ?? globalThis.fetch;
+  log(`Searching the web for "${words}"...`);
+  const results = (await webSearch({ query: words, max: 10, key: searchKey(cfg), lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
+  const kept = await keepPages(ctx, id, results, pages, fetchImpl);
+  if (!kept) throw new Error(`No new page found for "${words}"; try other words`);
+  log(`${id}: ${kept} more source(s) from the web.${job.stage === 'briefed' ? ' Write the brief again to use them.' : ''}`);
+  return kept;
 }

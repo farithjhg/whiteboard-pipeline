@@ -1321,7 +1321,9 @@ function sourcesBox(d) {
   const label = h('input', { type: 'text', placeholder: 'What it is, e.g. \u201cInterview with the composer, 1998\u201d', 'aria-label': 'Source' });
   const url = h('input', { type: 'url', placeholder: 'https://\u2026 (optional)', 'aria-label': 'Link' });
   const text = h('textarea', { rows: 6, placeholder: 'Paste the passage about this story', 'aria-label': 'Text' });
-  const wikiTitle = h('input', { type: 'text', placeholder: 'Exact article title (optional)', 'aria-label': 'Wikipedia article' });
+  const web = d.job.source?.kind === 'web';
+  const wikiTitle = h('input', { type: 'text', placeholder: web ? 'Exact article title, e.g. Retrieval-augmented generation' : 'Exact article title (optional)', 'aria-label': 'Wikipedia article' });
+  const webWords = h('input', { type: 'text', placeholder: `Search words (empty: \u201c${(d.job.source?.title ?? '').slice(0, 50)}\u201d)`, 'aria-label': 'Search the web for' });
   const add = async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
@@ -1339,7 +1341,9 @@ function sourcesBox(d) {
     h('div', { class: 'row between' },
       h('h2', { text: 'Sources' }),
       h('span', { class: list.length ? 'chip uploaded' : 'chip', text: list.length ? `${list.length} source${list.length > 1 ? 's' : ''}` : 'Model\u2019s memory only' })),
-    h('p', { class: 'meta', text: 'The brief takes its facts from these first and says which one each fact came from, so you check it there. Paste the passage itself: an interview, a book page, liner notes.' }),
+    h('p', { class: 'meta', text: web
+      ? 'Pages the web search found. The script is written from these, not from the model\u2019s memory: remove one that is off topic, find more with other words, or paste a page you trust.'
+      : 'The brief takes its facts from these first and says which one each fact came from, so you check it there. Paste the passage itself: an interview, a book page, liner notes.' }),
     list.length > 0 && h('ul', { class: 'source-list' }, list.map((x) => h('li', {},
       h('div', { class: 'row between' },
         h('strong', { text: `${x.id} \u00b7 ${x.label}` }),
@@ -1360,8 +1364,14 @@ function sourcesBox(d) {
       h('div', { class: 'stack', style: 'margin-top:10px;display:grid;gap:8px' }, label, url, text,
         h('div', { class: 'row' }, h('button', { onclick: add }, 'Add source')))),
     h('div', { class: 'row', style: 'margin-top:10px' },
+      webWords,
+      h('button', { title: 'Searches the web with these words and keeps up to 3 new pages here (one search)', onclick: (e) => act('websources', { id, query: webWords.value }, e.currentTarget) }, 'Find more on the web')),
+    h('div', { class: 'row', style: 'margin-top:10px' },
       wikiTitle,
-      h('button', { title: 'Finds the article about this song; with a title, takes that article', onclick: (e) => act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget) }, 'Look it up on Wikipedia'),
+      h('button', { title: web ? 'Takes the Wikipedia article with exactly this title' : 'Finds the article about this song; with a title, takes that article', onclick: (e) => {
+        if (web && !wikiTitle.value.trim()) return toast('Type the exact title of a Wikipedia article first', true);
+        act('wikipedia', { id, title: wikiTitle.value }, e.currentTarget);
+      } }, 'Look it up on Wikipedia'),
       briefed && h('button', { class: 'primary', title: 'Your current brief, with its ticks, is kept as brief.prev.md', onclick: (e) => act('rebrief', { id }, e.currentTarget) }, 'Write the brief again')),
   );
 }
