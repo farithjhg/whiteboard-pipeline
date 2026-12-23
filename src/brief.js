@@ -66,7 +66,8 @@ export function briefPrompt({ idea, cfg, sources = [] }) {
   const lines = [
     `Idea: ${idea.idea?.subject ?? idea.source?.title ?? ''}`,
     ...(idea.idea?.angle ? [`Angle: ${idea.idea.angle}`] : []),
-    ...(idea.source ? [`It comes from a popular video titled "${idea.source.title}" (${idea.source.views?.toLocaleString()} views, ${idea.source.publishedAt?.slice(0, 4)}).`] : []),
+    ...(idea.source?.kind === 'web' ? ['It is a subject the person named; it may be new, so take every fact from the sources below, not from memory.'] : []),
+    ...(idea.source && idea.source.kind !== 'web' ? [`It comes from a popular video titled "${idea.source.title}" (${idea.source.views?.toLocaleString()} views, ${idea.source.publishedAt?.slice(0, 4)}).`] : []),
     r.mode === 'untold'
       ? 'That video is a song. The story is the true story behind it: who wrote it, for whom or about what, and how it became known.'
       : 'The story is the true story of this topic.',

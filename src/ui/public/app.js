@@ -888,7 +888,7 @@ async function jobView(id) {
       h('h1', { text: title }),
       h('p', { class: 'row', style: 'margin-top:10px' },
         h('span', { class: `chip ${job.stage}`, text: job.stage }),
-        job.source && h('span', { class: 'meta', text: job.source.kind === 'audio' ? `From the recording “${job.source.file}”` : `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
+        job.source && h('span', { class: 'meta', text: job.source.kind === 'audio' ? `From the recording “${job.source.file}”` : job.source.kind === 'web' ? `Researched on the web: “${job.source.title}” · ${(d.sources ?? []).length} pages kept as sources` : `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
       ),
     ),
   );
@@ -902,12 +902,14 @@ async function jobView(id) {
       body.push(
         h('div', { class: 'idea-card' },
           h('div', { class: 'idea-metrics' },
-            job.research?.score != null && h('span', { class: 'stat-pill is-blue' }, 'score', h('strong', { text: String(job.research.score) })),
+            job.research?.score != null && job.source?.kind !== 'web' && h('span', { class: 'stat-pill is-blue' }, 'score', h('strong', { text: String(job.research.score) })),
             job.source?.views != null && h('span', { class: 'stat-pill' }, h('strong', { text: job.source.views.toLocaleString() }), 'past views'),
           ),
           h('p', { class: 'lede', style: 'margin:0', text: state.config.format === 'story'
             ? `Your model (${state.config.scriptModel}) first lists what it believes is documented about this story, for you to check. The story is written only from the facts you tick.`
-            : `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
+            : job.source?.kind === 'web'
+              ? `Your model (${state.config.scriptModel}) writes the script from the pages below, not from memory, and lists every fact it states as a claim for you to check. Look the pages over first: delete one that is off topic, or add one you trust. Expect about a minute per minute of video.`
+              : `Your model (${state.config.scriptModel}) writes an original script inspired by this topic. Expect about a minute per minute of video.` }),
           h('div', { class: 'row' },
             state.config.format === 'story'
               ? h('button', { class: 'primary', onclick: (e) => act('brief', { id: job.id }, e.currentTarget) }, 'Write fact brief')
@@ -916,7 +918,7 @@ async function jobView(id) {
           ),
         ),
       );
-      if (state.config.format === 'story') body.push(sourcesBox(d));
+      if (state.config.format === 'story' || job.source?.kind === 'web') body.push(sourcesBox(d));
       break;
     case 'briefed':
       if (d.parseError) body.push(h('p', { class: 'error', style: 'margin-bottom:16px', text: `brief.md can't be read: ${d.parseError}` }));
