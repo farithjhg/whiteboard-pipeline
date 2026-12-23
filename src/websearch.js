@@ -1,12 +1,12 @@
 // Web search for the assistant and for topics you name (wbp topic "…"):
 // Ollama's web search API (https://docs.ollama.com/capabilities/web-search).
-// It needs a free key from ollama.com/settings/keys, as OLLAMA_API_KEY in the
-// channel's .env. Each search and each page read shows in the Models panel.
+// It needs a key from ollama.com/settings/keys, as OLLAMA_API_KEY in the
+// channel's .env, on an account with usage credits or a plan (ollama.com/plans). Each search and each page read shows in the Models panel.
 import { modelStep } from './activity.js';
 
 export const SEARCH_URL = 'https://ollama.com/api/web_search';
 export const FETCH_URL = 'https://ollama.com/api/web_fetch';
-const NO_KEY = 'Web search needs OLLAMA_API_KEY in the channel\'s .env: a free key from ollama.com/settings/keys';
+const NO_KEY = 'Web search needs OLLAMA_API_KEY in the channel\'s .env: a key from ollama.com/settings/keys (web search needs credits or a plan)';
 
 export const searchKey = (cfg) => cfg?.env?.ollamaApiKey ?? process.env.OLLAMA_API_KEY ?? '';
 
@@ -25,6 +25,8 @@ async function post(fetchImpl, url, key, body) {
   }
   const text = await res.text();
   if (res.status === 401 || res.status === 403) throw new Error(`ollama.com refused the key (${res.status}). ${NO_KEY}`);
+  if (res.status === 402) throw new Error('ollama.com took the key, but web search needs usage credits or a plan on that account: ollama.com/plans');
+  if (res.status === 429) throw new Error('ollama.com says too many searches for now; try again in a while');
   if (!res.ok) throw new Error(`ollama.com answered ${res.status}: ${text.slice(0, 200)}`);
   return JSON.parse(text);
 }
