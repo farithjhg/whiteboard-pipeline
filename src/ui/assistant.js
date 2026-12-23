@@ -26,7 +26,7 @@ const TOOLS = [
   },
   {
     name: 'web_search',
-    description: 'Search the web (Brave Search) for something recent or not in the pipeline: a product, an event, a fact to check. Returns titles, addresses and snippets. Cite the addresses you use.',
+    description: 'Search the web for something recent or not in the pipeline: a product, an event, a fact to check. Returns titles, addresses and snippets. Cite the addresses you use.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {

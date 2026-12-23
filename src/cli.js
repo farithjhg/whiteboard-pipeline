@@ -49,7 +49,7 @@ const HELP = `wbp: whiteboard video pipeline
   wbp sound <id> [--again]         plan the music of an approved story, beat by beat (sound.json)
   wbp rights <id> <file> --licence "…" --source "…" [--credit "…"]
                                    the licence of a file uploaded for one video (e.g. music.m4a)
-  wbp topic "<subject>"            research a subject you name on the web (needs BRAVE_SEARCH_API_KEY in .env):
+  wbp topic "<subject>"            research a subject you name on the web (BRAVE_SEARCH_API_KEY or SERPER_API_KEY in .env):
                                    the best pages become the new idea's sources; draft it next
   wbp from-audio <file> [--title "…"] [--lang en]
                                    a video from a recording (podcast, talk, your narration): Whisper writes it

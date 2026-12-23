@@ -1,21 +1,25 @@
 // Web search for the assistant and for topics you name (wbp topic "…").
-// The search is Brave Search (BRAVE_SEARCH_API_KEY in the channel's .env, from
-// api-dashboard.search.brave.com; it comes with free monthly credits), or
-// Ollama's web search (OLLAMA_API_KEY, which needs credits on ollama.com) when
-// only that key is set. Pages are read here, on this Mac: no key, no cost.
+// The search is whichever service has a key in the channel's .env, in this
+// order: Brave Search (BRAVE_SEARCH_API_KEY, api-dashboard.search.brave.com,
+// free monthly credits), Serper, Google results (SERPER_API_KEY, serper.dev,
+// free credits to start), Ollama's web search (OLLAMA_API_KEY, needs credits
+// on ollama.com). Pages are read here, on this Mac: no key, no cost.
 // Each search and each page read shows in the Models panel.
 import { modelStep } from './activity.js';
 
 export const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search';
 export const OLLAMA_SEARCH_URL = 'https://ollama.com/api/web_search';
-const NO_KEY = 'Web search needs BRAVE_SEARCH_API_KEY in the channel\'s .env: a key from api-dashboard.search.brave.com';
+export const SERPER_URL = 'https://google.serper.dev/search';
+const NO_KEY = 'Web search needs a key in the channel\'s .env: BRAVE_SEARCH_API_KEY (api-dashboard.search.brave.com) or SERPER_API_KEY (serper.dev)';
 const PAGE_CHARS = 200_000;
 
-// Which service searches, and with what key: Brave first.
+// Which service searches, and with what key: Brave, then Serper, then Ollama.
 export function searchKey(cfg) {
   const env = cfg?.env ?? {};
   const brave = env.braveSearchApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
   if (brave) return { service: 'brave', key: brave };
+  const serper = env.serperApiKey ?? process.env.SERPER_API_KEY;
+  if (serper) return { service: 'serper', key: serper };
   const ollama = env.ollamaApiKey ?? process.env.OLLAMA_API_KEY;
   if (ollama) return { service: 'ollama', key: ollama };
   return { service: 'brave', key: '' };
@@ -52,6 +56,16 @@ export async function webSearch({ query, max = 5, key, lang, fetchImpl = globalT
       const text = await res.text();
       if (!res.ok) throw failure(res, text, 'ollama.com');
       return (JSON.parse(text).results ?? []).map((x) => ({ title: x.title ?? '', url: x.url ?? '', content: x.content ?? '' }));
+    });
+  }
+  if (k.service === 'serper') {
+    return modelStep({ agent: 'web search', model: 'Serper (Google)', what: q }, async () => {
+      const res = await call(fetchImpl, SERPER_URL, { method: 'POST', headers: { 'X-API-KEY': k.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ q, num: n, ...(lang ? { hl: lang } : {}) }) }, 'Serper');
+      const text = await res.text();
+      // Serper answers 400 "Not enough credits" when the account runs out.
+      if (res.status === 400 && /credits/i.test(text)) throw failure({ status: 402 }, text, 'Serper');
+      if (!res.ok) throw failure(res, text, 'Serper');
+      return (JSON.parse(text).organic ?? []).slice(0, n).map((x) => ({ title: plain(x.title), url: x.link ?? '', content: plain(x.snippet) }));
     });
   }
   return modelStep({ agent: 'web search', model: 'Brave Search', what: q }, async () => {

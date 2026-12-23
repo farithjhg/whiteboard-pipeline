@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { webSearch, webFetch, pageText, BRAVE_URL, OLLAMA_SEARCH_URL } from '../src/websearch.js';
+import { webSearch, webFetch, pageText, searchKey, BRAVE_URL, OLLAMA_SEARCH_URL, SERPER_URL } from '../src/websearch.js';
 import * as P from '../src/pipeline.js';
 import { listSources } from '../src/sources.js';
 import { buildPrompt } from '../src/scriptwriter.js';
@@ -17,9 +17,10 @@ function fakeWeb({ status = 200 } = {}) {
   const calls = [];
   const fn = async (url, init = {}) => {
     calls.push({ url, headers: init.headers ?? {}, body: init.body ? JSON.parse(init.body) : null });
-    const isSearch = url.startsWith(BRAVE_URL) || url === OLLAMA_SEARCH_URL;
+    const isSearch = url.startsWith(BRAVE_URL) || url === OLLAMA_SEARCH_URL || url === SERPER_URL;
     const body = url.startsWith(BRAVE_URL)
       ? JSON.stringify({ web: { results: [{ title: 'AWS <strong>Context</strong> launch', url: 'https://aws.example/context', description: 'snippet', extra_snippets: ['more'] }, { title: 'RAG with Context', url: 'https://blog.example/rag', description: 'short' }] } })
+      : url === SERPER_URL ? JSON.stringify({ organic: [{ title: 'S1', link: 'https://s.example', snippet: 'from Google', position: 1 }] })
       : url === OLLAMA_SEARCH_URL ? JSON.stringify({ results: [{ title: 'o', url: 'https://o.example', content: 'c' }] }) : HTML;
     return { ok: !isSearch || status < 400, status: isSearch ? status : 200, headers: { get: () => (isSearch ? 'application/json' : 'text/html; charset=utf-8') }, text: async () => body };
   };
@@ -94,4 +95,16 @@ test('find topics says why it found nothing and points to the web', async () => 
     await P.research(ctx, ['AWS Context']);
   } catch { /* the fake may be too thin for findIdeas; only the log matters when it gets there */ }
   if (ctx.logs.some((l) => /0 new ideas/.test(l))) assert.ok(ctx.logs.some((l) => /Research a topic/.test(l)));
+});
+
+test('serper: its key header and Google results; the service is picked by the key there is', async () => {
+  const web = fakeWeb();
+  const r = await webSearch({ query: 'AWS Context', max: 4, key: { service: 'serper', key: 'k3' }, lang: 'en', fetchImpl: web });
+  assert.deepEqual(r, [{ title: 'S1', url: 'https://s.example', content: 'from Google' }]);
+  assert.equal(web.calls[0].headers['X-API-KEY'], 'k3');
+  assert.deepEqual(web.calls[0].body, { q: 'AWS Context', num: 4, hl: 'en' });
+  const out = async () => ({ ok: false, status: 400, headers: { get: () => 'application/json' }, text: async () => '{"message":"Not enough credits"}' });
+  await assert.rejects(webSearch({ query: 'x', key: { service: 'serper', key: 'k' }, fetchImpl: out }), /no credits left/);
+  assert.equal(searchKey({ env: { serperApiKey: 's', ollamaApiKey: 'o' } }).service, 'serper');
+  assert.equal(searchKey({ env: { braveSearchApiKey: 'b', serperApiKey: 's' } }).service, 'brave');
 });
