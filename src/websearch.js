@@ -2,24 +2,30 @@
 // The search is whichever service has a key in the channel's .env, in this
 // order: Brave Search (BRAVE_SEARCH_API_KEY, api-dashboard.search.brave.com,
 // free monthly credits), Serper, Google results (SERPER_API_KEY, serper.dev,
-// free credits to start), Ollama's web search (OLLAMA_API_KEY, needs credits
-// on ollama.com). Pages are read here, on this Mac: no key, no cost.
+// free credits to start), SerpApi, Google results too (SERPAPI_API_KEY,
+// serpapi.com, 250 free searches a month), Ollama's web search
+// (OLLAMA_API_KEY, needs credits on ollama.com). Serper and SerpApi are easy
+// to mix up: a SerpApi key (64 hex characters; Serper's have 40) on the
+// SERPER_API_KEY line is used with SerpApi. Pages are read here, on this Mac: no key, no cost.
 // Each search and each page read shows in the Models panel.
 import { modelStep } from './activity.js';
 
 export const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search';
 export const OLLAMA_SEARCH_URL = 'https://ollama.com/api/web_search';
 export const SERPER_URL = 'https://google.serper.dev/search';
-const NO_KEY = 'Web search needs a key in the channel\'s .env: BRAVE_SEARCH_API_KEY (api-dashboard.search.brave.com) or SERPER_API_KEY (serper.dev)';
+export const SERPAPI_URL = 'https://serpapi.com/search.json';
+const NO_KEY = 'Web search needs a key in the channel\'s .env: BRAVE_SEARCH_API_KEY (api-dashboard.search.brave.com), SERPER_API_KEY (serper.dev) or SERPAPI_API_KEY (serpapi.com)';
 const PAGE_CHARS = 200_000;
 
-// Which service searches, and with what key: Brave, then Serper, then Ollama.
+// Which service searches, and with what key: Brave, Serper, SerpApi, Ollama.
 export function searchKey(cfg) {
   const env = cfg?.env ?? {};
   const brave = env.braveSearchApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
   if (brave) return { service: 'brave', key: brave };
-  const serper = env.serperApiKey ?? process.env.SERPER_API_KEY;
-  if (serper) return { service: 'serper', key: serper };
+  const serper = (env.serperApiKey ?? process.env.SERPER_API_KEY ?? '').trim();
+  if (serper) return { service: /^[0-9a-f]{64}$/i.test(serper) ? 'serpapi' : 'serper', key: serper };
+  const serpapi = env.serpapiApiKey ?? process.env.SERPAPI_API_KEY;
+  if (serpapi) return { service: 'serpapi', key: serpapi };
   const ollama = env.ollamaApiKey ?? process.env.OLLAMA_API_KEY;
   if (ollama) return { service: 'ollama', key: ollama };
   return { service: 'brave', key: '' };
@@ -56,6 +62,22 @@ export async function webSearch({ query, max = 5, key, lang, fetchImpl = globalT
       const text = await res.text();
       if (!res.ok) throw failure(res, text, 'ollama.com');
       return (JSON.parse(text).results ?? []).map((x) => ({ title: x.title ?? '', url: x.url ?? '', content: x.content ?? '' }));
+    });
+  }
+  if (k.service === 'serpapi') {
+    return modelStep({ agent: 'web search', model: 'SerpApi (Google)', what: q }, async () => {
+      const params = new URLSearchParams({ engine: 'google', q, num: String(n), api_key: k.key, ...(lang ? { hl: lang } : {}) });
+      const res = await call(fetchImpl, `${SERPAPI_URL}?${params}`, { headers: { Accept: 'application/json' } }, 'SerpApi');
+      const text = await res.text();
+      let d = {};
+      try {
+        d = JSON.parse(text);
+      } catch { /* reported below */ }
+      // SerpApi says "run out of searches" when the month's are used.
+      if (/run out of searches/i.test(d.error ?? '')) throw failure({ status: 402 }, text, 'SerpApi');
+      if (!res.ok) throw failure(res, d.error ?? text, 'SerpApi');
+      if (d.error && !/hasn't returned any results/i.test(d.error)) throw new Error(`SerpApi: ${d.error}`);
+      return (d.organic_results ?? []).slice(0, n).map((x) => ({ title: plain(x.title), url: x.link ?? '', content: plain(x.snippet) }));
     });
   }
   if (k.service === 'serper') {

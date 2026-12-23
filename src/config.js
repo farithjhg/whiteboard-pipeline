@@ -214,6 +214,7 @@ export function loadConfig(dir = process.cwd()) {
     youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
     braveSearchApiKey: process.env.BRAVE_SEARCH_API_KEY, // web search (src/websearch.js)
     serperApiKey: process.env.SERPER_API_KEY, // web search, if no Brave key
+    serpapiApiKey: process.env.SERPAPI_API_KEY, // web search (serpapi.com)
     ollamaApiKey: process.env.OLLAMA_API_KEY, // web search, if neither
   };
   return cfg;

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { webSearch, webFetch, pageText, searchKey, BRAVE_URL, OLLAMA_SEARCH_URL, SERPER_URL } from '../src/websearch.js';
+import { webSearch, webFetch, pageText, searchKey, BRAVE_URL, OLLAMA_SEARCH_URL, SERPER_URL, SERPAPI_URL } from '../src/websearch.js';
 import * as P from '../src/pipeline.js';
 import { listSources } from '../src/sources.js';
 import { buildPrompt } from '../src/scriptwriter.js';
@@ -107,4 +107,22 @@ test('serper: its key header and Google results; the service is picked by the ke
   await assert.rejects(webSearch({ query: 'x', key: { service: 'serper', key: 'k' }, fetchImpl: out }), /no credits left/);
   assert.equal(searchKey({ env: { serperApiKey: 's', ollamaApiKey: 'o' } }).service, 'serper');
   assert.equal(searchKey({ env: { braveSearchApiKey: 'b', serperApiKey: 's' } }).service, 'brave');
+});
+
+test('serpapi: the key goes in the address, Google results; a SerpApi key on the Serper line is recognised', async () => {
+  const seen = [];
+  const fn = async (url) => {
+    seen.push(new URL(url));
+    return { ok: true, status: 200, headers: { get: () => 'application/json' }, text: async () => JSON.stringify({ organic_results: [{ title: 'A', link: 'https://a.example', snippet: 'one' }, { title: 'B', link: 'https://b.example', snippet: 'two' }] }) };
+  };
+  const r = await webSearch({ query: 'AWS Context', max: 1, key: { service: 'serpapi', key: 'k4' }, lang: 'en', fetchImpl: fn });
+  assert.deepEqual(r, [{ title: 'A', url: 'https://a.example', content: 'one' }]);
+  assert.equal(seen[0].origin + seen[0].pathname, SERPAPI_URL);
+  assert.equal(seen[0].searchParams.get('api_key'), 'k4');
+  assert.equal(seen[0].searchParams.get('engine'), 'google');
+  const out = async () => ({ ok: false, status: 429, headers: { get: () => 'application/json' }, text: async () => '{"error":"Your account has run out of searches."}' });
+  await assert.rejects(webSearch({ query: 'x', key: { service: 'serpapi', key: 'k' }, fetchImpl: out }), /no credits left/);
+  assert.equal(searchKey({ env: { serperApiKey: 'a'.repeat(64) } }).service, 'serpapi');
+  assert.equal(searchKey({ env: { serperApiKey: 'a'.repeat(40) } }).service, 'serper');
+  assert.equal(searchKey({ env: { serpapiApiKey: 'x' } }).service, 'serpapi');
 });
