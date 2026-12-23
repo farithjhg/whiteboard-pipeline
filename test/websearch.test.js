@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { webSearch, webFetch, SEARCH_URL, FETCH_URL } from '../src/websearch.js';
+import { webSearch, webFetch, pageText, BRAVE_URL, OLLAMA_SEARCH_URL } from '../src/websearch.js';
 import * as P from '../src/pipeline.js';
 import { listSources } from '../src/sources.js';
 import { buildPrompt } from '../src/scriptwriter.js';
@@ -9,46 +9,67 @@ import { tmpDir, makeCtx, makeCfg } from './helpers.js';
 
 const PAGE = 'AWS Context keeps the documents an agent needs and hands them to the model when asked. '.repeat(5);
 
-// ollama.com, faked.
+const HTML = `<html><head><title>AWS Context, the page</title><script>bad()</script></head><body><nav>Menu Home</nav>
+<article><h1>AWS Context</h1><p>${PAGE}</p><p>Tom &amp; Ana&#39;s notes</p></article><footer>Cookies</footer></body></html>`;
+
+// Brave Search and the pages, faked.
 function fakeWeb({ status = 200 } = {}) {
   const calls = [];
-  const fn = async (url, init) => {
-    calls.push({ url, auth: init.headers.Authorization, body: JSON.parse(init.body) });
-    const body = url === SEARCH_URL
-      ? { results: [{ title: 'AWS Context launch', url: 'https://aws.example/context', content: 'snippet' }, { title: 'RAG with Context', url: 'https://blog.example/rag', content: 'short' }] }
-      : { title: 'AWS Context, the page', content: PAGE, links: [] };
-    return { ok: status < 400, status, text: async () => JSON.stringify(body) };
+  const fn = async (url, init = {}) => {
+    calls.push({ url, headers: init.headers ?? {}, body: init.body ? JSON.parse(init.body) : null });
+    const isSearch = url.startsWith(BRAVE_URL) || url === OLLAMA_SEARCH_URL;
+    const body = url.startsWith(BRAVE_URL)
+      ? JSON.stringify({ web: { results: [{ title: 'AWS <strong>Context</strong> launch', url: 'https://aws.example/context', description: 'snippet', extra_snippets: ['more'] }, { title: 'RAG with Context', url: 'https://blog.example/rag', description: 'short' }] } })
+      : url === OLLAMA_SEARCH_URL ? JSON.stringify({ results: [{ title: 'o', url: 'https://o.example', content: 'c' }] }) : HTML;
+    return { ok: !isSearch || status < 400, status: isSearch ? status : 200, headers: { get: () => (isSearch ? 'application/json' : 'text/html; charset=utf-8') }, text: async () => body };
   };
   fn.calls = calls;
   return fn;
 }
 
-test('web search: the key goes as a Bearer token, and each search shows in the Models panel', async () => {
+test('web search: Brave with its token header, pages read here, each step in the Models panel', async () => {
   const web = fakeWeb();
   const seen = [];
   const stop = addSink((ev) => seen.push(ev));
   try {
-    const r = await webSearch({ query: 'AWS Context RAG', max: 3, key: 'k1', fetchImpl: web });
-    assert.equal(r.length, 2);
-    assert.equal(web.calls[0].auth, 'Bearer k1');
-    assert.deepEqual(web.calls[0].body, { query: 'AWS Context RAG', max_results: 3 });
-    const p = await webFetch({ url: 'https://aws.example/context', key: 'k1', fetchImpl: web });
-    assert.equal(web.calls[1].url, FETCH_URL);
-    assert.match(p.content, /AWS Context keeps/);
+    const r = await webSearch({ query: 'AWS Context RAG', max: 3, key: { service: 'brave', key: 'k1' }, lang: 'en', fetchImpl: web });
+    assert.deepEqual(r.map((x) => x.title), ['AWS Context launch', 'RAG with Context']);
+    assert.equal(r[0].content, 'snippet\nmore');
+    assert.equal(web.calls[0].headers['X-Subscription-Token'], 'k1');
+    const u = new URL(web.calls[0].url);
+    assert.equal(u.searchParams.get('q'), 'AWS Context RAG');
+    assert.equal(u.searchParams.get('count'), '3');
+    assert.equal(u.searchParams.get('search_lang'), 'en');
+    const p = await webFetch({ url: 'https://aws.example/context', fetchImpl: web });
+    assert.equal(p.title, 'AWS Context, the page');
+    assert.match(p.content, /^# AWS Context\n/);
+    assert.match(p.content, /Tom & Ana's notes/);
+    assert.doesNotMatch(p.content, /Menu|Cookies|bad\(\)/);
   } finally {
     stop();
   }
   const start = seen.find((e) => e.agent === 'web search' && e.status === 'start');
-  assert.ok(start && seen.some((e) => e.id === start.id && e.status === 'done'));
+  assert.equal(start.model, 'Brave Search');
+  assert.ok(seen.some((e) => e.id === start.id && e.status === 'done'));
   assert.ok(seen.some((e) => e.agent === 'web reader'));
-  await assert.rejects(webSearch({ query: 'x', key: '', fetchImpl: web }), /OLLAMA_API_KEY/);
+  await assert.rejects(webSearch({ query: 'x', key: { service: 'brave', key: '' }, fetchImpl: web }), /BRAVE_SEARCH_API_KEY/);
   await assert.rejects(webSearch({ query: 'x', key: 'bad', fetchImpl: fakeWeb({ status: 401 }) }), /refused the key/);
+  await assert.rejects(webSearch({ query: 'x', key: 'k', fetchImpl: fakeWeb({ status: 429 }) }), /too many searches/);
+  const o = await webSearch({ query: 'x', key: { service: 'ollama', key: 'k2' }, fetchImpl: web });
+  assert.equal(o[0].url, 'https://o.example');
+  assert.equal(web.calls.at(-1).headers.Authorization, 'Bearer k2');
+});
+
+test('page text: a page without an article keeps its paragraphs, lists on their own lines', () => {
+  const p = pageText('<title>T &ndash; x</title><body><p>One</p><ul><li>a</li><li>b</li></ul><p>Two<br>three</p></body>');
+  assert.equal(p.title, 'T – x');
+  assert.equal(p.content, 'One\n\n- a\n- b\nTwo\nthree');
 });
 
 test('topic: a subject you name becomes an idea whose sources are the pages found', async () => {
   const root = tmpDir();
   const cfg = makeCfg(root);
-  cfg.env.ollamaApiKey = 'k1';
+  cfg.env.braveSearchApiKey = 'k1';
   const ctx = makeCtx(root, { cfg });
   const web = fakeWeb();
   ctx.deps.web = () => web;

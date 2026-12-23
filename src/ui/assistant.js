@@ -26,7 +26,7 @@ const TOOLS = [
   },
   {
     name: 'web_search',
-    description: 'Search the web (Ollama Web Search) for something recent or not in the pipeline: a product, an event, a fact to check. Returns titles, addresses and snippets. Cite the addresses you use.',
+    description: 'Search the web (Brave Search) for something recent or not in the pipeline: a product, an event, a fact to check. Returns titles, addresses and snippets. Cite the addresses you use.',
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
   },
   {
@@ -86,7 +86,7 @@ async function runTool(app, name, args, proposals, fetchImpl) {
       return (await webSearch({ query: args.query, max: 5, key: searchKey(app.cfg), fetchImpl: app.webFetch ?? globalThis.fetch }))
         .map((r) => ({ ...r, content: r.content.slice(0, 1200) }));
     case 'web_fetch': {
-      const page = await webFetch({ url: String(args.url ?? ''), key: searchKey(app.cfg), fetchImpl: app.webFetch ?? globalThis.fetch });
+      const page = await webFetch({ url: String(args.url ?? ''), fetchImpl: app.webFetch ?? globalThis.fetch });
       return { title: page.title, content: page.content.slice(0, 12000), ...(page.content.length > 12000 ? { shortened: true } : {}) };
     }
     case 'list_jobs':

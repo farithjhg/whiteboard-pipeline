@@ -1,51 +1,123 @@
-// Web search for the assistant and for topics you name (wbp topic "…"):
-// Ollama's web search API (https://docs.ollama.com/capabilities/web-search).
-// It needs a key from ollama.com/settings/keys, as OLLAMA_API_KEY in the
-// channel's .env, on an account with usage credits or a plan (ollama.com/plans). Each search and each page read shows in the Models panel.
+// Web search for the assistant and for topics you name (wbp topic "…").
+// The search is Brave Search (BRAVE_SEARCH_API_KEY in the channel's .env, from
+// api-dashboard.search.brave.com; it comes with free monthly credits), or
+// Ollama's web search (OLLAMA_API_KEY, which needs credits on ollama.com) when
+// only that key is set. Pages are read here, on this Mac: no key, no cost.
+// Each search and each page read shows in the Models panel.
 import { modelStep } from './activity.js';
 
-export const SEARCH_URL = 'https://ollama.com/api/web_search';
-export const FETCH_URL = 'https://ollama.com/api/web_fetch';
-const NO_KEY = 'Web search needs OLLAMA_API_KEY in the channel\'s .env: a key from ollama.com/settings/keys (web search needs credits or a plan)';
+export const BRAVE_URL = 'https://api.search.brave.com/res/v1/web/search';
+export const OLLAMA_SEARCH_URL = 'https://ollama.com/api/web_search';
+const NO_KEY = 'Web search needs BRAVE_SEARCH_API_KEY in the channel\'s .env: a key from api-dashboard.search.brave.com';
+const PAGE_CHARS = 200_000;
 
-export const searchKey = (cfg) => cfg?.env?.ollamaApiKey ?? process.env.OLLAMA_API_KEY ?? '';
-
-async function post(fetchImpl, url, key, body) {
-  if (!key) throw new Error(NO_KEY);
-  let res;
-  try {
-    res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (err) {
-    throw new Error(`Could not reach ollama.com (${err.message})`);
-  }
-  const text = await res.text();
-  if (res.status === 401 || res.status === 403) throw new Error(`ollama.com refused the key (${res.status}). ${NO_KEY}`);
-  if (res.status === 402) throw new Error('ollama.com took the key, but web search needs usage credits or a plan on that account: ollama.com/plans');
-  if (res.status === 429) throw new Error('ollama.com says too many searches for now; try again in a while');
-  if (!res.ok) throw new Error(`ollama.com answered ${res.status}: ${text.slice(0, 200)}`);
-  return JSON.parse(text);
+// Which service searches, and with what key: Brave first.
+export function searchKey(cfg) {
+  const env = cfg?.env ?? {};
+  const brave = env.braveSearchApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
+  if (brave) return { service: 'brave', key: brave };
+  const ollama = env.ollamaApiKey ?? process.env.OLLAMA_API_KEY;
+  if (ollama) return { service: 'ollama', key: ollama };
+  return { service: 'brave', key: '' };
 }
 
-// [{title, url, content}] for a query; at most 10.
-export async function webSearch({ query, max = 5, key, fetchImpl = globalThis.fetch }) {
+async function call(fetchImpl, url, init, who) {
+  try {
+    return await fetchImpl(url, { ...init, signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new Error(`Could not reach ${who} (${err.cause?.code ?? err.message})`);
+  }
+}
+
+function failure(res, text, who) {
+  if (res.status === 401 || res.status === 403) return new Error(`${who} refused the key (${res.status}); check it in the channel's .env`);
+  if (res.status === 402) return new Error(`${who} took the key, but the account has no credits left for searching`);
+  if (res.status === 429) return new Error(`${who} says too many searches (or the month's credits are used up); try again later`);
+  return new Error(`${who} answered ${res.status}: ${text.slice(0, 200)}`);
+}
+
+const plain = (s) => decode(String(s ?? '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+
+// [{title, url, content}] for a query; at most 10. `key` is what searchKey
+// returns (a bare string is taken as a Brave key).
+export async function webSearch({ query, max = 5, key, lang, fetchImpl = globalThis.fetch }) {
   const q = String(query ?? '').trim();
   if (!q) throw new Error('Say what to search for');
-  return modelStep({ agent: 'web search', model: 'Ollama Web Search', what: q }, async () => {
-    const r = await post(fetchImpl, SEARCH_URL, key, { query: q, max_results: Math.min(10, Math.max(1, max)) });
-    return (r.results ?? []).map((x) => ({ title: x.title ?? '', url: x.url ?? '', content: x.content ?? '' }));
+  const k = typeof key === 'string' ? { service: 'brave', key } : key ?? { service: 'brave', key: '' };
+  if (!k.key) throw new Error(NO_KEY);
+  const n = Math.min(10, Math.max(1, max));
+  if (k.service === 'ollama') {
+    return modelStep({ agent: 'web search', model: 'Ollama Web Search', what: q }, async () => {
+      const res = await call(fetchImpl, OLLAMA_SEARCH_URL, { method: 'POST', headers: { Authorization: `Bearer ${k.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q, max_results: n }) }, 'ollama.com');
+      const text = await res.text();
+      if (!res.ok) throw failure(res, text, 'ollama.com');
+      return (JSON.parse(text).results ?? []).map((x) => ({ title: x.title ?? '', url: x.url ?? '', content: x.content ?? '' }));
+    });
+  }
+  return modelStep({ agent: 'web search', model: 'Brave Search', what: q }, async () => {
+    const params = new URLSearchParams({ q, count: String(n), text_decorations: 'false' });
+    if (lang) params.set('search_lang', lang);
+    const res = await call(fetchImpl, `${BRAVE_URL}?${params}`, { headers: { Accept: 'application/json', 'X-Subscription-Token': k.key } }, 'Brave Search');
+    const text = await res.text();
+    if (!res.ok) throw failure(res, text, 'Brave Search');
+    return (JSON.parse(text).web?.results ?? []).map((x) => ({
+      title: plain(x.title),
+      url: x.url ?? '',
+      content: [x.description, ...(x.extra_snippets ?? [])].map(plain).filter(Boolean).join('\n'),
+    }));
   });
 }
 
-// {title, content, links} of one page.
-export async function webFetch({ url, key, fetchImpl = globalThis.fetch }) {
+// {title, content, links} of one page, read here: its main text, without
+// menus, scripts and styles.
+export async function webFetch({ url, fetchImpl = globalThis.fetch }) {
   if (!/^https?:\/\/\S+$/.test(url ?? '')) throw new Error('A web address starts with http:// or https://');
-  return modelStep({ agent: 'web reader', model: 'Ollama Web Fetch', what: url }, async () => {
-    const r = await post(fetchImpl, FETCH_URL, key, { url });
-    return { title: r.title ?? '', content: r.content ?? '', links: r.links ?? [] };
+  const host = new URL(url).hostname;
+  return modelStep({ agent: 'web reader', model: 'page reader', what: url }, async () => {
+    const res = await call(fetchImpl, url, { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; wbp/1.0)', Accept: 'text/html,text/plain;q=0.9' }, redirect: 'follow' }, host);
+    if (!res.ok) throw new Error(`${host} answered ${res.status}`);
+    const type = res.headers?.get?.('content-type') ?? 'text/html';
+    if (!/text\/|html|xml/.test(type)) throw new Error(`it is not a page (${type.split(';')[0]})`);
+    const html = (await res.text()).slice(0, 3_000_000);
+    return /html/.test(type) ? pageText(html) : { title: '', content: html.slice(0, PAGE_CHARS), links: [] };
   });
+}
+
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“' };
+export function decode(s) {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+    }
+    return ENTITIES[e.toLowerCase()] ?? m;
+  });
+}
+
+// The readable text of an HTML page: the <article> or <main> when it has one,
+// headings and paragraphs on their own lines.
+export function pageText(html) {
+  const title = plain(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '');
+  let body = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<head\b[\s\S]*?<\/head>/gi, '')
+    .replace(/<title\b[\s\S]*?<\/title>/gi, '')
+    .replace(/<(script|style|noscript|svg|template|iframe|form)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi, '');
+  const main = /<article\b[\s\S]*?<\/article>/i.exec(body)?.[0] ?? /<main\b[\s\S]*?<\/main>/i.exec(body)?.[0];
+  if (main && main.length > 1500) body = main;
+  const links = [...new Set([...body.matchAll(/<a\b[^>]*href="(https?:\/\/[^"#]+)"/gi)].map((m) => m[1]))].slice(0, 50);
+  const content = decode(body
+    .replace(/<h([1-6])\b[^>]*>/gi, (m, n) => `\n\n${'#'.repeat(Number(n))} `)
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<(br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr|\/section|\/blockquote)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' '))
+    .replace(/[ \t\f\v\u00a0]+/g, ' ')
+    .replace(/ ([,.;:!?)\]])/g, '$1')
+    .replace(/([(\[]) /g, '$1')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, PAGE_CHARS);
+  return { title, content, links };
 }

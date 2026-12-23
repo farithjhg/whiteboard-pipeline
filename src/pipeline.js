@@ -437,7 +437,7 @@ export async function topic(ctx, query, { pages = 4 } = {}) {
   const key = searchKey(cfg);
   const fetchImpl = ctx.deps.web?.() ?? globalThis.fetch;
   log(`Searching the web for "${subject}"...`);
-  const results = (await webSearch({ query: subject, max: Math.min(10, pages * 2), key, fetchImpl })).filter((r) => r.url);
+  const results = (await webSearch({ query: subject, max: Math.min(10, pages * 2), key, lang: cfg.youtube?.defaultLanguage, fetchImpl })).filter((r) => r.url);
   if (!results.length) throw new Error(`The web search found nothing for "${subject}"; try other words`);
   const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase() } });
   let kept = 0;
@@ -445,7 +445,7 @@ export async function topic(ctx, query, { pages = 4 } = {}) {
     if (kept >= pages) break;
     let { title, content: text } = r;
     try {
-      const page = await webFetch({ url: r.url, key, fetchImpl });
+      const page = await webFetch({ url: r.url, fetchImpl });
       if ((page.content ?? '').length > text.length) {
         text = page.content;
         title = page.title || title;
