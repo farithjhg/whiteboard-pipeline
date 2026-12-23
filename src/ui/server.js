@@ -20,7 +20,7 @@ import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSo
 import { loadLibrary } from '../music.js';
 import { proofread, describeReport } from '../proofread.js';
 import { runCheck } from '../check.js';
-import { renderCommand, runRender, RENDER_PY } from '../renderer.js';
+import { renderCommand, runRender, RENDER_PY, liveRender, liveRenders, followRender } from '../renderer.js';
 import { produce, directorSteps } from '../director.js';
 import { fromAudio, AUDIO } from '../fromAudio.js';
 
@@ -48,15 +48,47 @@ const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice
 
 export class Tasks {
   // activity: where the "@@agent" lines of a task's output go (the panel).
-  constructor({ activity = null } = {}) {
+  // file: where the list is kept (data/tasks.json), so it outlives the App.
+  // A task that was running when the App stopped comes back "interrupted".
+  constructor({ activity = null, file = null } = {}) {
     this.items = new Map();
     this.seq = 0;
     this.activity = activity;
+    this.file = file;
+    this.timer = null;
+    if (file && fs.existsSync(file)) {
+      try {
+        for (const t of JSON.parse(fs.readFileSync(file, 'utf8')).tasks ?? []) {
+          if (t.status === 'running') Object.assign(t, { status: 'interrupted', endedAt: t.endedAt ?? Date.now(), error: 'The App stopped while this ran' });
+          this.items.set(t.id, { ...t, log: t.log ?? [], listeners: new Set() });
+          this.seq = Math.max(this.seq, Number(String(t.id).slice(1)) || 0);
+        }
+      } catch { /* a torn file: start a new list */ }
+      this.save(true);
+    }
   }
 
-  start({ action, jobId, label }, fn) {
+  // The newest 100 tasks with the end of their logs; at most once a second
+  // while logs grow, at once when a task starts or ends.
+  save(now = false) {
+    if (!this.file) return;
+    if (!now) {
+      this.timer ??= setTimeout(() => this.save(true), 1000);
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = null;
+    const tasks = [...this.items.values()].slice(-100).map(({ listeners, kill, ...t }) => ({ ...t, log: t.log.slice(-300) }));
+    try {
+      fs.mkdirSync(path.dirname(this.file), { recursive: true });
+      fs.writeFileSync(`${this.file}.tmp`, JSON.stringify({ tasks }));
+      fs.renameSync(`${this.file}.tmp`, this.file);
+    } catch { /* the list is a convenience; the work goes on */ }
+  }
+
+  start({ action, jobId, label, params = null }, fn) {
     const id = `t${++this.seq}`;
-    const task = { id, action, jobId: jobId ?? null, label, status: 'running', log: [], startedAt: Date.now(), endedAt: null, error: null, listeners: new Set() };
+    const task = { id, action, jobId: jobId ?? null, label, params, status: 'running', log: [], startedAt: Date.now(), endedAt: null, error: null, listeners: new Set() };
     this.items.set(id, task);
     const scope = { taskId: id, jobId: jobId ?? null };
     let torn = ''; // an "@@agent" line cut between two reads of a pipe
@@ -74,7 +106,9 @@ export class Tasks {
         if (task.log.length > 2000) task.log.splice(0, task.log.length - 2000);
         for (const fn of task.listeners) fn({ type: 'log', line: l });
       }
+      this.save();
     };
+    this.save(true);
     inTask(scope, () => Promise.resolve().then(() => fn(append, task)))
       .then(
         () => (task.status = 'done'),
@@ -86,6 +120,7 @@ export class Tasks {
       )
       .finally(() => {
         task.endedAt = Date.now();
+        this.save(true);
         this.activity?.endTask(id, task.status);
         for (const fn of task.listeners) fn({ type: 'end', status: task.status, error: task.error });
       });
@@ -97,7 +132,7 @@ export class Tasks {
   }
 
   summary(t) {
-    return { id: t.id, action: t.action, jobId: t.jobId, label: t.label, status: t.status, startedAt: t.startedAt, endedAt: t.endedAt, error: t.error, lastLine: t.log.at(-1) ?? '' };
+    return { id: t.id, action: t.action, jobId: t.jobId, label: t.label, params: t.params ?? null, status: t.status, startedAt: t.startedAt, endedAt: t.endedAt, error: t.error, lastLine: t.log.at(-1) ?? '' };
   }
 
   list() {
@@ -126,11 +161,14 @@ function startAction(app, body) {
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
+    if (liveRender(cfg, id)) throw new HttpError(409, `${id} is already rendering`);
   }
   if (action === 'check' && rendering(app)?.jobId === id) throw new HttpError(409, 'This video is rendering; check it when it is done');
   if (action === 'sound' && rendering(app)?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
-  return app.tasks.start({ action, jobId: id, label }, async (append, task) => {
+  // What it was asked, so an interrupted task can be run again.
+  const params = Object.fromEntries(Object.entries(body ?? {}).filter(([k, v]) => k !== 'confirm' && v != null && typeof v !== 'object'));
+  return app.tasks.start({ action, jobId: id, label, params }, async (append, task) => {
     const ctx = app.ctx(append);
     switch (action) {
       case 'research': {
@@ -289,7 +327,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
   const app = {
     cfg,
     activity,
-    tasks: new Tasks({ activity }),
+    tasks: new Tasks({ activity, file: path.join(cfg.paths.data, 'tasks.json') }),
     // Node's own calls to Ollama (script, proofreader, assistant) show up too.
     stopActivity: addSink((ev) => activity.record(ev)),
     spawn: spawnImpl,
@@ -301,6 +339,15 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
       return c;
     },
   };
+
+  // Renders still running on their own from before the App started: follow
+  // them again, so the page shows them and knows when they end.
+  for (const r of liveRenders(cfg)) {
+    const was = [...app.tasks.items.values()].reverse().find((t) => t.jobId === r.id && (t.action === 'render' || t.action === 'produce') && t.status === 'interrupted');
+    if (was) was.error = 'The App restarted; the render went on and is followed again below';
+    app.tasks.start({ action: 'render', jobId: r.id, label: `Render video ${r.id} (followed again after the App restarted)`, params: was?.params ?? { action: 'render', id: r.id } },
+      (append, task) => followRender(cfg, r.id, { append, task, pid: r.pid }));
+  }
 
   const voice = voiceRoutes({ app, HttpError, send, serveFile, inside, readJson });
   const media = mediaRoutes({ app, HttpError, send, jobDetail, readJson });

@@ -116,6 +116,9 @@ function renderHeaderMeta() {
 async function refresh() {
   state = await api('GET', '/api/state');
   renderHeaderMeta();
+  // A page opened (or reloaded) while something runs on the Mac follows it
+  // too: it hears when it ends and shows the result.
+  for (const t of state.tasks) if (t.status === 'running') follow(t.id);
   return state;
 }
 
@@ -1006,7 +1009,10 @@ function activityView(selected) {
 
   return h('div', { class: 'view-enter' },
     h('h1', { text: 'Activity' }),
-    h('p', { class: 'lede', text: 'Live stream of everything started from wbp studio in this session, newest first.' }),
+    h('p', { class: 'lede', text: 'Everything started from wbp studio, newest first. Work goes on when you close this page; a render goes on even when the App restarts.' }),
+    pick?.status === 'interrupted' && h('div', { class: 'box', style: 'margin:12px 0' },
+      h('p', { style: 'margin:0 0 8px', text: `${pick.label} was cut off: ${pick.error ?? 'the App stopped while it ran'}.${pick.action === 'render' || pick.action === 'produce' ? ' A render picks up from the scenes it had finished.' : ''}` }),
+      pick.params?.action && h('button', { class: 'primary', onclick: (e) => act(pick.params.action, pick.params, e.currentTarget) }, 'Run again')),
     tasks.length
       ? h('div', { class: 'tasks' },
           h('ul', { class: 'task-list' }, tasks.map((t) =>

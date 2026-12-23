@@ -1038,6 +1038,7 @@ video { width: 100%; display: block; }
 .state.running { background: var(--blue-wash); color: var(--blue); }
 .state.done { background: var(--green-wash); color: var(--green); }
 .state.failed { background: var(--red-wash); color: var(--red); }
+.state.interrupted { background: var(--amber-wash, #fdf3dc); color: var(--amber, #9a6700); }
 
 .console-wrap {
   border-radius: var(--radius-card);

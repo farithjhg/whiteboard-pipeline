@@ -27,8 +27,87 @@ export function renderCommand(cfg, id, { redraw = false, improve = null, note = 
   return process.platform === 'darwin' && fs.existsSync('/usr/bin/caffeinate') ? ['/usr/bin/caffeinate', ['-i', python, '-u', ...args]] : [python, ['-u', ...args]];
 }
 
-// Runs render.py. With append, its output goes there line by line (wbp ui),
-// with the models' steps for the activity panel; without, to the terminal.
+// Runs render.py. With append (wbp ui), it runs on its own, apart from the
+// App: its output goes to output/<id>/local/render.log, read from there line
+// by line, and render.lock says which process it is. Closing or restarting
+// the App does not stop it; the App, started again, follows it from the log
+// (followRender). Without append, its output goes to the terminal.
+export const renderFiles = (cfg, id) => {
+  const dir = path.join(cfg.paths.output, id, 'local');
+  return { dir, log: path.join(dir, 'render.log'), lock: path.join(dir, 'render.lock'), exit: path.join(dir, 'render.exit') };
+};
+
+export const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+};
+
+// The render of this job still running on its own, or null.
+export function liveRender(cfg, id) {
+  const f = renderFiles(cfg, id);
+  let lock;
+  try {
+    lock = JSON.parse(fs.readFileSync(f.lock, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (Number.isInteger(lock.pid) && alive(lock.pid)) return lock;
+  fs.rmSync(f.lock, { force: true });
+  return null;
+}
+
+// Every render running on its own in this channel: [{id, pid, startedAt}].
+export function liveRenders(cfg) {
+  if (!fs.existsSync(cfg.paths.output)) return [];
+  return fs.readdirSync(cfg.paths.output).flatMap((id) => {
+    const lock = fs.existsSync(renderFiles(cfg, id).lock) ? liveRender(cfg, id) : null;
+    return lock ? [{ id, ...lock }] : [];
+  });
+}
+
+// Reads what the log gains, from `from` on, into append, until stop() says so.
+function tail(file, append, from = 0) {
+  let pos = from;
+  const read = () => {
+    let fd;
+    try {
+      fd = fs.openSync(file, 'r');
+    } catch {
+      return;
+    }
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size < pos) pos = 0;
+      while (pos < size) {
+        const buf = Buffer.alloc(Math.min(1 << 20, size - pos));
+        const n = fs.readSync(fd, buf, 0, buf.length, pos);
+        if (!n) break;
+        pos += n;
+        append(buf.subarray(0, n).toString());
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  const timer = setInterval(read, 500);
+  return () => {
+    clearInterval(timer);
+    read();
+  };
+}
+
+const exitCode = (f) => {
+  try {
+    return Number(fs.readFileSync(f.exit, 'utf8').trim());
+  } catch {
+    return null;
+  }
+};
+
 export function runRender(cfg, id, { append, task = {}, spawnImpl, ...opts } = {}) {
   const python = expandHome(cfg.render.python);
   if (!fs.existsSync(python)) throw new Error(`No Python at ${python}. Create it (docs/mac-mini-local.md, step 6) or set render.python in wbp.config.json.`);
@@ -38,14 +117,71 @@ export function runRender(cfg, id, { append, task = {}, spawnImpl, ...opts } = {
   // ffmpeg from Homebrew, even when the UI was started from a bare shell.
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
   (append ?? console.log)(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.clone ? ` --tts clone --ref-audio ${cfg.render.clone.refAudio}` : cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
+  if (!append) {
+    return new Promise((resolve, reject) => {
+      const child = (spawnImpl ?? spawn)(cmd, args, { cwd: cfg.paths.root, env, stdio: 'inherit' });
+      child.on('error', reject);
+      child.on('close', (code, signal) => (code === 0 ? resolve() : reject(new Error(signal ? `Render stopped (${signal})` : `render.py exited with code ${code}`))));
+    });
+  }
+  const f = renderFiles(cfg, id);
+  const other = liveRender(cfg, id);
+  if (other) throw new Error(`${id} is already rendering (process ${other.pid}, started ${new Date(other.startedAt).toLocaleString()})`);
+  fs.mkdirSync(f.dir, { recursive: true });
+  fs.writeFileSync(f.log, '');
+  fs.rmSync(f.exit, { force: true });
+  // sh writes render.py's exit code when it ends, so an App started later
+  // still learns how it went.
+  env.WBP_RENDER_LOG = f.log;
+  env.WBP_RENDER_EXIT = f.exit;
+  const script = '"$@" >>"$WBP_RENDER_LOG" 2>&1; code=$?; echo $code >"$WBP_RENDER_EXIT"; exit $code';
   return new Promise((resolve, reject) => {
-    const child = (spawnImpl ?? spawn)(cmd, args, { cwd: cfg.paths.root, env, stdio: append ? 'pipe' : 'inherit' });
-    task.kill = () => child.kill('SIGINT');
-    if (append) {
-      child.stdout.on('data', (b) => append(b.toString()));
-      child.stderr.on('data', (b) => append(b.toString()));
-    }
-    child.on('error', reject);
-    child.on('close', (code, signal) => (code === 0 ? resolve() : reject(new Error(signal ? `Render stopped (${signal})` : `render.py exited with code ${code}`))));
+    const child = (spawnImpl ?? spawn)('/bin/sh', ['-c', script, 'sh', cmd, ...args], { cwd: cfg.paths.root, env, stdio: 'ignore', detached: true });
+    child.unref?.();
+    if (child.pid) fs.writeFileSync(f.lock, JSON.stringify({ pid: child.pid, startedAt: Date.now(), task: task.id ?? null }));
+    // A whole process group: sh, caffeinate and python.
+    task.kill = () => {
+      try {
+        process.kill(-child.pid, 'SIGINT');
+      } catch {
+        child.kill?.('SIGINT');
+      }
+    };
+    const stop = tail(f.log, append);
+    // (A test's fake process writes here instead of the log.)
+    child.stdout?.on('data', (b) => append(b.toString()));
+    child.stderr?.on('data', (b) => append(b.toString()));
+    child.on('error', (err) => {
+      stop();
+      fs.rmSync(f.lock, { force: true });
+      reject(err);
+    });
+    child.on('close', (code, signal) => {
+      stop();
+      fs.rmSync(f.lock, { force: true });
+      code === 0 ? resolve() : reject(new Error(signal ? `Render stopped (${signal})` : `render.py exited with code ${code}`));
+    });
+  });
+}
+
+// Follows a render that was running on its own when the App started: shows
+// its log so far, then what it adds, until it ends.
+export function followRender(cfg, id, { append, task = {}, pid }) {
+  const f = renderFiles(cfg, id);
+  task.kill = () => {
+    try {
+      process.kill(-pid, 'SIGINT');
+    } catch { /* gone already */ }
+  };
+  return new Promise((resolve, reject) => {
+    const stop = tail(f.log, append);
+    const timer = setInterval(() => {
+      if (alive(pid)) return;
+      clearInterval(timer);
+      stop();
+      fs.rmSync(f.lock, { force: true });
+      const code = exitCode(f);
+      code === 0 ? resolve() : reject(new Error(code == null ? 'The render ended without saying how' : `render.py exited with code ${code}`));
+    }, 2000);
   });
 }
