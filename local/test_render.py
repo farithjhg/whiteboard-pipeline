@@ -483,6 +483,78 @@ class SpokenSpanish(unittest.TestCase):
             self.assertAlmostEqual(lufs, -23, delta=1.5)
             with wave.open(str(out)) as w:
                 self.assertEqual((w.getframerate(), w.getnchannels()), (24000, 1))
+            self.t.level(src, out, -23, rate=48000)
+            with wave.open(str(out)) as w:
+                self.assertEqual((w.getframerate(), w.getnchannels()), (48000, 1), "VoxCPM2's 48 kHz is kept")
+
+    def test_de_esser_stays_at_6_khz_at_any_rate(self):
+        """ffmpeg's deesser f is a fraction of half the sample rate."""
+        self.assertIn("deesser=i=0.35:m=0.5:f=0.5,", self.t.master_chain(24000))
+        self.assertIn("deesser=i=0.35:m=0.5:f=0.25,", self.t.master_chain(48000))
+
+
+class VoxcpmArgs(unittest.TestCase):
+    """tts_clone.voxcpm_args: how the reference is handed to VoxCPM2."""
+
+    def setUp(self):
+        import tts_clone
+        self.t = tts_clone
+        self.job = {"ref_audio": "/v/maria.wav", "ref_text": "Ajá, compadre."}
+
+    def test_hifi_by_default_continues_and_clones_the_same_recording(self):
+        kw = self.t.voxcpm_args(self.job)
+        self.assertEqual((kw["prompt_audio"], kw["prompt_text"], kw["ref_audio"]), ("/v/maria.wav", "Ajá, compadre.", "/v/maria.wav"))
+        self.assertEqual(kw["inference_timesteps"], 16)
+        self.assertEqual(kw["cfg_value"], 2.0)
+        self.assertNotIn("instruct", kw)
+
+    def test_continue_mode_steps_and_style(self):
+        kw = self.t.voxcpm_args({**self.job, "mode": "continue", "steps": 99, "cfg": 1.6}, "pausado")
+        self.assertNotIn("ref_audio", kw)
+        self.assertEqual(kw["inference_timesteps"], 30, "kept within 4-30")
+        self.assertEqual(kw["cfg_value"], 1.6)
+        self.assertEqual(kw["instruct"], "pausado")
+
+    def test_bf16_models_by_default(self):
+        self.assertTrue(all(m.endswith("-bf16") for m in self.t.MODELS.values()))
+
+
+class VoiceClean(unittest.TestCase):
+    """voice_prep.clean: the reference with the room noise taken out."""
+
+    def test_same_length_as_the_recording(self):
+        import numpy as np
+        import voice_prep
+
+        class Cleaner:
+            def __init__(self, n):
+                self.n = n
+
+            def enhance(self, audio):
+                return np.ones(len(audio) + self.n) * 0.5  # MossFormer2 can return a little more, or less
+
+        audio = np.zeros(48000, dtype=np.float32)
+        for n in (7, -7):
+            out = voice_prep.clean(audio, Cleaner(n))
+            self.assertEqual((len(out), out.dtype), (48000, np.float32))
+
+
+class VoiceAB(unittest.TestCase):
+    """voice_ab: the settings tried, one change at a time."""
+
+    def test_every_setting_has_a_reference_and_a_number(self):
+        import voice_ab
+        self.assertEqual([int(v[0].split("-")[0]) for v in voice_ab.VARIANTS], list(range(1, 9)))
+        self.assertTrue(all(v[2] in voice_ab.REFS for v in voice_ab.VARIANTS))
+        before = [v for v in voice_ab.VARIANTS if v[0].startswith(("1-", "2-"))]
+        self.assertTrue(all(v[3]["model"].endswith("-8bit") for v in before), "the 'before' clips use the old models")
+
+    def test_page_escapes_and_lists_every_clip(self):
+        import voice_ab
+        page = voice_ab.page([{"file": "1-a.wav", "what": "<b>", "note": "1 s"}], "Ajá & compadre")
+        self.assertIn('src="1-a.wav"', page)
+        self.assertIn("&lt;b&gt;", page)
+        self.assertIn("Ajá &amp; compadre", page)
 
 
 class ScenePrompt(unittest.TestCase):
@@ -619,7 +691,8 @@ class CloneVoices(unittest.TestCase):
             ref = tmp / "ref.wav"
             ref.write_bytes(b"RIFF")
             (tmp / "ref.txt").write_text("Soy de Pivijay.\n")
-            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", tts_engine="voxcpm2", tts_takes=2, ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es")
+            a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", tts_engine="voxcpm2", tts_takes=2, ref_audio=str(ref), ref_text=str(tmp / "ref.txt"), lang="es",
+                                          tts_mode="hifi", tts_steps=None, tts_master=False)
             real = render.CLONE_HELPER
             render.CLONE_HELPER = fake
             try:
@@ -632,7 +705,26 @@ class CloneVoices(unittest.TestCase):
             self.assertEqual(job["lang"], "es")
             self.assertEqual(job["engine"], "voxcpm2")
             self.assertEqual(job["takes"], 2)
+            self.assertEqual((job["mode"], job["steps"], job["master"]), ("hifi", None, False))
             self.assertTrue((tmp / "scene_02.wav").exists())
+
+    def test_render_defaults_to_voxcpm2_hifi(self):
+        """The options render.main parses when none are given."""
+        ap_defaults = {}
+        real = render.argparse.ArgumentParser.parse_args
+
+        def grab(parser, argv=None, namespace=None):
+            ns = real(parser, argv, namespace)
+            ap_defaults.update(vars(ns))
+            raise SystemExit(0)
+
+        render.argparse.ArgumentParser.parse_args = grab
+        try:
+            with self.assertRaises(SystemExit):
+                render.main(["output/x"])
+        finally:
+            render.argparse.ArgumentParser.parse_args = real
+        self.assertEqual((ap_defaults["tts_engine"], ap_defaults["tts_mode"], ap_defaults["tts_master"]), ("voxcpm2", "hifi", True))
 
     def test_missing_reference_is_explained(self):
         a = render.argparse.Namespace(tts_python=sys.executable, tts_model="m", ref_audio="/no/such.wav", ref_text="x", lang="es")

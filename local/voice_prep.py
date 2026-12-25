@@ -4,16 +4,22 @@
 Runs in the TTS Python (~/wbp-tts). wbp ui calls it after a recording is made
 in the browser or a file from a phone is uploaded:
 
-    python local/voice_prep.py IN OUT.wav [--lang es] [--max-seconds 14]
+    python local/voice_prep.py IN OUT.wav [--lang es] [--max-seconds 14] [--no-clean]
 
-1. ffmpeg: any format (webm, m4a, mp3, ogg, wav) to 24 kHz mono, with a
-   low-cut filter and loudness levelled to -18 LUFS.
+1. ffmpeg: any format (webm, m4a, mp3, ogg, wav) to 48 kHz mono, with a
+   low-cut filter and loudness levelled to -18 LUFS. 48 kHz keeps what the
+   microphone caught; each model resamples it to the rate it reads.
 2. Whisper with word timings.
-3. Keeps one 6-14 s stretch of speech, ending where a sentence ends or at
-   the longest pause, because Qwen3-TTS clones best from a short clean reference whose
-   words are known exactly.
-4. Writes OUT.wav (padded with silence, faded at both ends) and prints one
-   JSON line: {"out", "seconds", "text", "full_text", "start", "end"}.
+3. Keeps one stretch of speech (6-14 s by default; wbp ui asks for up to 25 s
+   for VoxCPM2, whose authors suggest 5-30 s), ending where a sentence ends or
+   at the longest pause, because the models clone best from a clean reference
+   whose words are known exactly.
+4. Cleans that stretch with MossFormer2 SE 48K (Apache 2.0, in mlx-audio):
+   room noise and some echo out, so they are not cloned with the voice.
+   --no-clean skips it, for a recording that is already clean or that the
+   cleaner changes too much.
+5. Writes OUT.wav (padded with silence, faded at both ends) and prints one
+   JSON line: {"out", "seconds", "text", "full_text", "start", "end", "cleaned"}.
 """
 from __future__ import annotations
 
@@ -26,6 +32,8 @@ import tempfile
 from pathlib import Path
 
 WHISPER = "mlx-community/whisper-large-v3-turbo"
+CLEANER = "starkdmi/MossFormer2_SE_48K_MLX"
+RATE = 48_000  # MossFormer2 SE 48K reads 48 kHz
 SENTENCE_END = (".", "?", "!", "…")
 
 
@@ -58,12 +66,27 @@ def pick_window(words: list[dict], max_s: float = 14.0, min_s: float = 6.0) -> t
     return 0, last + 1
 
 
+def clean(audio, model=None):
+    """audio (float32, mono, 48 kHz) with background noise taken out by
+    MossFormer2. Same length; the level is set again afterwards."""
+    import numpy as np
+    if model is None:
+        from mlx_audio.sts.models.mossformer2_se import MossFormer2SEModel
+        model = MossFormer2SEModel.from_pretrained(CLEANER)
+    out = np.asarray(model.enhance(np.asarray(audio, dtype=np.float32)), dtype=np.float32).reshape(-1)
+    out = out[: len(audio)]
+    if len(out) < len(audio):
+        out = np.concatenate([out, np.zeros(len(audio) - len(out), dtype=np.float32)])
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("src", type=Path)
     ap.add_argument("out", type=Path)
     ap.add_argument("--lang", default="es")
     ap.add_argument("--max-seconds", type=float, default=14.0)
+    ap.add_argument("--no-clean", dest="clean", action="store_false", help="keep the room noise (skip MossFormer2)")
     a = ap.parse_args(argv)
 
     import mlx_whisper
@@ -75,10 +98,10 @@ def main(argv: list[str] | None = None) -> None:
     env = os.environ
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "in.wav"
-        print("Converting to 24 kHz mono...", flush=True)
+        print("Converting to 48 kHz mono...", flush=True)
         r = subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(a.src),
-             "-ac", "1", "-ar", "24000", "-af", "highpass=f=70,loudnorm=I=-18:TP=-2:LRA=11", str(wav)],
+             "-ac", "1", "-ar", str(RATE), "-af", "highpass=f=70,loudnorm=I=-18:TP=-2:LRA=11", str(wav)],
             capture_output=True, text=True, env=env,
         )
         if r.returncode != 0:
@@ -95,6 +118,25 @@ def main(argv: list[str] | None = None) -> None:
         end = words[j - 1]["end"] + 0.25
         audio, sr = sf.read(str(wav), dtype="float32")
         clip = audio[int(start * sr): int(end * sr)]
+        cleaned = False
+        if a.clean:
+            print("Cleaning the recording (MossFormer2; the first time downloads it)...", flush=True)
+            try:
+                clip = clean(clip)
+                cleaned = True
+            except Exception as e:  # an older mlx-audio, or no network for the first download
+                print(f"warning: not cleaned ({type(e).__name__}: {str(e)[:200]}). "
+                      "Update with: uv pip install -U mlx-audio", flush=True)
+        if cleaned:
+            # Noise out means a quieter clip: level it again.
+            raw, lev = Path(tmp) / "clip.wav", Path(tmp) / "clip_level.wav"
+            sf.write(str(raw), clip, sr, subtype="FLOAT")
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(raw),
+                                "-af", "loudnorm=I=-18:TP=-2:LRA=11", "-ar", str(sr), "-ac", "1", str(lev)],
+                               capture_output=True, text=True, env=env)
+            if r.returncode != 0:
+                raise SystemExit(f"ffmpeg could not level the cleaned clip: {r.stderr.strip()[-400:]}")
+            clip, _ = sf.read(str(lev), dtype="float32")
         fade = int(0.015 * sr)
         if len(clip) > 2 * fade:
             ramp = np.linspace(0.0, 1.0, fade, dtype=clip.dtype)
@@ -107,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     text = " ".join(w["word"].strip() for w in words[i:j]).strip()
     full = " ".join(w["word"].strip() for w in words).strip()
     print(json.dumps({"out": str(a.out), "seconds": round(len(clip) / sr, 2), "text": text, "full_text": full,
-                      "start": round(start, 2), "end": round(end, 2)}, ensure_ascii=False), flush=True)
+                      "start": round(start, 2), "end": round(end, 2), "cleaned": cleaned}, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

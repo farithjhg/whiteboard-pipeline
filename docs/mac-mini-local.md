@@ -265,25 +265,31 @@ For the page, set the voice and the Python in `wbp.config.json` rather than on t
 
 Phonon's commercial-use voice speaks only English: `phonon:40m-es` and the other language tags are CC BY-NC. For any other language, `local/render.py --tts clone` narrates in the voice of a short recording, through `mlx-audio`, with one of two models, both Apache 2.0:
 
-- **VoxCPM2** (`"engine": "voxcpm2"`) continues the recording, so it keeps more of the speaker's accent and rhythm. Use this one for a regional accent.
-- **Qwen3-TTS 1.7B** (`"engine": "qwen3"`, the default) copies the voice's sound, but the accent drifts towards a neutral one. Record your own voice, or someone else's with their clear permission.
+- **VoxCPM2** (`"engine": "voxcpm2"`, the default) continues the recording, so it keeps more of the speaker's accent and rhythm. Use this one for a regional accent.
+- **Qwen3-TTS 1.7B** (`"engine": "qwen3"`) copies the voice's sound, but the accent drifts towards a neutral one.
+
+Record your own voice, or someone else's with their clear permission.
+
+Both run in bf16, the full-precision weights. The 8-bit ports used before lose some of the voice, and with 48 GB there is room for bf16.
 
 Install it in its own Python, so it can't clash with mflux:
 
 ```bash
 uv venv ~/wbp-tts -p 3.12
 source ~/wbp-tts/bin/activate
-uv pip install mlx-audio mlx-whisper soundfile
+uv pip install -U mlx-audio mlx-whisper soundfile
 ```
 
-The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 20 seconds that end on a full sentence and writes the words down for you to correct. It then plays a test sentence, and **Use for narration** saves the settings below.
+`-U` also updates an existing `~/wbp-tts`. The cleaner and VoxCPM2's Hi-Fi mode below were checked against mlx-audio 0.6.13; an older one renders without cleaning and says so.
 
-By hand: record 15 to 20 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. Then cut it to whole sentences and save exactly what it says next to it:
+The easy way is the **Voice** page in `wbp ui`. Record there, or upload a phone recording. It keeps 6 to 25 seconds that end on a full sentence (14 for Qwen3), takes the room noise out with MossFormer2 (Apache 2.0, part of mlx-audio), and writes the words down for you to correct. It then plays a test sentence, and **Use for narration** saves the settings below. A recording that is already clean, or that sounds less like the person once cleaned, can skip the cleaner: set `"clean": false` in `render.clone` and upload it again.
+
+By hand: record 20 to 25 seconds of the voice reading a paragraph, in a quiet room with no music. A Mac mini has no microphone, so plug one in, or record on a phone and AirDrop it. `voice_prep.py` keeps whole sentences, cleans them and prints what they say; save those words next to it:
 
 ```bash
 cd ~/my-channel && mkdir -p voice
-ffmpeg -i ~/Downloads/recording.m4a -ac 1 -ar 24000 voice/mi_voz_ref.wav
-open -e voice/mi_voz_ref.txt      # type the words spoken in mi_voz_ref.wav, exactly
+~/wbp-tts/bin/python ~/whiteboard-pipeline/local/voice_prep.py ~/Downloads/recording.m4a voice/mi_voz_ref.wav --lang es --max-seconds 25
+open -e voice/mi_voz_ref.txt      # paste the "text" it printed, and correct it to the exact words
 ```
 
 Then tell `wbp.config.json` to use it, and set the script language:
@@ -295,14 +301,29 @@ Then tell `wbp.config.json` to use it, and set the script language:
 
 `wbp ui` picks that up. By hand it's `python local/render.py output/<id> --tts clone --tts-engine voxcpm2 --tts-takes 2 --ref-audio voice/mi_voz_ref.wav --ref-text voice/mi_voz_ref.txt --lang es`.
 
-The first run downloads the voice model (about 2 to 3 GB) and Whisper (about 1.6 GB). `local/tts_clone.py` checks every clip with Whisper:
+The first run downloads the voice model (the bf16 weights are about twice the size of the old 8-bit ones) and Whisper (about 1.6 GB). How VoxCPM2 is used:
+
+- **Hi-Fi mode** (`"mode": "hifi"`, the default): the recording is both continued, with its words, and given as the voice to clone. VoxCPM2's authors say this keeps the voice closest. `"mode": "continue"` only continues it, as before.
+- **Steps** (`"steps"`, 4 to 30, default 16; VoxCPM2's own default is 10): more steps give more detail and take longer.
+- **48 kHz:** VoxCPM2's narration is written at 48 kHz, not cut down to 24. Every scene of the video is joined at 48 kHz, so it can sit next to Phonon or your own recording.
+
+`local/tts_clone.py` checks every clip with Whisper:
 
 - **`takes`:** with `"takes": 2`, a scene is spoken up to twice, and the take whose words Whisper hears best is kept. That catches a mangled name.
 - **Repeated reference:** Qwen3-TTS often says the recording's last words again before the new text. That part is cut.
 - **Exclamations:** `¡…!` is spoken as a plain sentence, because both models shout it.
 - **Volume:** every scene is levelled to -23 LUFS.
 
-On an M5 Pro, VoxCPM2 narrates a 12-second scene in about 5 seconds.
+On an M5 Pro, VoxCPM2 8-bit at 10 steps narrated a 12-second scene in about 5 seconds. bf16 at 16 steps is slower; it has not been timed yet.
+
+**Compare settings by ear.** `local/voice_ab.py` says the same sentence with the same seed in eight settings, each adding one change: the old Qwen3 and VoxCPM2 8-bit, then bf16, Hi-Fi, the cleaned 25 s reference, 16 steps at 48 kHz (the new default), the new default without the polish, and Qwen3 bf16. Run it from the channel folder on the recording as it arrived:
+
+```bash
+~/wbp-tts/bin/python ~/whiteboard-pipeline/local/voice_ab.py voice/originales/maria.m4a --lang es
+open voice/ab-maria/index.html
+```
+
+`--only 1,6,7` runs some of them, and `--text "..."` says another sentence. Listen with headphones for the voice (does it sound like the person?), the accent, and noise or a robotic edge. To keep an older setting, put it in `render.clone`, for example `"model": "mlx-community/VoxCPM2-8bit", "mode": "continue", "steps": 10`.
 
 **Opening with the song.** A script about a song can start with its first lines, recited, not sung. Fill in the `## Opening` section (research's "untold" mode adds it with the song's name):
 
@@ -337,7 +358,7 @@ On the video page, **Characters** shows the cast: change a description and the s
 - **Delivery hint** (VoxCPM2 only, `render.clone.style`): sent as `(hint)text`. With the same seed, the hints tried made the narration about 23% faster (3.0 to 3.65 words a second) with the words still right. Leave it empty to sound like your recording.
 - **Names.** "How to say names" writes `voice/pronunciation.json` (Wilfran → Uílfran). Spanish numbers, dates, percentages and common abbreviations are read out in words on their own ("1997" → "mil novecientos noventa y siete", "1 canción" → "una canción").
 
-Every clip is also mastered before levelling: high-pass at 75 Hz, a little less 300 Hz boxiness, a light de-esser, gentle compression, and a peak limit.
+Every clip is also polished before levelling: high-pass at 75 Hz, a little less 300 Hz boxiness, a light de-esser at about 6 kHz, gentle compression, and a peak limit. If it dulls the voice, untick **Polish every clip** on the Voice page (`"master": false`, `render.py --no-tts-master`): clips are then only levelled.
 
 **Your own files.** On an approved video's page in `wbp ui` you can add three things. Render again afterwards to use them:
 

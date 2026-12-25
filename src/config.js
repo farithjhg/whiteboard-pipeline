@@ -109,8 +109,11 @@ export const DEFAULTS = {
     // "A voice in another language"; or the Voice page in wbp ui):
     // { "refAudio": "voice/mi_voz.wav", "refText": "voice/mi_voz.txt", "lang": "es",
     //   "engine": "voxcpm2", "takes": 2 }
-    // engine: "voxcpm2" keeps more of the speaker's accent; "qwen3" (default)
+    // engine: "voxcpm2" (default) keeps more of the speaker's accent; "qwen3"
     // clones the timbre only. takes: tries per scene; Whisper picks the best.
+    // mode: "hifi" (default) or "continue" (VoxCPM2). steps: 4-30 (16).
+    // master: false skips the EQ and compressor. clean: false keeps the room
+    // noise in new recordings (the Voice page).
     clone: null,
     // local engine: "sketch" (black marker line art) or "color" (ink outlines
     // with flat marker colour, the editorial-marker look).
