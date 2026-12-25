@@ -150,6 +150,11 @@ test('a cloned voice in config becomes render.py --tts clone arguments', async (
   const kept = renderCommand(cfg, 'v1')[1];
   const k = kept.indexOf('--tts-seed');
   assert.deepEqual(kept.slice(k, k + 4), ['--tts-seed', '77', '--tts-style', 'con energía']);
+  assert.ok(!kept.includes('--tts-mode') && !kept.includes('--tts-steps') && !kept.includes('--no-tts-master'), 'defaults are left to render.py');
+  cfg.render.clone = { ...cfg.render.clone, mode: 'continue', steps: 24, master: false };
+  const tuned = renderCommand(cfg, 'v1')[1];
+  const m = tuned.indexOf('--tts-mode');
+  assert.deepEqual(tuned.slice(m, m + 5), ['--tts-mode', 'continue', '--tts-steps', '24', '--no-tts-master']);
   cfg.render.look = 'color';
   cfg.render.motifs = ['button accordion: round buttons'];
   const looks = renderCommand(cfg, 'v1')[1];
@@ -273,7 +278,7 @@ test('voice: an uploaded recording becomes a reference, a test, and the narratio
     assert.equal(t.status, 'done', t.error);
     const voiceDir = path.join(s.cfg.paths.root, 'voice');
     assert.equal(fs.readFileSync(path.join(voiceDir, 'originales', 'mi-voz.m4a')).length, 5000);
-    assert.deepEqual(calls[0].args.slice(1), [path.join(voiceDir, 'originales', 'mi-voz.m4a'), path.join(voiceDir, 'mi-voz.wav'), '--lang', 'es', '--max-seconds', '20']);
+    assert.deepEqual(calls[0].args.slice(1), [path.join(voiceDir, 'originales', 'mi-voz.m4a'), path.join(voiceDir, 'mi-voz.wav'), '--lang', 'es', '--max-seconds', '25']);
     assert.equal(calls[0].cmd, process.execPath);
     assert.equal(fs.readFileSync(path.join(voiceDir, 'mi-voz.txt'), 'utf8'), 'Ajá, compadre.\n');
 
@@ -532,6 +537,19 @@ test('voice: keep the seed of a test take, a delivery hint, and how to say names
     v = (await s.call('PUT', '/api/voice/settings', { seed: null, style: '' })).json;
     assert.equal(v.seed, null);
     assert.equal(v.style, null);
+
+    assert.equal(v.master, true, 'clips are polished by default');
+    v = (await s.call('PUT', '/api/voice/settings', { master: false })).json;
+    assert.equal(v.master, false);
+    assert.equal(JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8')).render.clone.master, false);
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola' });
+    await s.waitTask(r.json.id);
+    const tested = JSON.parse(calls.at(-1).stdin());
+    assert.deepEqual([tested.master, tested.mode, tested.steps], [false, 'hifi', null], 'a test is told what the render will do');
+    assert.equal((await s.call('PUT', '/api/voice/settings', { master: 'no' })).status, 400);
+    v = (await s.call('PUT', '/api/voice/settings', { master: true })).json;
+    assert.equal(v.master, true);
+    assert.ok(!('master' in JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8')).render.clone), 'the default is not written');
 
     v = (await s.call('PUT', '/api/voice/pronunciations', { words: [{ word: 'Wilfran', say: 'Uílfran' }, { word: '', say: 'x' }] })).json;
     assert.deepEqual(v.pronunciations, { Wilfran: 'Uílfran' });

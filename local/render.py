@@ -445,7 +445,9 @@ def paced_render_video(scenes: list[tuple[Path, Path]], out: Path, quality: str 
             silent = os.path.join(tmp, f"v{i:03d}.mp4")
             animator.render_to_file(arr, draw, dur, silent, **settings)
             seg = os.path.join(tmp, f"s{i:03d}.mp4")
-            subprocess.run(["ffmpeg", "-y", "-i", silent, "-i", str(wav), "-c:v", "copy", "-c:a", "aac", seg],
+            # One rate for every segment: the joins copy the audio as it is, and
+            # a cloned voice (48 kHz) can sit next to Phonon or a recording.
+            subprocess.run(["ffmpeg", "-y", "-i", silent, "-i", str(wav), "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "1", seg],
                            check=True, capture_output=True, env=env)
             segments.append(seg)
             durations.append(dur)
@@ -883,14 +885,15 @@ def clone_voices(a, items: list[tuple[int, str, Path]]) -> None:
         raise SystemExit("--tts clone needs --ref-text: what --ref-audio says, word for word")
     ref_text = Path(a.ref_text).read_text().strip() if a.ref_text.endswith(".txt") and Path(a.ref_text).exists() else a.ref_text
     job = {
-        "engine": getattr(a, "tts_engine", "qwen3"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
+        "engine": getattr(a, "tts_engine", "voxcpm2"), "model": a.tts_model, "takes": getattr(a, "tts_takes", 1),
         "seed": getattr(a, "tts_seed", None), "style": getattr(a, "tts_style", None),
+        "mode": getattr(a, "tts_mode", "hifi"), "steps": getattr(a, "tts_steps", None), "master": getattr(a, "tts_master", True),
         "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
         "items": [{"text": text, "out": str(wav.resolve())} for _, text, wav in items],
     }
     names = {str(wav.resolve()): n for n, _, wav in items}
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
-    print(f"Narrating {len(items)} scenes in the cloned voice ({getattr(a, 'tts_engine', 'qwen3')}, {a.tts_model or 'default model'})...")
+    print(f"Narrating {len(items)} scenes in the cloned voice ({getattr(a, 'tts_engine', 'voxcpm2')}, {a.tts_model or 'default model'})...")
     proc = subprocess.Popen([str(python), str(CLONE_HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     proc.stdin.write(json.dumps(job))
     proc.stdin.close()
@@ -916,14 +919,17 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--model", default="gemma4:31b", help="Ollama model for drawing prompts and checks (needs image input)")
     ap.add_argument("--voice-model", default="phonon")
     ap.add_argument("--voice", default=None, help="a voice from `ollama show phonon`, e.g. Hugh; default: the model's own")
-    ap.add_argument("--tts", default="phonon", choices=["phonon", "clone"], help="clone: speak in the voice of --ref-audio (Qwen3-TTS, any language)")
+    ap.add_argument("--tts", default="phonon", choices=["phonon", "clone"], help="clone: speak in the voice of --ref-audio (VoxCPM2 or Qwen3-TTS, any language)")
     ap.add_argument("--tts-python", default="~/wbp-tts/bin/python", help="--tts clone: the Python that has mlx-audio")
-    ap.add_argument("--tts-engine", default="qwen3", choices=["qwen3", "voxcpm2"], help="--tts clone: voxcpm2 keeps more of the speaker's accent")
+    ap.add_argument("--tts-engine", default="voxcpm2", choices=["voxcpm2", "qwen3"], help="--tts clone: voxcpm2 keeps more of the speaker's accent; qwen3 the timbre only")
+    ap.add_argument("--tts-mode", default="hifi", choices=["hifi", "continue"], help="--tts clone, voxcpm2: hifi also gives the recording as the voice to clone (closest voice); continue only continues it")
+    ap.add_argument("--tts-steps", type=int, default=None, help="--tts clone, voxcpm2: diffusion steps, 4-30 (default 16)")
+    ap.add_argument("--no-tts-master", dest="tts_master", action="store_false", help="--tts clone: level each clip but skip the EQ, de-esser and compressor")
     ap.add_argument("--tts-model", default=None, help="--tts clone: model repo; default depends on --tts-engine")
     ap.add_argument("--tts-takes", type=int, default=1, help="--tts clone: takes per scene; the one Whisper understands best is kept")
     ap.add_argument("--tts-seed", type=int, default=None, help="--tts clone: the same seed for every scene keeps the voice steady (wbp ui, Voice page)")
     ap.add_argument("--tts-style", default=None, help="--tts clone, voxcpm2: a delivery hint, such as \"con energía, contando una historia\"")
-    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-20 s of clean speech in the voice to use")
+    ap.add_argument("--ref-audio", default=None, help="--tts clone: 5-25 s of clean speech in the voice to use")
     ap.add_argument("--ref-text", default=None, help="--tts clone: what --ref-audio says, or a .txt file with it")
     ap.add_argument("--lang", default="en", help="--tts clone: narration language code, e.g. es")
     ap.add_argument("--scene-words", type=int, default=30, help="narration words per scene (30 is about 12 s)")

@@ -8,20 +8,21 @@ wbp ui call it with a JSON job on stdin, so the model loads once:
     {"engine": "voxcpm2", "model": "...", "ref_audio": "voice/x.wav",
      "ref_text": "...", "lang": "es", "takes": 2, "loudness": -23,
      "pad_seconds": 0.35, "seed": 1234, "style": "con energía", "master": true,
-     "say": {"Oñate": "Oñáte"},
+     "mode": "hifi", "steps": 16, "rate": 48000, "say": {"Oñate": "Oñáte"},
      "items": [{"text": "...", "out": "output/<id>/local/scene_01.wav"}, ...]}
 
-Engines:
-  voxcpm2 (VoxCPM2, Apache 2.0): continues the reference recording, so it
-      keeps more of the speaker's accent and rhythm. 48 kHz.
+Engines (both bf16 by default: the 8-bit ports lose some of the voice):
+  voxcpm2 (VoxCPM2, Apache 2.0, the default): continues the reference
+      recording, so it keeps more of the speaker's accent and rhythm. 48 kHz.
   qwen3 (Qwen3-TTS Base, Apache 2.0): clones the timbre; the accent drifts to
       a neutral one. It sometimes says the reference's last words again
-      before the new text; that part is cut.
+      before the new text; that part is cut. 24 kHz.
 
 Every take is checked with Whisper. With "takes" > 1 the take whose words
 match the text best is kept, so a mispronounced name is less likely. "!" and
 "¡" are read as shouting, so they are spoken as plain sentences. The kept clip
-is levelled to "loudness" LUFS and written as 24 kHz mono 16-bit.
+is levelled to "loudness" LUFS and written as mono 16-bit at the model's own
+rate (48 kHz for VoxCPM2), or at "rate".
 
   seed    take k of every scene starts from seed + k, so the voice stays the
           same from scene to scene and a re-render sounds the same. Without
@@ -32,6 +33,11 @@ is levelled to "loudness" LUFS and written as 24 kHz mono 16-bit.
   master  (default on) high-pass, a little less mud and hiss, gentle
           compression and a peak limit, before levelling.
   style   VoxCPM2 only: a delivery hint, sent as "(style)text".
+  mode    VoxCPM2 only. "hifi" (default): the recording is both continued and
+          given as the voice to clone, which VoxCPM2's authors say keeps the
+          voice closest. "continue": continued only, as before.
+  steps   VoxCPM2 only: diffusion steps, 4-30 (default 16; the model's own
+          default is 10). More is slower and has more detail.
 """
 from __future__ import annotations
 
@@ -47,9 +53,11 @@ from pathlib import Path
 
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 MODELS = {
-    "voxcpm2": "mlx-community/VoxCPM2-8bit",
-    "qwen3": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-8bit",
+    "voxcpm2": "mlx-community/VoxCPM2-bf16",
+    "qwen3": "mlx-community/Qwen3-TTS-12Hz-1.7B-Base-bf16",
 }
+VOXCPM_MODES = ("hifi", "continue")
+VOXCPM_STEPS = 16
 # Qwen3 only knows language names; anything else silently means "auto".
 QWEN_LANG = {"es": "spanish", "en": "english", "pt": "portuguese", "fr": "french", "it": "italian", "de": "german"}
 
@@ -196,22 +204,41 @@ def find_start(words: list[dict], target: str, look: int = 3) -> float | None:
     return words[best]["start"]
 
 
-# High-pass (rumble), a little less boxiness and hiss, a gentle compressor so
-# soft words aren't lost, then levelling and a peak limit.
-MASTER = ("highpass=f=75,equalizer=f=300:t=q:w=1.2:g=-2,deesser=i=0.35:m=0.5:f=0.5,"
-          "acompressor=threshold=-21dB:ratio=2.5:attack=8:release=160:makeup=1.5")
+def master_chain(rate: int = 24000) -> str:
+    """High-pass (rumble), a little less boxiness, a light de-esser around
+    6 kHz, a gentle compressor so soft words aren't lost. The de-esser's
+    frequency is a fraction of half the sample rate, so it is worked out from
+    the rate: the same 6 kHz at 24 and at 48 kHz."""
+    f = min(1.0, round(6000 / (rate / 2), 3))
+    return ("highpass=f=75,equalizer=f=300:t=q:w=1.2:g=-2,"
+            f"deesser=i=0.35:m=0.5:f={f},"
+            "acompressor=threshold=-21dB:ratio=2.5:attack=8:release=160:makeup=1.5")
 
 
-def level(src: Path, out: Path, lufs: float | None, master: bool = True) -> None:
-    """24 kHz mono 16-bit, mastered and levelled to lufs (None keeps the volume)."""
-    chain = [MASTER] if master else []
+def level(src: Path, out: Path, lufs: float | None, master: bool = True, rate: int = 24000) -> None:
+    """Mono 16-bit at rate, mastered and levelled to lufs (None keeps the volume)."""
+    chain = [master_chain(rate)] if master else []
     if lufs is not None:
         chain += [f"loudnorm=I={lufs}:TP=-3:LRA=7", "alimiter=limit=0.7:attack=3:release=50:level=false"]
     af = ["-af", ",".join(chain)] if chain else []
     r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), *af,
-                        "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)
+                        "-ar", str(rate), "-ac", "1", "-c:a", "pcm_s16le", str(out)], capture_output=True, text=True)
     if r.returncode != 0:
         raise SystemExit(f"ffmpeg: {r.stderr.strip()[-300:]}")
+
+
+def voxcpm_args(job: dict, style: str = "") -> dict:
+    """VoxCPM2's generate() arguments for a job.
+
+    "hifi" passes the recording twice: as the audio to continue (with its
+    words) and as the voice to clone. "continue" only continues it."""
+    kw = dict(prompt_audio=job["ref_audio"], prompt_text=job["ref_text"], cfg_value=float(job.get("cfg", 2.0)),
+              inference_timesteps=max(4, min(30, int(job.get("steps") or VOXCPM_STEPS))))
+    if (job.get("mode") or "hifi") == "hifi":
+        kw["ref_audio"] = job["ref_audio"]
+    if style:
+        kw["instruct"] = style
+    return kw
 
 
 def main() -> None:
@@ -224,11 +251,15 @@ def main() -> None:
     import soundfile as sf
     from mlx_audio.tts.utils import load_model
 
-    engine = job.get("engine") or "qwen3"
+    engine = job.get("engine") or "voxcpm2"
     if engine not in MODELS:
         raise SystemExit(f"Unknown engine {engine!r}; use one of {', '.join(MODELS)}")
+    mode = job.get("mode") or "hifi"
+    if mode not in VOXCPM_MODES:
+        raise SystemExit(f"Unknown mode {mode!r}; use one of {', '.join(VOXCPM_MODES)}")
     model = load_model(model_path=job.get("model") or MODELS[engine])
     sr = getattr(model, "sample_rate", 24000)
+    rate = int(job.get("rate") or sr)
     lang = job.get("lang", "es")
     takes = max(1, int(job.get("takes", 1)))
     pad = float(job.get("pad_seconds", 0.35))
@@ -243,11 +274,7 @@ def main() -> None:
         mx.random.seed(seed)
         np.random.seed(seed)
         if engine == "voxcpm2":
-            kw = dict(prompt_audio=job["ref_audio"], prompt_text=job["ref_text"], cfg_value=float(job.get("cfg", 2.0)))
-            if style:
-                kw["instruct"] = style
-            if job.get("steps"):
-                kw["inference_timesteps"] = int(job["steps"])
+            kw = voxcpm_args(job, style)
         else:
             kw = dict(ref_audio=job["ref_audio"], ref_text=job["ref_text"], lang_code=QWEN_LANG.get(lang, lang))
         parts = [np.array(r.audio, dtype=np.float32) for r in model.generate(text=text, **kw)]
@@ -284,7 +311,7 @@ def main() -> None:
             raw = Path(tmp) / f"raw{n}.wav"
             sf.write(str(raw), audio, sr)
             out = Path(item["out"])
-            level(raw, out, lufs, master)
+            level(raw, out, lufs, master, rate)
             note = f", take {t + 1}, {score:.0%} of words heard right" if takes > 1 else ""
             note += f", seed {base_seed + t}"
             if cut:

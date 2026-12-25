@@ -1584,6 +1584,10 @@ async function voiceView() {
       ? `Seed ${v.seed} is kept: every scene starts from it, so the voice stays the same through the video.`
       : 'No seed kept yet: each test draws a new one. When a test sounds right, keep its seed.' }),
     v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; tests draw new ones') }, 'Forget the seed')),
+    h('label', { class: 'row' },
+      h('input', { type: 'checkbox', checked: v.master !== false, 'aria-label': 'Polish every clip',
+        onchange: (e) => saveSettings({ master: e.target.checked }, e.target.checked ? 'Clips are polished (EQ, de-esser, compressor)' : 'Clips are only levelled') }),
+      h('span', { text: 'Polish every clip (EQ, de-esser, compressor). Off: only levelled, closer to the raw voice. Test again to hear it.' })),
     h('label', { class: 'label', text: 'How to say names: numbers and dates are already read out in words' }),
     rows,
     h('div', { class: 'row' },
