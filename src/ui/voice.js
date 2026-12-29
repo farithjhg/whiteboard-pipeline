@@ -35,12 +35,16 @@ export function voiceLang(cfg) {
   return /spanish|español|espanol/i.test(cfg.script?.language ?? '') ? 'es' : 'en';
 }
 
+export const cloneEngine = (cfg) => cfg.render.clone?.engine ?? 'voxcpm2';
+
 // What every clone job takes from render.clone (the Voice page sets them).
+// A test then sounds like the render will.
 export function cloneSettings(cfg) {
   const c = cfg.render.clone ?? {};
   return {
-    engine: c.engine ?? 'qwen3', model: c.model ?? null, takes: c.takes ?? 1, lang: voiceLang(cfg),
+    engine: cloneEngine(cfg), model: c.model ?? null, takes: c.takes ?? 1, lang: voiceLang(cfg),
     seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style || null,
+    mode: c.mode ?? 'hifi', steps: Number.isInteger(c.steps) ? c.steps : null, master: c.master !== false,
   };
 }
 
@@ -203,7 +207,7 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
     try { pronunciations = fs.existsSync(pf) ? JSON.parse(fs.readFileSync(pf, 'utf8')) : {}; } catch {}
     const c = cfg.render.clone ?? {};
     return { lang, python: ttsPython(cfg), ready: fs.existsSync(ttsPython(cfg)), active, voices,
-      engine: c.engine ?? 'qwen3', seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style ?? null, pronunciations, paragraph: PARAGRAPHS[lang] ?? PARAGRAPHS.en, testText: TESTS[lang] ?? TESTS.en };
+      engine: cloneEngine(cfg), master: c.master !== false, seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style ?? null, pronunciations, paragraph: PARAGRAPHS[lang] ?? PARAGRAPHS.en, testText: TESTS[lang] ?? TESTS.en };
   }
 
   return async function route(req, res, pathname, url) {
@@ -230,12 +234,15 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       const task = app.tasks.start({ action: 'voice', label: `Prepare voice ${name}` }, async (append, t) => {
         append(`Got ${(body.length / 1024 / 1024).toFixed(1)} MB (${type}), saved as voice/originales/${name}.${ext}`);
         const out = path.join(d, `${name}.wav`);
-        // VoxCPM2 continues the recording and does better with a longer one.
-        const max = cfg.render.clone?.engine === 'voxcpm2' ? '20' : '14';
-        const [r] = await runPython(app, python, [VOICE_PREP, original, out, '--lang', lang, '--max-seconds', max], { append, task: t, cwd: cfg.paths.root });
+        // VoxCPM2 continues the recording and does better with a longer one
+        // (its authors suggest 5-30 s). render.clone.clean: false keeps the
+        // room noise in.
+        const max = cloneEngine(cfg) === 'voxcpm2' ? '25' : '14';
+        const clean = cfg.render.clone?.clean === false ? ['--no-clean'] : [];
+        const [r] = await runPython(app, python, [VOICE_PREP, original, out, '--lang', lang, '--max-seconds', max, ...clean], { append, task: t, cwd: cfg.paths.root });
         if (!r?.text) throw new Error('voice_prep.py gave no transcript');
         fs.writeFileSync(path.join(d, `${name}.txt`), `${r.text}\n`);
-        fs.writeFileSync(path.join(d, `${name}.json`), `${JSON.stringify({ source, original: `originales/${name}.${ext}`, full_text: r.full_text, start: r.start, end: r.end, createdAt: new Date().toISOString() }, null, 2)}\n`);
+        fs.writeFileSync(path.join(d, `${name}.json`), `${JSON.stringify({ source, original: `originales/${name}.${ext}`, full_text: r.full_text, start: r.start, end: r.end, cleaned: r.cleaned ?? null, createdAt: new Date().toISOString() }, null, 2)}\n`);
         append(`Kept ${r.seconds} s: "${r.text}"`);
       });
       task.voice = name;
@@ -282,7 +289,8 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       return send(res, 202, { ...app.tasks.summary(task), voice: name }), true;
     }
 
-    // Seed and delivery hint for every narration: {seed: int|null, style: str|null}
+    // Seed, delivery hint and polish for every narration:
+    // {seed: int|null, style: str|null, master: bool}
     if (req.method === 'PUT' && pathname === '/api/voice/settings') {
       const body = await readJson(req);
       if (!cfg.render.clone) throw new HttpError(400, 'Pick a voice first ("Use this voice")');
@@ -294,6 +302,10 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       if ('style' in body) {
         if (body.style !== null && typeof body.style !== 'string') throw new HttpError(400, 'The style is text');
         patch.style = body.style?.trim().slice(0, 200) || null;
+      }
+      if ('master' in body) {
+        if (typeof body.master !== 'boolean') throw new HttpError(400, 'master is true or false');
+        patch.master = body.master ? null : false; // on is the default, so it isn't written
       }
       setClone(cfg, patch);
       return send(res, 200, list()), true;
