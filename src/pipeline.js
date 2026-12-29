@@ -430,7 +430,7 @@ export function retry(ctx, id) {
 // say): the web search finds pages about it and the best few are kept as the
 // idea's sources (output/<id>/sources/S1.md...). The script or the brief is
 // then written from them, and every claim still waits to be ticked.
-export async function topic(ctx, query, { pages = 4, researcher = true } = {}) {
+export async function topic(ctx, query, { pages = 4, researcher = true, voice = null } = {}) {
   const { cfg, store, log } = ctx;
   const subject = String(query ?? '').replace(/\s+/g, ' ').trim();
   if (!subject) throw new Error('Say what the video is about');
@@ -454,7 +454,7 @@ export async function topic(ctx, query, { pages = 4, researcher = true } = {}) {
   }
   results = results.filter((r) => r.url);
   if (!results.length) throw new Error(`The web search found nothing for "${subject}"; try other words`);
-  const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase(), official: sites } });
+  const job = store.create({ source: { kind: 'web', title: subject, query: subject }, research: { score: 0, mode: 'topic', key: subject.toLowerCase(), official: sites }, ...(voice ? { voice } : {}) });
   const kept = await keepPages(ctx, job.id, results, pages, fetchImpl, sites);
   if (!kept) {
     store.update(job.id, { stage: 'rejected', rejectReason: 'no page could be read' }, 'no page could be read');

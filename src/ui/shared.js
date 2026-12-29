@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fromMarkdown } from '../review.js';
 import { briefFromMarkdown, briefProblems } from '../brief.js';
 import { mediaInfo } from './media.js';
+import { voiceLabel } from '../renderer.js';
 import { readRights, rightsProblems } from '../music.js';
 import { readSound, availableTracks, soundProblems } from '../sound.js';
 import { listSources } from '../sources.js';
@@ -14,7 +15,10 @@ import { listSources } from '../sources.js';
 export function jobDetail(cfg, job) {
   const dir = path.join(cfg.paths.output, job.id);
   const md = path.join(dir, 'script.md');
-  const out = { job, scriptMd: null, parsed: null, parseError: null, briefMd: null, brief: null, briefProblems: null, local: null, media: mediaInfo(path.join(dir, 'local')) };
+  const out = { job, scriptMd: null, parsed: null, parseError: null, briefMd: null, brief: null, briefProblems: null, local: null, media: mediaInfo(path.join(dir, 'local')),
+    // Who narrates it, and whether there is a narrator to choose (a video
+    // from a recording is the person's own voice).
+    voice: { chosen: job.voice ?? null, label: voiceLabel(cfg, job.voice ?? null), recording: fs.existsSync(path.join(dir, 'narration.json')) } };
   const briefFile = path.join(dir, 'brief.md');
   if (fs.existsSync(briefFile)) {
     out.briefMd = fs.readFileSync(briefFile, 'utf8');

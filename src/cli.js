@@ -227,7 +227,7 @@ async function main(argv) {
       const id = need(args[0], 'job id', 'wbp produce <id> [--rounds N]');
       const job = store.get(id);
       if (job.stage !== 'approved') throw new Error(`${id} is ${job.stage}; the director works on approved scripts`);
-      const r = await produce({ cfg, id, rounds: num(o.rounds) ?? 3, ...directorSteps(cfg, id) });
+      const r = await produce({ cfg, id, rounds: num(o.rounds) ?? 3, ...directorSteps(cfg, id, { voice: store.get(id).voice ?? null }) });
       if (!r.passed) process.exitCode = 1;
       return;
     }

@@ -22,6 +22,7 @@ import { proofread, describeReport } from '../proofread.js';
 import { runCheck } from '../check.js';
 import { renderCommand, runRender, RENDER_PY, liveRender, liveRenders, followRender } from '../renderer.js';
 import { produce, directorSteps } from '../director.js';
+import { voiceChoices, checkVoice, sameVoice } from '../voices.js';
 import { fromAudio, AUDIO } from '../fromAudio.js';
 
 export { renderCommand, RENDER_PY };
@@ -145,6 +146,8 @@ function rendering(app) {
   return app.tasks.running('render') ?? app.tasks.running('produce');
 }
 
+const fetchImplOf = (app) => app.fetch ?? globalThis.fetch;
+
 function startAction(app, body) {
   const { action, id, query, reason, force, redraw } = body ?? {};
   const improve = body?.improve == null ? null : Number(body.improve);
@@ -177,7 +180,8 @@ function startAction(app, body) {
         return;
       }
       case 'topic': {
-        const job = await P.topic(ctx, [].concat(query ?? '')[0]);
+        const voice = await checkVoice(cfg, body?.voice, fetchImplOf(app));
+        const job = await P.topic(ctx, [].concat(query ?? '')[0], { voice });
         task.jobId = job.id;
         return;
       }
@@ -222,12 +226,12 @@ function startAction(app, body) {
         return append(`${id} rejected`);
       case 'produce': {
         const rounds = Number.isInteger(body.rounds) && body.rounds >= 1 && body.rounds <= 6 ? body.rounds : 3;
-        const r = await produce({ cfg, id, rounds, log: append, ...directorSteps(cfg, id, { append, task, spawnImpl: app.spawn }) });
+        const r = await produce({ cfg, id, rounds, log: append, ...directorSteps(cfg, id, { append, task, spawnImpl: app.spawn, voice: ctx.store.get(id).voice ?? null }) });
         if (!r.passed) throw new Error(`The director stopped after ${r.rounds} round(s); ${r.review.problems.filter((p) => p.severity === 'fix').length} thing(s) still need you (see the log and the check)`);
         return;
       }
       case 'render':
-        return runRender(cfg, id, { append, task, spawnImpl: app.spawn, redraw: redraw === true, improve, note });
+        return runRender(cfg, id, { append, task, spawnImpl: app.spawn, redraw: redraw === true, improve, note, voice: ctx.store.get(id).voice ?? null });
       case 'attach': {
         const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
         P.attach(ctx, id, video);
@@ -332,6 +336,7 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
     stopActivity: addSink((ev) => activity.record(ev)),
     spawn: spawnImpl,
     webFetch: webFetchImpl, // ollama.com web search (tests pass a fake)
+    fetch: fetchImpl,
     ctx: (log = () => {}) => {
       const c = context(cfg, { log });
       c.deps.fetch = () => fetchImpl;
@@ -556,6 +561,34 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
     // A scene's drawing description (what the image model is asked for),
     // written by the person. Its picture is set aside as scene_NN.before.png
     // and the next render draws the new words; the art director leaves them.
+    if (req.method === 'GET' && pathname === '/api/voices') {
+      return send(res, 200, await voiceChoices(cfg, fetchImpl));
+    }
+
+    // The voice one video is narrated in. Changing it after a render clears
+    // the scenes' voices (the drawings stay), so the next render speaks them
+    // again; the video made with the old voice is set aside.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/voice$/))) {
+      const store = app.ctx().store;
+      const job = store.get(g[1]);
+      if (['rendered', 'uploaded'].includes(job.stage)) throw new HttpError(409, `${job.id} is ${job.stage}; unattach it first ("Change and render again")`);
+      if (rendering(app)?.jobId === job.id || liveRender(cfg, job.id)) throw new HttpError(409, 'This video is rendering; change the voice when it is done');
+      const local = path.join(cfg.paths.output, job.id, 'local');
+      if (fs.existsSync(path.join(cfg.paths.output, job.id, 'narration.json'))) throw new HttpError(400, 'This video is your recording; it has no narrator to choose');
+      let voice;
+      try {
+        voice = await checkVoice(cfg, (await readJson(req)).voice, fetchImpl);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+      if (!sameVoice(voice, job.voice ?? null) && fs.existsSync(local)) {
+        for (const f of fs.readdirSync(local)) if (/^scene_\d+\.wav$/.test(f)) fs.rmSync(path.join(local, f));
+        P.staleRender(cfg, job.id);
+      }
+      const updated = store.update(job.id, { voice }, `narrator: ${voice ? `${voice.kind} ${voice.name}` : 'the channel\'s voice'}`);
+      return send(res, 200, jobDetail(cfg, updated));
+    }
+
     if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/scenes\/(\d{1,3})\/drawing$/))) {
       if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
       const { drawing } = await readJson(req);

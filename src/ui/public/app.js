@@ -68,6 +68,81 @@ function askBox(title, body, placeholder, ok) {
   return new Promise((resolve) => d.addEventListener('close', () => resolve(d.returnValue === 'ok' ? t.value.trim() : null), { once: true }));
 }
 
+// ---------- voices ----------
+
+// A <select> of every voice: the channel's, your recordings, the system ones.
+// Values: "channel", "clone:<name>", "system:<name>".
+function voiceSelect(choices, current) {
+  const value = current ? `${current.kind}:${current.name}` : 'channel';
+  const opt = (v, text) => h('option', { value: v, text, ...(v === value ? { selected: true } : {}) });
+  return h('select', { class: 'voice-select', 'aria-label': 'Narrator' },
+    opt('channel', `The channel's voice: ${choices.channel.label}`),
+    choices.clones.length > 0 && h('optgroup', { label: 'Your cloned voice' }, choices.clones.map((c) => opt(`clone:${c.name}`, `${c.name}${choices.channel.kind === 'clone' && choices.channel.name === c.name ? ' (the channel\u2019s)' : ''}`))),
+    choices.system.length > 0 && h('optgroup', { label: 'System voices' }, choices.system.map((n) => opt(`system:${n}`, n))),
+  );
+}
+const voiceValue = (v) => (v === 'channel' ? null : { kind: v.slice(0, v.indexOf(':')), name: v.slice(v.indexOf(':') + 1) });
+
+// The "New video" dialog: what it is about, and who narrates it.
+async function newVideoBox() {
+  let choices;
+  try {
+    choices = await api('GET', '/api/voices');
+  } catch (err) {
+    return toast(err.message, true);
+  }
+  const topic = h('textarea', { rows: 3, class: 'ask-text', placeholder: 'e.g. the new AWS Context and how it improves RAG' });
+  const voice = voiceSelect(choices, null);
+  const d = h('dialog', { class: 'new-video' },
+    h('form', { method: 'dialog' },
+      h('h2', { text: 'New video' }),
+      h('label', { class: 'field' }, h('span', { text: 'What is it about?' }), topic),
+      h('p', { class: 'meta', text: 'The researcher finds the official pages first, then what they leave out; the script is written from them, and you check every claim.' }),
+      h('label', { class: 'field' }, h('span', { text: 'Narrated by' }), voice),
+      h('p', { class: 'meta' }, 'Record or upload your voice on the ', h('a', { href: '#/voice', text: 'Voice page' }), '. You can change the voice later on the video\u2019s page.'),
+      h('div', { class: 'row end' },
+        h('button', { value: 'cancel', class: 'quiet' }, 'Cancel'),
+        h('button', { value: 'ok', class: 'primary' }, 'Research it'))));
+  document.body.append(d);
+  d.showModal();
+  topic.focus();
+  d.addEventListener('close', () => {
+    const q = topic.value.trim();
+    if (d.returnValue === 'ok' && q) run('topic', { query: q, voice: voiceValue(voice.value) }).catch((err) => toast(err.message, true));
+    d.remove();
+  }, { once: true });
+}
+
+// On a video's page: who narrates it, to change before rendering.
+function voiceBox(d) {
+  const { job } = d;
+  const box = h('div', { class: 'voice-box row' }, h('span', { class: 'meta', text: `Narrated by ${d.voice.label}` }));
+  if (d.voice.recording || ['rendered', 'uploaded'].includes(job.stage)) return box;
+  const change = h('button', { class: 'quiet', onclick: async () => {
+    let choices;
+    try {
+      choices = await api('GET', '/api/voices');
+    } catch (err) {
+      return toast(err.message, true);
+    }
+    const sel = voiceSelect(choices, d.voice.chosen);
+    const save = h('button', { class: 'primary', onclick: async () => {
+      save.disabled = true;
+      try {
+        await api('PUT', `/api/jobs/${job.id}/voice`, { voice: voiceValue(sel.value) });
+        toast(d.local ? 'Voice changed. The next render speaks every scene again; the drawings stay.' : 'Voice changed');
+        route();
+      } catch (err) {
+        toast(err.message, true);
+        save.disabled = false;
+      }
+    } }, 'Use this voice');
+    box.replaceChildren(h('span', { class: 'meta', text: 'Narrated by' }), sel, save, h('button', { class: 'quiet', onclick: () => route() }, 'Cancel'));
+  } }, 'Change voice');
+  box.append(change);
+  return box;
+}
+
 // extra: more under the picture (a scene's prompt, to read and change it big).
 function openLightbox(src, title, caption, extra = null) {
   const d = document.getElementById('lightbox');
@@ -341,13 +416,9 @@ function boardView() {
       }, 'quiet'),
       h('button', {
         class: 'quiet',
-        title: 'Search the web for a subject you name (a new product, an event) and make an idea from the best pages',
-        onclick: async (e) => {
-          const btn = e.currentTarget;
-          const q = await askBox('Research a topic', 'What is the video about? The web search finds pages about it; the best ones become the idea\'s sources, and its script is written from them.', 'e.g. the new AWS Context and how it improves RAG', 'Research');
-          if (q) act('topic', { query: q }, btn);
-        },
-      }, 'Research a topic'),
+        title: 'A video about a subject you name, researched on the web, in the voice you choose',
+        onclick: () => newVideoBox(),
+      }, 'New video'),
       h('button', {
         class: 'primary',
         title: state.config.youtubeResearch ? 'Old YouTube videos that did very well in this channel\'s niche, to tell their subject again' : 'Add YOUTUBE_API_KEY to .env first',
@@ -891,6 +962,7 @@ async function jobView(id) {
       h('h1', { text: title }),
       h('p', { class: 'row', style: 'margin-top:10px' },
         h('span', { class: `chip ${job.stage}`, text: job.stage }),
+        voiceBox(d),
         job.source && h('span', { class: 'meta', text: job.source.kind === 'audio' ? `From the recording “${job.source.file}”` : job.source.kind === 'web' ? `Researched on the web: “${job.source.title}” · ${(d.sources ?? []).length} pages kept as sources` : `Inspired by “${job.source.title}” · ${job.source.views?.toLocaleString()} views` }),
       ),
     ),

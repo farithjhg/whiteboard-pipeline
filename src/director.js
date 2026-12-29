@@ -95,9 +95,9 @@ export async function produce({ cfg, id, rounds = 3, log = console.log, render, 
 }
 
 // The steps for real: render.py and review_video.py, for wbp ui (append) or a terminal.
-export function directorSteps(cfg, id, { append, task, spawnImpl } = {}) {
+export function directorSteps(cfg, id, { append, task, spawnImpl, voice = null } = {}) {
   return {
-    render: (opts) => runRender(cfg, id, { append, task, spawnImpl, ...opts }),
+    render: (opts) => runRender(cfg, id, { append, task, spawnImpl, voice, ...opts }),
     check: ({ only = null } = {}) => runCheck(cfg, id, { only, append, task, spawnImpl }),
   };
 }

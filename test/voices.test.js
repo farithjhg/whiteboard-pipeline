@@ -1,0 +1,91 @@
+// Choosing who narrates a video: the channel's voice, your cloned one, or a
+// system voice.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { startServer } from '../src/ui/server.js';
+import { Store } from '../src/store.js';
+import { toMarkdown } from '../src/review.js';
+import { renderCommand, voiceLabel } from '../src/renderer.js';
+import { tmpDir, makeCfg, scriptJson } from './helpers.js';
+
+const SOURCE = { id: 'abc', title: 'Why do we shiver', channelTitle: 'x', views: 2_000_000, seconds: 300, publishedAt: '2019-01-01T00:00:00Z', query: 'q' };
+const CLONE = { refAudio: 'voice/mine.wav', refText: 'voice/mine.txt', lang: 'en', engine: 'voxcpm2' };
+
+test('the render speaks in the video\'s own voice, else the channel\'s', () => {
+  const cfg = makeCfg('/ch', { render: { python: '/py', voice: 'Hugh', clone: CLONE } });
+  const args = (voice) => renderCommand(cfg, 'v1', { voice })[1];
+  const channel = args(null);
+  assert.equal(channel[channel.indexOf('--ref-audio') + 1], 'voice/mine.wav', 'the channel clones its voice');
+  const system = args({ kind: 'system', name: 'Maeve' });
+  assert.ok(!system.includes('--tts'), 'a system voice is no clone');
+  assert.equal(system[system.indexOf('--voice') + 1], 'Maeve');
+  const other = args({ kind: 'clone', name: 'voz-2' });
+  assert.equal(other[other.indexOf('--ref-audio') + 1], 'voice/voz-2.wav');
+  assert.equal(other[other.indexOf('--ref-text') + 1], 'voice/voz-2.txt');
+  assert.equal(other[other.indexOf('--tts-engine') + 1], 'voxcpm2', 'the channel\'s clone settings stay');
+  assert.equal(voiceLabel(cfg, { kind: 'system', name: 'Maeve' }), 'Maeve (system voice)');
+  assert.equal(voiceLabel(cfg, null), 'your voice (mine)');
+});
+
+async function setup() {
+  const root = tmpDir();
+  const cfg = makeCfg(root, { render: { python: process.execPath, voice: 'Hugh' } });
+  fs.mkdirSync(path.join(root, 'voice'), { recursive: true });
+  for (const ext of ['wav', 'txt']) fs.writeFileSync(path.join(root, 'voice', `mine.${ext}`), 'x');
+  const store = new Store(cfg.paths.data);
+  let job = store.create({ source: SOURCE, research: { score: 3 } });
+  job = store.update(job.id, { stage: 'approved', script: scriptJson({ script: 'Short words here.' }) });
+  const local = path.join(cfg.paths.output, job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(cfg.paths.output, job.id, 'script.md'), toMarkdown(job));
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith('/api/show')) return new Response(JSON.stringify({ voices: ['default', 'Hugh', 'Maeve'] }));
+    return new Response('{}');
+  };
+  const { server, app, port } = await startServer({ cfg, port: 0, fetchImpl });
+  const call = async (method, url, body) => {
+    const res = await fetch(`http://127.0.0.1:${port}${url}`, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+  return { cfg, job, local, call, close: () => { server.close(); app.stopActivity?.(); } };
+}
+
+test('the page offers every voice, and a video keeps the one chosen', async () => {
+  const s = await setup();
+  try {
+    const v = await s.call('GET', '/api/voices');
+    assert.deepEqual(v.json.system, ['Hugh', 'Maeve'], 'Phonon\'s voices, without "default"');
+    assert.deepEqual(v.json.clones.map((c) => c.name), ['mine']);
+    assert.equal(v.json.channel.label, 'Hugh (system voice)');
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'clone', name: 'nobody' } })).status, 400);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'system', name: 'Robot' } })).status, 400);
+
+    // A render made with Hugh: changing the voice clears the scenes' voices and the video, not the drawings.
+    for (const f of ['scene_01.wav', 'scene_02.wav', 'scene_01.png', 'video.mp4']) fs.writeFileSync(path.join(s.local, f), 'x');
+    const r = await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'clone', name: 'mine' } });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.json.job.voice, { kind: 'clone', name: 'mine' });
+    assert.equal(r.json.voice.label, 'your voice (mine)');
+    assert.deepEqual(fs.readdirSync(s.local).sort(), ['scene_01.png'], 'voices and video go; the drawing stays');
+
+    const back = await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: null });
+    assert.equal(back.json.job.voice, null, 'back to the channel\'s voice');
+  } finally {
+    s.close();
+  }
+});
+
+test('a recording has no narrator to choose, and a rendered video must be unattached first', async () => {
+  const s = await setup();
+  try {
+    fs.writeFileSync(path.join(s.cfg.paths.output, s.job.id, 'narration.json'), '{}');
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'system', name: 'Maeve' } })).status, 400);
+    fs.rmSync(path.join(s.cfg.paths.output, s.job.id, 'narration.json'));
+    new Store(s.cfg.paths.data).update(s.job.id, { stage: 'rendered' });
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'system', name: 'Maeve' } })).status, 409);
+  } finally {
+    s.close();
+  }
+});

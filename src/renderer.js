@@ -9,13 +9,36 @@ export const RENDER_PY = path.join(path.dirname(fileURLToPath(import.meta.url)),
 const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 
 // improveNotes: {scene: note}, scenes the director sends back to the art director.
-export function renderCommand(cfg, id, { redraw = false, improve = null, note = '', improveNotes = null } = {}) {
+// The voice a video is narrated in: its own choice (job.voice: {kind:
+// "clone", name} for a recording on the Voice page, {kind: "system", name}
+// for a Phonon voice), else the channel's (render.clone, else render.voice).
+// Returns the clone settings, or null for a system voice.
+export function cloneFor(cfg, voice) {
+  const r = cfg.render;
+  if (voice?.kind === 'system') return null;
+  if (voice?.kind === 'clone' && voice.name) {
+    const lang = r.clone?.lang ?? (/spanish|español|espanol/i.test(cfg.script?.language ?? '') ? 'es' : 'en');
+    return { ...(r.clone ?? {}), lang, refAudio: `voice/${voice.name}.wav`, refText: `voice/${voice.name}.txt` };
+  }
+  return r.clone ?? null;
+}
+
+// In words, for the page and the log.
+export function voiceLabel(cfg, voice) {
+  const c = cloneFor(cfg, voice);
+  if (c) return `your voice (${path.basename(c.refAudio, '.wav')})`;
+  const name = voice?.kind === 'system' ? voice.name : cfg.render.voice;
+  return name ? `${name} (system voice)` : 'the system voice';
+}
+
+export function renderCommand(cfg, id, { redraw = false, improve = null, note = '', improveNotes = null, voice: chosen = null } = {}) {
   const r = cfg.render;
   const python = expandHome(r.python);
-  const c = r.clone;
+  const c = cloneFor(cfg, chosen);
+  const system = chosen?.kind === 'system' ? chosen.name : r.voice;
   const voice = c
     ? ['--tts', 'clone', '--ref-audio', c.refAudio, '--ref-text', c.refText, '--lang', c.lang ?? 'es', ...(c.engine ? ['--tts-engine', c.engine] : []), ...(c.takes ? ['--tts-takes', String(c.takes)] : []), ...(Number.isInteger(c.seed) ? ['--tts-seed', String(c.seed)] : []), ...(c.style ? ['--tts-style', c.style] : []), ...(c.mode ? ['--tts-mode', c.mode] : []), ...(Number.isInteger(c.steps) ? ['--tts-steps', String(c.steps)] : []), ...(c.master === false ? ['--no-tts-master'] : []), ...(c.python ? ['--tts-python', expandHome(c.python)] : []), ...(c.model ? ['--tts-model', c.model] : [])]
-    : r.voice ? ['--voice', r.voice] : [];
+    : system ? ['--voice', system] : [];
   const look = [...(r.sceneWords ? ['--scene-words', String(r.sceneWords)] : []), ...(r.look && r.look !== 'sketch' ? ['--look', r.look] : []), ...(r.setting ? ['--setting', r.setting] : []), ...(r.motifs ?? []).flatMap((m) => ['--motif', m]), ...(redraw ? ['--redraw-prompts'] : []), ...(improve ? ['--improve', String(improve), ...(note ? ['--note', note] : [])] : []), ...(improveNotes && Object.keys(improveNotes).length ? ['--improve-notes', JSON.stringify(improveNotes)] : [])];
   // render.py finds music/library.json on its own; a library elsewhere is named.
   const library = cfg.sound?.library && cfg.sound.library !== 'music/library.json' ? ['--library', cfg.paths.library] : [];
@@ -116,7 +139,7 @@ export function runRender(cfg, id, { append, task = {}, spawnImpl, ...opts } = {
   const env = { ...process.env, PYTHONUNBUFFERED: '1', ...(append ? { WBP_ACTIVITY: '1' } : {}) };
   // ffmpeg from Homebrew, even when the UI was started from a bare shell.
   if (fs.existsSync('/opt/homebrew/bin')) env.PATH = `/opt/homebrew/bin:${env.PATH ?? ''}`;
-  (append ?? console.log)(`$ ${path.basename(python)} local/render.py output/${id}${cfg.render.clone ? ` --tts clone --ref-audio ${cfg.render.clone.refAudio}` : cfg.render.voice ? ` --voice ${cfg.render.voice}` : ''}`);
+  (append ?? console.log)(`$ ${path.basename(python)} local/render.py output/${id}, narrated by ${voiceLabel(cfg, opts.voice)}`);
   if (!append) {
     return new Promise((resolve, reject) => {
       const child = (spawnImpl ?? spawn)(cmd, args, { cwd: cfg.paths.root, env, stdio: 'inherit' });
