@@ -89,6 +89,10 @@ Optional: drop a `thumbnail.jpg` or `thumbnail.png` (1280×720) into `output/<id
 
 Rendering stays a manual step, because someone has to watch each video before it is attached.
 
+## Choosing the voice
+
+**New video** on the Board asks what the video is about and who narrates it: the channel's voice, one of your recordings from the Voice page (cloned), or a system voice (Phonon's, as `ollama show phonon` lists them). Each video keeps its own choice. On a video's page, **Change voice** picks another one before it is attached; after a render, only the scenes' voices are made again, the drawings stay.
+
 ## Story format: facts first, then a story in beats
 
 For a storytelling channel (the true story behind a song, a person, an event), set `"format": "story"` in `channel.json` or under `script` in `wbp.config.json`. Each idea then goes through a fact check before anything is written:
@@ -121,10 +125,6 @@ The story follows an **arc**, one beat per step. Song ideas (`niche.mode: "untol
 In `script.md` each beat looks like this, and only the lines under it are spoken:
 
 ```markdown
-### Choosing the voice
-
-**New video** on the Board asks what the video is about and who narrates it: the channel's voice, one of your recordings from the Voice page (cloned), or a system voice (Phonon's, as `ollama show phonon` lists them). Each video keeps its own choice. On a video's page, **Change voice** picks another one before it is attached; after a render, only the scenes' voices are made again, the drawings stay.
-
 ### Beat 4 · conflict
 Facts: F2, F5
 Picture: a man alone at a table with a blank sheet and an accordion beside him
