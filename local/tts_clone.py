@@ -18,7 +18,12 @@ Engines (both bf16 by default: the 8-bit ports lose some of the voice):
       a neutral one. It sometimes says the reference's last words again
       before the new text; that part is cut. 24 kHz.
 
-Every take is checked with Whisper. With "takes" > 1 the take whose words
+Each scene is said sentence by sentence ("piece_words", default 26; 0 says
+it in one go), because VoxCPM2 can drift into a rough, scratching voice over
+a long text. Each sentence is heard by Whisper (the words, and where it was
+unsure) and by a sound check against the reference (voice_check.py); one that
+fails is said again with another seed, up to "retakes" (default 3) times, and
+the best take is kept. Every take is checked with Whisper. With "takes" > 1 the take whose words
 match the text best is kept, so a mispronounced name is less likely. "!" and
 "¡" are read as shouting, so they are spoken as plain sentences. The kept clip
 is levelled to "loudness" LUFS and written as mono 16-bit at the model's own
@@ -53,6 +58,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from agentlog import step  # noqa: E402
+import voice_check  # noqa: E402
 
 WHISPER = "mlx-community/whisper-large-v3-turbo"
 MODELS = {
@@ -284,6 +290,65 @@ def main() -> None:
         parts = [np.array(r.audio, dtype=np.float32) for r in model.generate(text=text, **kw)]
         return np.concatenate(parts) if parts else np.zeros(0, np.float32)
 
+    # The voice agents. The narrator says a scene sentence by sentence (a long
+    # text in one go drifts into a rough, scratching voice); the listener
+    # (Whisper) checks the words and where it was unsure; the sound inspector
+    # compares each take with the person's own recording, second by second;
+    # a sentence that fails is said again with another seed, the rest kept.
+    ref_audio, ref_sr = sf.read(job["ref_audio"], dtype="float32")
+    ref_sound = voice_check.profile(ref_audio.mean(axis=1) if ref_audio.ndim > 1 else ref_audio, ref_sr)
+    piece_words = int(job.get("piece_words", 26))
+    retakes = max(0, int(job.get("retakes", 3)))
+    gap = np.zeros(int(sr * float(job.get("sentence_gap", 0.16))), dtype=np.float32)
+
+    def say_piece(tmp: str, key: str, text: str, target: str, seeds: list[int], extra: int) -> dict:
+        """The best take of one piece: up to len(seeds) takes, plus `extra`
+        more while the takes so far are bad."""
+        best = None
+        tries = []
+        for t in range(len(seeds) + extra):
+            seed = seeds[t] if t < len(seeds) else seeds[-1] + 1 + t
+            with step("narrator", engine_name, f"{text[:60]} (take {t + 1})"):
+                audio = speak(text, seed)
+            clip = Path(tmp) / f"{key}_{t}.wav"
+            sf.write(str(clip), audio, sr)
+            with step("voice listener", "Whisper", f"{text[:60]} (take {t + 1})"):
+                r = mlx_whisper.transcribe(str(clip), path_or_hf_repo=WHISPER, language=lang, word_timestamps=True)
+            words = [w for seg in r["segments"] for w in seg.get("words", [])]
+            start = find_start(words, text)
+            cut = max(0.0, start - 0.08) if start is not None else 0.0
+            heard = " ".join(w["word"] for w in words if w["start"] >= cut)
+            score = match(spoken_es(heard) if lang == "es" else heard, target)
+            kept = audio[int(cut * sr):]
+            sound = voice_check.inspect(kept, sr, ref_sound)
+            unsure = voice_check.garbled([seg for seg in r["segments"] if seg.get("end", 0) > cut])
+            good, why = voice_check.verdict(score, sound, unsure)
+            rank = voice_check.take_score(score, sound, unsure)
+            tries.append({"seed": seed, "good": good, "why": why})
+            if best is None or rank > best["rank"]:
+                best = {"rank": rank, "audio": kept, "cut": cut, "score": score, "good": good, "why": why, "seed": seed, "take": t}
+            mx.clear_cache()
+            if good and (score >= 0.97 or t + 1 >= len(seeds)):
+                break  # clean and (word-perfect, or the takes asked for are done)
+            if not good:
+                print(f"  retake: \"{text[:40]}\" take {t + 1}: {why}; saying it again", flush=True)
+        best["tries"] = tries
+        return best
+
+    def trim(audio, head: bool):
+        """Silence off the end (and the start, for a piece after the first),
+        so the sentences join at a natural pause."""
+        if not len(audio):
+            return audio
+        n = max(1, int(sr * 0.02))
+        env = np.sqrt(np.convolve(audio.astype(np.float32) ** 2, np.ones(n) / n, mode="same"))
+        loud = np.nonzero(env > env.max() * 0.03)[0]
+        if not len(loud):
+            return audio
+        a = max(0, loud[0] - int(sr * 0.04)) if head else 0
+        b = min(len(audio), loud[-1] + int(sr * 0.08))
+        return audio[a:b]
+
     with tempfile.TemporaryDirectory() as tmp:
         for n, item in enumerate(job["items"], 1):
             text = calm(item["text"])
@@ -291,40 +356,42 @@ def main() -> None:
                 text = spoken_es(text, say)
             elif say:
                 text = respell(text, say)
-            # Whisper writes numbers as digits; compare in words on both sides.
-            target = spoken_es(calm(item["text"])) if lang == "es" else text
-            best = None
+            pieces = voice_check.sentences(text, piece_words) if piece_words > 0 else [text]
             offset = int(item.get("seed_offset") or 0)
             item_takes = max(1, int(item.get("takes") or takes))
-            for t in range(item_takes):
-                with step("narrator", engine_name, f"{text[:60]} (take {t + 1})"):
-                    audio = speak(text, base_seed + offset + t)
-                clip = Path(tmp) / f"clip{n}_{t}.wav"
-                sf.write(str(clip), audio, sr)
-                r = mlx_whisper.transcribe(str(clip), path_or_hf_repo=WHISPER, language=lang, word_timestamps=True)
-                words = [w for s in r["segments"] for w in s.get("words", [])]
-                start = find_start(words, text)
-                cut = max(0.0, start - 0.08) if start is not None else 0.0
-                kept = [w for w in words if w["start"] >= cut]
-                heard = " ".join(w["word"] for w in kept)
-                score = match(spoken_es(heard) if lang == "es" else heard, target)
-                if best is None or score > best[0]:
-                    best = (score, audio[int(cut * sr):], cut, t)
-                mx.clear_cache()
-                if score >= 0.97:
-                    break  # word-perfect; no need for another take
-            score, audio, cut, t = best
-            audio = np.concatenate([audio, np.zeros(int(sr * pad), dtype=audio.dtype)])
+            seeds = [base_seed + offset + t for t in range(item_takes)]
+            said = []
+            for k, piece in enumerate(pieces or [text]):
+                # Whisper writes numbers as digits; compare in words on both sides.
+                target = spoken_es(piece) if lang == "es" else piece
+                said.append(say_piece(tmp, f"s{n}p{k}", piece, target, seeds, retakes))
+            parts = []
+            for k, b in enumerate(said):
+                parts += ([gap] if k else []) + [trim(b["audio"], head=k > 0) if len(said) > 1 else b["audio"]]
+            audio = np.concatenate(parts + [np.zeros(int(sr * pad), dtype=np.float32)])
             raw = Path(tmp) / f"raw{n}.wav"
             sf.write(str(raw), audio, sr)
             out = Path(item["out"])
             level(raw, out, lufs, master, rate)
-            note = f", take {t + 1}, {score:.0%} of words heard right" if item_takes > 1 else ""
-            note += f", seed {base_seed + offset + t}"
+            words_in = [len(p.split()) for p in pieces or [text]]
+            score = sum(b["score"] * w for b, w in zip(said, words_in)) / max(1, sum(words_in))
+            redone = [(k, b) for k, b in enumerate(said) if len(b["tries"]) > item_takes or not b["good"]]
+            note = f", {score:.0%} of words heard right" if item_takes > 1 or len(said) > 1 else ""
+            if len(said) > 1:
+                note += f", {len(said)} sentences"
+            for k, b in redone:
+                first_why = next((x["why"] for x in b["tries"] if not x["good"]), b["why"])
+                note += (f", sentence {k + 1} said again ({first_why})" if b["good"]
+                         else f", sentence {k + 1} still not clean after {len(b['tries'])} takes ({b['why']}): listen to it")
+            note += f", seed {said[0]['seed']}"
+            cut = said[0]["cut"]
             if cut:
                 note += f", cut {cut:.1f} s of repeated reference"
-            print(json.dumps({"out": str(out), "seconds": round(len(audio) / sr, 2), "cut": round(cut, 2), "match": round(score, 3), "seed": base_seed + offset + t, "text": text, "note": note}), flush=True)
-
+            print(json.dumps({"out": str(out), "seconds": round(len(audio) / sr, 2), "cut": round(cut, 2), "match": round(score, 3),
+                              "seed": said[0]["seed"], "text": text, "note": note,
+                              "clean": all(b["good"] for b in said),
+                              "sentences": [{"text": p, "takes": len(b["tries"]), "good": b["good"], "why": b["why"]} for p, b in zip(pieces or [text], said)]}),
+                  flush=True)
 
 if __name__ == "__main__":
     main()

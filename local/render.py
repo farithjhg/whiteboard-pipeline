@@ -1299,6 +1299,9 @@ def clone_voices(a, items: list[tuple[int, str, Path]], retry: dict[int, dict] |
         if line.startswith(AGENT_PREFIX):
             print(line.rstrip(), flush=True)  # the activity panel's lines, passed on
             continue
+        if line.startswith("  retake: "):
+            print(line.rstrip(), flush=True)  # a sentence the voice agents said again
+            continue
         if not line.startswith("{"):
             continue  # mlx-audio's own progress output
         r = json.loads(line)

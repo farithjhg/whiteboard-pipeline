@@ -1486,3 +1486,62 @@ class Recording(unittest.TestCase):
             lens = [render.wav_seconds(work / f"scene_0{i}.wav") for i in (1, 2, 3)]
             self.assertAlmostEqual(sum(lens), 7.5, delta=0.1)
             self.assertEqual(render.cut_narration(job / "narration.wav", {"duration": 7.5, "words": self.WORDS}, scenes, work), 0, "kept")
+
+
+class VoiceAgents(unittest.TestCase):
+    """voice_check: the pieces a scene is said in, and hearing a take turn rough."""
+
+    def setUp(self):
+        import numpy as np
+        import voice_check
+        self.np, self.vc = np, voice_check
+
+    def voice(self, seconds, sr=24000, seed=0):
+        """Something like a voice: a few harmonics of a wavering pitch, in syllables."""
+        np = self.np
+        t = np.arange(int(seconds * sr)) / sr
+        f0 = 120 + 15 * np.sin(2 * np.pi * 0.7 * t)
+        phase = 2 * np.pi * np.cumsum(f0) / sr
+        a = sum(np.sin(k * phase) / k for k in range(1, 8))
+        syllables = 0.55 + 0.45 * np.sin(2 * np.pi * 4 * t)
+        return (0.2 * a * syllables).astype(np.float32)
+
+    def test_a_scene_is_said_in_sentences(self):
+        s = self.vc.sentences("¿Se han preguntado qué hay detrás? Esta canción no nació en una fiesta tranquila. Sí.")
+        self.assertEqual(s, ["¿Se han preguntado qué hay detrás?", "Esta canción no nació en una fiesta tranquila. Sí."], "a lone 'Sí.' joins the one before")
+        long = "Uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce, quince dieciséis diecisiete dieciocho diecinueve veinte veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete."
+        parts = self.vc.sentences(long, max_words=26)
+        self.assertEqual(len(parts), 2)
+        self.assertTrue(parts[0].endswith("catorce,"), "a long sentence is cut at its comma")
+        self.assertEqual(" ".join(parts), long)
+
+    def test_scratching_is_heard_from_where_it_starts_and_a_hissy_s_is_not(self):
+        np, vc = self.np, self.vc
+        sr = 24000
+        ref = vc.profile(self.voice(8), sr)
+        clean = self.voice(6, seed=1)
+        self.assertEqual(vc.inspect(clean, sr, ref)["from"], None)
+        self.assertTrue(vc.verdict(1.0, vc.inspect(clean, sr, ref), None)[0])
+
+        rng = np.random.default_rng(0)
+        rough = clean.copy()
+        rough[3 * sr:] = rough[3 * sr:] * 0.6 + rng.normal(0, 1, 3 * sr).astype(np.float32) * np.abs(rough[3 * sr:]) * 0.4
+        r = vc.inspect(rough, sr, ref)
+        self.assertIsNotNone(r["from"])
+        self.assertAlmostEqual(r["from"], 3.0, delta=0.7)
+        good, why = vc.verdict(1.0, r, None)
+        self.assertFalse(good, "every word can be right and the take still rough")
+        self.assertIn("scratching", why)
+
+        hiss = clean.copy()
+        hiss[2 * sr:2 * sr + 7200] += rng.normal(0, 0.08, 7200).astype(np.float32)
+        self.assertIsNone(vc.inspect(hiss, sr, ref)["from"], "a short 's' is not scratching")
+
+    def test_whisper_unsure_and_the_best_of_bad_takes(self):
+        vc = self.vc
+        self.assertEqual(vc.garbled([{"start": 0, "avg_logprob": -0.3}, {"start": 2.5, "avg_logprob": -1.4}]), 2.5)
+        self.assertEqual(vc.garbled([{"start": 1, "avg_logprob": -0.2, "compression_ratio": 3.1}]), 1.0, "the same words over and over")
+        self.assertIsNone(vc.garbled([{"start": 0, "avg_logprob": -0.4, "compression_ratio": 1.3}]))
+        clean, rough = {"rough": 0.0, "from": None}, {"rough": 0.5, "from": 2.0}
+        self.assertFalse(vc.verdict(0.8, clean, None)[0])
+        self.assertGreater(vc.take_score(0.92, clean, None), vc.take_score(1.0, rough, None), "clean beats rough")
