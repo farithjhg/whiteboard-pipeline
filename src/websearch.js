@@ -20,13 +20,13 @@ const PAGE_CHARS = 200_000;
 // Which service searches, and with what key: Brave, Serper, SerpApi, Ollama.
 export function searchKey(cfg) {
   const env = cfg?.env ?? {};
-  const brave = env.braveSearchApiKey ?? process.env.BRAVE_SEARCH_API_KEY;
+  const brave = env.braveSearchApiKey;
   if (brave) return { service: 'brave', key: brave };
-  const serper = (env.serperApiKey ?? process.env.SERPER_API_KEY ?? '').trim();
+  const serper = (env.serperApiKey ?? '').trim();
   if (serper) return { service: /^[0-9a-f]{64}$/i.test(serper) ? 'serpapi' : 'serper', key: serper };
-  const serpapi = env.serpapiApiKey ?? process.env.SERPAPI_API_KEY;
+  const serpapi = env.serpapiApiKey;
   if (serpapi) return { service: 'serpapi', key: serpapi };
-  const ollama = env.ollamaApiKey ?? process.env.OLLAMA_API_KEY;
+  const ollama = env.ollamaApiKey;
   if (ollama) return { service: 'ollama', key: ollama };
   return { service: 'brave', key: '' };
 }

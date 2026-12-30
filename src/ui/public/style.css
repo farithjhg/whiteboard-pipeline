@@ -1513,3 +1513,20 @@ dialog.new-video .field textarea, dialog.new-video .field select { font-weight: 
 
 .voice-manage { gap: 6px; margin-top: -4px; }
 .voice-manage .danger:not(:disabled) { color: var(--red); }
+
+/* Channels */
+.channel-pill { padding-right: 4px; }
+.channel-pick { border: 0; background: transparent; font: inherit; font-weight: 600; color: inherit; cursor: pointer; padding: 0 2px; max-width: 220px; }
+.channel-pick:focus-visible { outline: 2px solid var(--blue, #1f4bb8); border-radius: 6px; }
+.channel-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 18px; }
+.channel-card { display: grid; gap: 10px; padding: 16px; border: 1.5px solid var(--line); border-radius: var(--radius-card); background: #fff; box-shadow: var(--shadow-card); }
+.channel-card.active { border-color: var(--green, #2d7a46); }
+.channel-card h3 { margin: 0; }
+.channel-body { display: grid; gap: 6px; }
+.channel-body .said { color: var(--ink-soft); }
+.channel-new:not(:empty) { margin-top: 18px; padding: 18px; border: 1.5px dashed var(--line); border-radius: var(--radius-card); background: #fff; }
+.channel-form { display: grid; gap: 10px; }
+.channel-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px 14px; }
+.channel-form .field { display: grid; gap: 4px; font-weight: 600; font-size: var(--step--1); }
+.channel-form input, .channel-form select, .channel-form textarea { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-sizing: border-box; width: 100%; }
+.danger:not(:disabled) { color: var(--red); }

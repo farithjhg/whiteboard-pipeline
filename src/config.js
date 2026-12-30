@@ -2,6 +2,7 @@
 // or a .env file next to it.
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseEnv } from 'node:util';
 
 export const DEFAULTS = {
   niche: {
@@ -194,8 +195,12 @@ function merge(base, over) {
 }
 
 export function loadConfig(dir = process.cwd()) {
+  // The channel's own .env, read for this channel only: one App can serve
+  // several channels, and one channel's keys must never reach another. A key
+  // set in the shell still counts when the .env does not have it.
   const envFile = path.join(dir, '.env');
-  if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+  const own = fs.existsSync(envFile) ? parseEnv(fs.readFileSync(envFile, 'utf8')) : {};
+  const key = (name) => own[name] ?? process.env[name];
   const file = process.env.WBP_CONFIG ?? path.join(dir, 'wbp.config.json');
   const user = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
   for (const note of retiredSettings(user)) console.warn(`${path.basename(file)}: ${note}`);
@@ -212,13 +217,13 @@ export function loadConfig(dir = process.cwd()) {
   };
   cfg.paths.library = path.resolve(dir, cfg.sound.library);
   cfg.env = {
-    youtubeApiKey: process.env.YOUTUBE_API_KEY,
-    youtubeClientId: process.env.YOUTUBE_CLIENT_ID,
-    youtubeClientSecret: process.env.YOUTUBE_CLIENT_SECRET,
-    braveSearchApiKey: process.env.BRAVE_SEARCH_API_KEY, // web search (src/websearch.js)
-    serperApiKey: process.env.SERPER_API_KEY, // web search, if no Brave key
-    serpapiApiKey: process.env.SERPAPI_API_KEY, // web search (serpapi.com)
-    ollamaApiKey: process.env.OLLAMA_API_KEY, // web search, if neither
+    youtubeApiKey: key('YOUTUBE_API_KEY'),
+    youtubeClientId: key('YOUTUBE_CLIENT_ID'),
+    youtubeClientSecret: key('YOUTUBE_CLIENT_SECRET'),
+    braveSearchApiKey: key('BRAVE_SEARCH_API_KEY'), // web search (src/websearch.js)
+    serperApiKey: key('SERPER_API_KEY'), // web search, if no Brave key
+    serpapiApiKey: key('SERPAPI_API_KEY'), // web search (serpapi.com)
+    ollamaApiKey: key('OLLAMA_API_KEY'), // web search, if neither
   };
   return cfg;
 }

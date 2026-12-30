@@ -1,6 +1,19 @@
 // wbp studio: board, job pages, activity log, command palette and assistant.
 // Zero dependencies; every piece of untrusted text goes in through textContent, never innerHTML.
 const view = document.getElementById('view');
+
+// The channel this tab shows: the page lives at /c/<channel>/, and every
+// address it asks for goes to that channel's App, so two tabs can show two
+// channels. Served alone (wbp ui --only), BASE is empty.
+const BASE = location.pathname.match(/^\/c\/[^/]+/)?.[0] ?? '';
+const CHANNEL = BASE ? decodeURIComponent(BASE.slice(3)) : null;
+const at = (u) => (typeof u === 'string' && u.startsWith('/') && !u.startsWith('//') && !u.startsWith(`${BASE}/`) ? BASE + u : u);
+const pageFetch = window.fetch.bind(window);
+window.fetch = (u, o) => pageFetch(at(u), o);
+const PageEventSource = window.EventSource;
+window.EventSource = class extends PageEventSource {
+  constructor(u, o) { super(at(u), o); }
+};
 let state = null;
 let boardFilter = '';
 let chat = { messages: [], turns: [], focus: '' };
@@ -14,7 +27,7 @@ function h(tag, attrs = {}, ...kids) {
     if (k === 'class') el.className = v;
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (k === 'text') el.textContent = v;
-    else el.setAttribute(k, v === true ? '' : v);
+    else el.setAttribute(k, v === true ? '' : (k === 'src' || k === 'href') ? at(v) : v);
   }
   for (const kid of kids.flat()) {
     if (kid != null && kid !== false) {
@@ -148,7 +161,7 @@ function openLightbox(src, title, caption, extra = null) {
   const d = document.getElementById('lightbox');
   document.getElementById('lightbox-extra').replaceChildren(...(extra ? [extra] : []));
   const img = document.getElementById('lightbox-img');
-  img.src = src;
+  img.src = at(src);
   img.alt = title;
   document.getElementById('lightbox-title').textContent = title;
   document.getElementById('lightbox-caption').textContent = caption || '';
@@ -172,12 +185,13 @@ function renderHeaderMeta() {
   const c = state.config;
   const setup = document.getElementById('setup');
   const pills = [
-    h('span', { class: 'meta-pill' }, h('span', { class: 'dot' }), state.channel),
+    channelPicker(),
     h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), c.scriptModel),
     h('span', { class: 'meta-pill is-local' }, h('span', { class: 'dot' }), 'local render'),
   ];
   if (c.voice) pills.push(h('span', { class: 'meta-pill' }, `voice: ${c.voice}`));
-  pills.push(h('span', { class: 'meta-pill' }, c.privacy));
+  if (c.privacy) pills.push(h('span', { class: 'meta-pill' }, c.privacy));
+  if (state.noChannel) pills.splice(1);
   setup.replaceChildren(...pills);
 
   const reviewCount = state.jobs.filter((j) => ['briefed', 'scripted', 'failed'].includes(j.stage)).length;
@@ -188,7 +202,145 @@ function renderHeaderMeta() {
   document.getElementById('busy').hidden = !state.tasks.some((t) => t.status === 'running');
 }
 
+// ---------- channels ----------
+
+// Every channel this App serves (null: a lone App, wbp ui --only).
+let channels = null;
+async function loadChannels() {
+  try {
+    channels = (await api('GET', '/api/channels')).channels;
+  } catch {
+    channels = null;
+  }
+  return channels;
+}
+
+// The channel in the header: a menu to go to another one, or to manage them.
+function channelPicker() {
+  if (!channels) return h('span', { class: 'meta-pill' }, h('span', { class: 'dot' }), state.channel ?? '');
+  const sel = h('select', { class: 'channel-pick', 'aria-label': 'Channel', title: 'Switch channel' },
+    channels.map((c) => h('option', { value: c.id, text: c.name, ...(c.id === CHANNEL ? { selected: true } : {}) })),
+    !channels.some((c) => c.id === CHANNEL) && h('option', { value: '', text: 'Pick a channel', selected: true }),
+    h('option', { value: '__manage', text: 'Manage channels…' }));
+  sel.addEventListener('change', () => {
+    if (sel.value === '__manage') { location.hash = '#/channels'; sel.value = CHANNEL ?? ''; return; }
+    if (sel.value) location.href = `/c/${encodeURIComponent(sel.value)}/${location.hash.startsWith('#/job') ? '#/board' : location.hash}`;
+  });
+  return h('span', { class: 'meta-pill channel-pill' }, h('span', { class: 'dot' }), sel);
+}
+
+const PROFILE_FIELDS = [
+  ['name', 'Name', 'Vallenatos de mi Tierra'],
+  ['language', 'Language of the videos', 'Spanish'],
+  ['languageCode', 'Language code', 'es'],
+  ['region', 'Region (for YouTube research)', 'CO'],
+  ['audience', 'Who it is for', 'People who grew up with vallenato and want the stories behind the songs'],
+  ['voice', 'How the narration sounds', 'warm, close, like a friend telling a story at a parranda'],
+];
+
+// The form for a channel's profile (channel.json): new, or to edit.
+function profileForm(c, onSave, onCancel) {
+  const p = c?.profile ?? {};
+  const input = (k, label, ph) => {
+    const el = k === 'audience' || k === 'voice'
+      ? h('textarea', { rows: 2, name: k, placeholder: ph }, p[k] ?? '')
+      : h('input', { type: 'text', name: k, placeholder: ph, value: p[k] ?? '' });
+    return h('label', { class: 'field' }, h('span', { text: label }), el);
+  };
+  const format = h('select', { name: 'format' }, ['', 'story', 'explainer'].map((v) => h('option', { value: v, text: v || '(default)', ...(p.format === v || (!p.format && !v) ? { selected: true } : {}) })));
+  const look = h('select', { name: 'look' }, ['', 'sketch', 'color'].map((v) => h('option', { value: v, text: v || '(default)', ...(p.look === v || (!p.look && !v) ? { selected: true } : {}) })));
+  const motifs = h('textarea', { rows: 4, name: 'motifs', placeholder: 'One per line: name: how it looks\ne.g. sombrero vueltiao: the Colombian woven hat, cream with black zigzag bands; never a Mexican sombrero' }, (p.motifs ?? []).join('\n'));
+  const dir = !c && h('input', { type: 'text', name: 'dir', placeholder: '~/<name>-channel (default)' });
+  const form = h('form', { class: 'channel-form', onsubmit: async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form).entries());
+    data.motifs = String(data.motifs ?? '').split('\n').map((x) => x.trim()).filter(Boolean);
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try { await onSave(data); } catch (err) { toast(err.message, true); btn.disabled = false; }
+  } },
+    h('div', { class: 'channel-grid' },
+      ...PROFILE_FIELDS.map(([k, label, ph]) => input(k, label, ph)),
+      h('label', { class: 'field' }, h('span', { text: 'Format' }), format),
+      h('label', { class: 'field' }, h('span', { text: 'Drawing look' }), look)),
+    h('label', { class: 'field' }, h('span', { text: 'Recurring objects (motifs): how the image model must draw them' }), motifs),
+    dir && h('label', { class: 'field' }, h('span', { text: 'Folder' }), dir),
+    h('div', { class: 'row end' },
+      onCancel && h('button', { type: 'button', class: 'quiet', onclick: onCancel }, 'Cancel'),
+      h('button', { type: 'submit', class: 'primary' }, c ? 'Save' : 'Create channel')));
+  return form;
+}
+
+async function channelsView() {
+  await loadChannels();
+  const wrap = h('div', { class: 'channels view-enter' });
+  if (!channels) {
+    wrap.append(h('h1', { text: 'Channels' }), h('p', { class: 'lede', text: 'This App serves one channel only (wbp ui --only). Start it with wbp ui to manage several.' }));
+    return wrap;
+  }
+  const back = () => route();
+  const card = (c) => {
+    const body = h('div', { class: 'channel-body' },
+      h('p', { class: 'meta', text: c.dir }),
+      h('p', { class: 'meta', text: [c.language, c.voice && `voice: ${c.voice}`, `${c.videos} video${c.videos === 1 ? '' : 's'}`, c.uploaded && `${c.uploaded} on YouTube`, c.youtube ? 'YouTube keys set' : 'no YouTube keys'].filter(Boolean).join(' · ') }),
+      c.running.length > 0 && h('p', { class: 'meta', text: `Working now: ${c.running.join(', ')}` }),
+      c.profile.audience && h('p', { class: 'said', text: c.profile.audience }));
+    const tools = h('div', { class: 'row' },
+      c.id !== CHANNEL && h('button', { class: 'primary small', onclick: () => { location.href = `/c/${encodeURIComponent(c.id)}/#/board`; } }, 'Open'),
+      h('button', { class: 'quiet small', onclick: () => {
+        body.replaceChildren(profileForm(c, async (data) => {
+          await api('PUT', `/api/channels/${c.id}`, data);
+          toast(`${data.name} saved`);
+          if (c.id === CHANNEL) state = null;
+          back();
+        }, back));
+      } }, 'Edit'),
+      h('button', { class: 'quiet small danger', disabled: c.running.length > 0, title: c.running.length ? 'Something is running on it' : 'Take it out of the App; its folder stays', onclick: async () => {
+        if (!(await confirmBox(`Remove ${c.name} from the App?`, `Its folder stays as it is, with its videos and voices: ${c.dir}. You can add it again with "Add an existing folder".`, 'Remove'))) return;
+        try {
+          await api('DELETE', `/api/channels/${c.id}`);
+          toast(`${c.name} removed from the App; its folder stays`);
+          if (c.id === CHANNEL) location.href = '/';
+          else back();
+        } catch (err) { toast(err.message, true); }
+      } }, 'Remove'));
+    return h('article', { class: `channel-card${c.id === CHANNEL ? ' active' : ''}` },
+      h('div', { class: 'row between' }, h('h3', { text: c.name }), c.id === CHANNEL ? h('span', { class: 'chip uploaded', text: 'This tab' }) : null),
+      body, tools);
+  };
+  const newBox = h('div', { class: 'channel-new' });
+  const showNew = () => newBox.replaceChildren(h('h2', { text: 'New channel' }),
+    h('p', { class: 'meta', text: 'A folder of its own with channel.json: the Board, Voice, Assistant and Activity of this channel live there. Keys for YouTube and web search go in its .env.' }),
+    profileForm(null, async (data) => {
+      const c = await api('POST', '/api/channels', data);
+      toast(`${c.name} created in ${c.dir}`);
+      location.href = `/c/${encodeURIComponent(c.id)}/#/board`;
+    }, () => newBox.replaceChildren()));
+  const existing = async () => {
+    const dir = await askBox('Add an existing folder', 'The folder of a channel made before: it has a wbp.config.json or a channel.json.', '~/my-channel', 'Add');
+    if (!dir) return;
+    try {
+      const c = await api('POST', '/api/channels', { existing: dir });
+      toast(`${c.name} added`);
+      back();
+    } catch (err) { toast(err.message, true); }
+  };
+  wrap.append(
+    h('div', { class: 'row between' },
+      h('h1', { text: 'Channels' }),
+      h('div', { class: 'row' },
+        h('button', { class: 'quiet', onclick: existing }, 'Add an existing folder'),
+        h('button', { class: 'primary', onclick: showNew }, 'New channel'))),
+    h('p', { class: 'lede', text: 'Each channel has its own videos, voice, keys and settings. Pick one in the menu at the top; each tab stays on its own channel.' }),
+    newBox,
+    h('div', { class: 'channel-list' }, channels.map(card)),
+  );
+  if (!channels.length) showNew();
+  return wrap;
+}
+
 async function refresh() {
+  if (channels === null && !refresh.asked) { refresh.asked = true; await loadChannels(); }
   state = await api('GET', '/api/state');
   renderHeaderMeta();
   // A page opened (or reloaded) while something runs on the Mac follows it
@@ -1339,7 +1491,7 @@ function soundBox(d) {
     const set = () => {
       const f = sel.value;
       audio.hidden = !f;
-      if (f) audio.src = f.startsWith('local/') ? `/files/${id}/${f}` : `/music/${encodeURIComponent(f).replace(/%2F/g, '/')}`;
+      if (f) audio.src = at(f.startsWith('local/') ? `/files/${id}/${f}` : `/music/${encodeURIComponent(f).replace(/%2F/g, '/')}`);
     };
     sel.addEventListener('change', set);
     set();
@@ -1603,7 +1755,7 @@ function clipBox(d) {
   const audio = h('audio', { controls: true, preload: 'metadata' });
   const rightsSlot = h('div');
   const setSrc = () => {
-    audio.src = `/files/${id}/${sources.find((x) => x.id === pick.value).url}`;
+    audio.src = at(`/files/${id}/${sources.find((x) => x.id === pick.value).url}`);
     rightsSlot.replaceChildren(rightsForm(d, `uploads/${pick.value}.m4a`));
   };
   pick.addEventListener('change', setSrc);
@@ -2028,7 +2180,7 @@ async function route() {
     stopMic();
   }
   const [, page, arg] = location.hash.split('/');
-  const active = page === 'job' ? 'board' : page || 'board';
+  const active = page === 'job' ? 'board' : state?.noChannel ? 'channels' : page || 'board';
   for (const a of document.querySelectorAll('[data-nav]')) {
     if (a.dataset.nav === active) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -2040,6 +2192,7 @@ async function route() {
     else if (page === 'assistant') node = assistantView();
     else if (page === 'voice') node = await voiceView();
     else if (page === 'activity') node = activityView(arg);
+    else if (page === 'channels' || state.noChannel) node = await channelsView();
     else node = boardView();
     view.replaceChildren(node);
   } catch (err) {

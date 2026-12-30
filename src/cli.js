@@ -65,7 +65,7 @@ const HELP = `wbp: whiteboard video pipeline
   wbp auth-youtube                 sign in to the YouTube channel (once)
   wbp upload [--limit N]           upload rendered videos (private or scheduled)
   wbp run [--brief N] [--draft N]  upload rendered videos (and optionally brief/draft N); for cron
-  wbp ui [--port N]                open the pipeline and its assistant in the browser
+  wbp ui [--port N] [--only]       open every channel in the browser (--only: just this folder's)
   wbp status                       every job and its stage
   wbp retry <id>                   put a failed job back where it failed
 `;
@@ -324,10 +324,21 @@ async function main(argv) {
       }
     }
     case 'ui': {
-      const { startServer } = await import('./ui/server.js');
-      const { port } = await startServer({ cfg, port: num(o.port) });
-      const url = `http://127.0.0.1:${port}/`;
-      console.log(`wbp ui for ${path.basename(cfg.paths.root)}: ${url}  (Ctrl+C to stop)`);
+      // One App for every channel (src/ui/hub.js); --only serves just this
+      // folder's channel, as before.
+      let url;
+      if (o.only) {
+        const { startServer } = await import('./ui/server.js');
+        const { port } = await startServer({ cfg, port: num(o.port) });
+        url = `http://127.0.0.1:${port}/`;
+        console.log(`wbp ui for ${path.basename(cfg.paths.root)}: ${url}  (Ctrl+C to stop)`);
+      } else {
+        const { startHub, hubHome } = await import('./ui/hub.js');
+        const { port, hub } = await startHub({ port: num(o.port) ?? cfg.ui?.port ?? 4777, open: [cfg.paths.root] });
+        url = hub.last ? `http://127.0.0.1:${port}/c/${hub.last}/` : `http://127.0.0.1:${port}/`;
+        console.log(`wbp ui: ${hub.list.length} channel${hub.list.length === 1 ? '' : 's'} (${hub.list.map((c) => c.id).join(', ') || 'none yet'}) at http://127.0.0.1:${port}/  (Ctrl+C to stop)`);
+        console.log(`  the list is kept in ${path.join(hubHome(), 'channels.json')}`);
+      }
       if (!o['no-open'] && process.platform === 'darwin') (await import('node:child_process')).spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
       return new Promise(() => {});
     }
