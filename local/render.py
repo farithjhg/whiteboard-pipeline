@@ -65,14 +65,19 @@ LOOKS = {"sketch": STYLE, "color": COLOR_STYLE}
 
 DRAWINGS_SCHEMA = {
     "type": "object",
-    "required": ["scenes"],
+    "required": ["people", "scenes"],
     "properties": {
+        # Settled before the scenes, so the same person wears the same clothes in all of them.
+        "people": {"type": "array", "items": {"type": "object", "required": ["who", "seen_as"], "properties": {
+            "who": {"type": "string"}, "seen_as": {"type": "string"}}}},
         "scenes": {
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["index", "drawing"],
-                "properties": {"index": {"type": "integer"}, "drawing": {"type": "string"},
+                "required": ["index", "idea", "drawing"],
+                # idea comes first: the model settles what the scene must
+                # say before it writes the picture.
+                "properties": {"index": {"type": "integer"}, "idea": {"type": "string"}, "drawing": {"type": "string"},
                                "cast": {"type": "array", "items": {"type": "string"}}},
             },
         }
@@ -952,11 +957,35 @@ def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str 
     return cast[:5]
 
 
+# How to describe a picture so the image model draws it: shared by the
+# storyboard writer and the art director. Each line answers a way real scenes
+# failed (busts that filled the page, two men who came out as the same man, a
+# loose instrument that ended up in someone's hands).
+def picture_rules(cast: bool) -> str:
+    """With a cast, people go by name and their clothes are added later."""
+    know = ("by name" if cast else "one thing to know them by (a blue shirt, grey hair)")
+    colors = "" if cast else " Two people in a scene never wear the same color."
+    return (
+        "- One moment, with one clear action that a viewer understands with the sound off. Feelings show in the face "
+        "and the body (leaning in, chin up, mouth open, arms thrown wide).\n"
+        "- One to three people, each seen whole from head to feet, small on the page. A crowd or a whole town is three "
+        "or four small people close together, reacting.\n"
+        f"- Describe the people one at a time: where each one is (on the left, on the right), {know}, and what they "
+        f"are doing.{colors}\n"
+        "- At most one object besides what the people hold or wear, and only if the story needs it. An instrument is "
+        "always in the hands of the person playing it, one instrument each.\n"
+        "- Plain everyday words for things that can be seen. Turn an abstract idea into something people do. Avoid "
+        "words an image model can take for something else (\"a curling wave\" became a curling stone; say \"a tall "
+        "breaking ocean wave\").\n"
+        "- Say only what is in the picture, never what is missing from it.\n"
+    )
+
+
 def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
                    look: str = "sketch", motifs: list[str] | None = None,
                    cast: list[dict] | None = None, setting: str | None = None,
                    pictures: list[str] | None = None) -> list[dict]:
-    """One drawing per scene: {"drawing": str, "cast": [names of cast members in it]}.
+    """One drawing per scene: {"idea": what it must say, "drawing": str, "cast": [names of cast members in it]}.
     `pictures` are the story beats' "Picture:" lines, the writer's own idea
     for each scene, where there is one."""
     hint = lambda i: f"\n   (the script's picture for this scene: {pictures[i]})" if pictures and pictures[i] else ""
@@ -968,7 +997,8 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     else:
         how = "Do not describe colors. "
     if motifs:
-        how += ("Whenever one of these appears, draw it exactly as described here:\n"
+        how += ("These recurring objects are drawn the same way every time. Call each one by exactly its name (the "
+                "words before the colon) and never describe it: its look is added for you.\n"
                 + "\n".join(f"- {m}" for m in motifs) + "\n")
     if cast:
         how += ("These characters recur. Refer to them by these names only and never describe their clothes, "
@@ -976,21 +1006,32 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
                 "someone else). List in \"cast\" the names of the ones in each scene. A real person named in the "
                 "narration who is not on this list is a different, separate figure, never one of these:\n"
                 + "\n".join(f"- {c['name']}" for c in cast) + "\n")
+    else:
+        how += ("The image model does not know who anybody is: never write a person's name in a drawing, say what "
+                "is seen (\"a man in a blue shirt\"). First list in \"people\" everyone who appears in more than one "
+                "scene: who they are in the story, and seen_as, the few words they are drawn by (one shirt, each "
+                "person a different one, and a hat if they have one). Use those same words in every scene they are in, "
+                "also in scenes that speak of them without a name (\"two rivals\"). ")
     place = setting or "the place and culture of the story"
     prompt = (
-        f'Video title: "{title}"\n\nVisual guidance from the script writer: {visual or "none"}\n\n'
+        f'Video title: "{title}"\n\nLoose ideas from the script writer (written before the scenes were split, so they '
+        f'do not match them one by one; use one only where it fits): {visual or "none"}\n\n'
         f"Narration, split into {len(scenes)} scenes:\n{numbered}\n\n"
-        "For every scene, describe ONE simple whiteboard drawing that shows what the narration says "
-        "while it is spoken. Where the script gives a picture for a scene, draw that, made concrete. "
-        "Describe concrete objects, people (as simple figures), arrows and their "
-        "arrangement, in one to three sentences. Show a moment that is happening, caught in the middle of an "
-        "action (he scratches out a line and stares at the page), never people posing or presenting to the "
-        "viewer. Nobody in the scene draws, writes or points at a board, a screen or the picture itself: the "
-        "drawing is the explanation, never someone showing it. Where it fits, add one or two small, specific, lived-in details of "
-        f"{place} (a worn object, something left on a table), never a full background, and never the same "
-        "detail in scene after scene. Do not draw maps, flags or diagrams: show places and journeys through "
-        "people and objects (a suitcase, a bus, a small airplane). Keep recurring "
-        f"characters and motifs the same across scenes. Write every description in English, whatever the "
+        + ("Leave \"people\" empty. " if cast else "") +
+        "You are the storyboard artist. Read the whole narration first: the drawings, one after another, tell "
+        "one story. For every scene write:\n"
+        "idea: in one short sentence, what the viewer must understand or feel in this scene, and what makes it "
+        "different from the scene before.\n"
+        "drawing: ONE simple whiteboard drawing that shows that idea, in two to four short sentences. Where the "
+        "script gives a picture for a scene, draw that, made concrete.\n\n"
+        f"Rules for every drawing:\n{picture_rules(bool(cast))}"
+        "- Catch people in the middle of an action (he scratches out a line and stares at the page), never posing "
+        "or presenting to the viewer. Nobody draws, writes or points at a board, a screen or the picture itself.\n"
+        "- Change the arrangement from scene to scene: one person alone, two face to face, a small group.\n"
+        f"- Clothes and objects belong to {place}.\n"
+        "- Do not draw maps, flags or diagrams: show places and journeys through people and objects (a suitcase, "
+        "a bus, a small airplane).\n\n"
+        "Write everything in English, whatever the "
         f"narration's language. {how}"
         "No words, labels or numbers in the drawing. Do not describe the drawing style, the background "
         f"or the medium. Return exactly {len(scenes)} items with index 1 to {len(scenes)}."
@@ -1007,7 +1048,7 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
             listed = [names[n.strip().lower()] for n in x.get("cast") or [] if n.strip().lower() in names]
             # Also catch a name used in the text but left off the list.
             listed += [n for k, n in names.items() if k in d.lower() and n not in listed]
-            items[int(x["index"])] = {"drawing": d, "cast": listed}
+            items[int(x["index"])] = {"idea": (x.get("idea") or "").strip(), "drawing": d, "cast": listed}
         if all(i + 1 in items for i in range(len(scenes))):
             return [items[i + 1] for i in range(len(scenes))]
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
@@ -1194,16 +1235,25 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
     badly, from what the checks saw and what the person asked for."""
     who = [c for c in cast or [] if c["name"] in (sc.get("cast") or [])]
     seen = [x for x in seen if x]
-    tried = list(dict.fromkeys(r["from"] for r in sc.get("rewrites") or [] if r.get("from") and r["from"] != sc["drawing"]))
+    # What the scene set out to show: without it every rewrite drops a little
+    # more, until a duel is "two people face each other".
+    first = next((r["from"] for r in sc.get("rewrites") or [] if r.get("from")), sc["drawing"])
+    # Asked for in an earlier round: still wanted in this one.
+    asked = [x for x in dict.fromkeys(r.get("note", "") for r in sc.get("rewrites") or []) if x and x != note]
+    tried = list(dict.fromkeys(r["from"] for r in sc.get("rewrites") or [] if r.get("from") and r["from"] not in (sc["drawing"], first)))
     prompt = (
         "You are the art director of a whiteboard explainer video. The image model drew this scene badly; "
         "write a new description for it.\n\n"
         f"Narration during the scene: {sc['narration']}\n"
-        f"The description it was given: {sc['drawing']}\n"
+        + (f"What the viewer must understand or feel: {sc['idea']}\n" if sc.get("idea") else "")
+        + (f"The first description, for what the scene set out to show: {first}\n" if first != sc["drawing"] else "")
+        + f"The description it was given: {sc['drawing']}\n"
         + ("What the checker saw in the drawings it made:\n" + "\n".join(f"- {x}" for x in seen[-6:]) + "\n" if seen else "")
         + ("Descriptions already tried, which also failed (write something different):\n"
            + "\n".join(f"- {x}" for x in tried[-4:]) + "\n" if tried else "")
-        + (f"What the person making the video asks for: {note}\n" if note else "")
+        + ("Asked for before, and still wanted unless the new request says otherwise:\n"
+           + "\n".join(f"- {x}" for x in asked[-3:]) + "\n" if asked else "")
+        + (f"What the person making the video asks for, which comes before any rule below: {note}\n" if note else "")
         + ("The characters, whose looks the image model is given separately:\n"
            + "\n".join(f"- {c['name']}: {c['look']}" for c in who) + "\n"
            "Keep them by name and do not describe their looks or clothes: never dress them differently from "
@@ -1212,11 +1262,15 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
         + ("This channel's recurring objects, whose looks the image model is given when their name is in the "
            "description. If one is in the scene, call it by exactly this name and do not describe it: "
            + "; ".join(motif_name(m) for m in motifs) + "\n" if motifs else "")
-        + "\nRules: one to three sentences in English. Show the main idea with one or two big, concrete objects in "
-        "plain everyday words, and leave out the rest. Avoid words an image model can take for something else "
-        "(\"a curling wave\" became a curling stone; say \"a tall breaking ocean wave\"). Say which way arrows "
-        "point. Nobody draws on or points at a board or screen. No words, labels or numbers in the drawing. Do not "
-        "describe the style, the background or the medium."
+        + "\nKeep what the scene is about: who is in it, what they do to each other and what they feel. Do not just "
+        "reorder the words or cut them down: solve what the checker saw by showing the same idea another way.\n"
+        "- Crowded, or ran off the edges: take out objects first, then furniture, then people; never the action.\n"
+        "- Something was held or placed wrong: leave that object out, or give it to someone who uses it.\n"
+        "- People got mixed up: tell them apart by where they are" + ("" if who else " and shirt color") + ", or show one of them alone.\n"
+        "- It keeps failing: pick another moment of the same idea.\n"
+        f"\nRules, in two to four short sentences in English:\n{picture_rules(bool(who))}"
+        "- Say which way arrows point. Nobody draws on or points at a board or screen. No words, labels or numbers "
+        "in the drawing. Do not describe the style, the background or the medium."
         + (" Name the main color of each important object." if look == "color" else "")
     )
     # One to three sentences take gemma4 well under a minute; an answer that
@@ -1409,7 +1463,7 @@ def main(argv: list[str] | None = None) -> None:
         manifest["cast"] = cast
         for i, d in zip(body_idx, new):
             sc = manifest["scenes"][i]
-            sc.update(drawing=d["drawing"], cast=d["cast"], check=None)
+            sc.update(idea=d["idea"], drawing=d["drawing"], cast=d["cast"], check=None)
             (work / f"scene_{sc['n']:02d}.png").unlink(missing_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
     if not manifest or [key(sc) for sc in manifest["scenes"]] != [key(sc) for sc in planned]:
@@ -1440,7 +1494,7 @@ def main(argv: list[str] | None = None) -> None:
             elif p.get("opening"):
                 sc = {**spec, "drawing": OPENING_DRAWING, "seed": a.seed - 100, "check": None}
             else:
-                sc = {**spec, "drawing": fresh[key(p)]["drawing"], "cast": fresh[key(p)]["cast"], "seed": a.seed + i * 100, "check": None}
+                sc = {**spec, "idea": fresh[key(p)]["idea"], "drawing": fresh[key(p)]["drawing"], "cast": fresh[key(p)]["cast"], "seed": a.seed + i * 100, "check": None}
                 if p["narration"] in old_words:
                     sc["was_voice"] = old_words[p["narration"]]["n"]
             sc["was"] = sc.get("n")

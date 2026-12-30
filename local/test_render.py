@@ -928,9 +928,9 @@ class EndToEnd(unittest.TestCase):
                 self.assertFalse([c for c in FakeOllama.calls if c[1] == "/v1/audio/speech"], "voice is not regenerated")
                 chats = [c[2]["messages"][-1]["content"] for c in FakeOllama.calls if c[1] == "/api/chat" and "images" not in c[2]["messages"][-1]]
                 self.assertFalse(any(c.startswith("CAST LIST") for c in chats), "still no cast for an explainer")
-                self.assertIn("lived-in details of the Colombian Caribbean coast", chats[0])
-                self.assertIn("caught in the middle of an action", chats[0])
-                self.assertIn("Nobody in the scene draws", chats[0])
+                self.assertIn("belong to the Colombian Caribbean coast", chats[0])
+                self.assertIn("Catch people in the middle of an action", chats[0])
+                self.assertIn("Nobody draws, writes or points", chats[0])
                 self.assertNotIn("- the composer", chats[0])
                 self.assertIn("Do not draw maps", chats[0])
         finally:
@@ -1303,6 +1303,30 @@ class AgentLog(unittest.TestCase):
         self.assertEqual(steps[2]["id"], steps[3]["id"])
 
 
+class Storyboard(unittest.TestCase):
+    def ask(self, **kw):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["content"])
+                return {"scenes": [{"index": 1, "idea": " It is a duel. ", "drawing": "The singer shouts."}]}
+
+        return render.write_drawings(Ol(), "m", "T", "", ["uno"], **kw)[0], asked[0]
+
+    def test_each_scene_keeps_the_idea_behind_its_drawing(self):
+        self.assertEqual(self.ask()[0]["idea"], "It is a duel.")
+
+    def test_people_go_by_what_is_seen_or_by_their_cast_name(self):
+        _, p = self.ask()
+        self.assertIn("never write a person's name", p)
+        self.assertIn("a blue shirt", p)
+        self.assertIn('First list in "people"', p)
+        _, p = self.ask(cast=[{"name": "the singer", "look": "blue shirt"}])
+        self.assertNotIn("never write a person's name", p)
+        self.assertNotIn("a blue shirt", p, "a cast member's clothes are added later")
+
+
 class ArtDirector(unittest.TestCase):
     def test_a_failed_pixel_test_says_what_to_do(self):
         self.assertIn("white space all around", render.check_note(None, "edges are not white (85% white)"))
@@ -1327,8 +1351,27 @@ class ArtDirector(unittest.TestCase):
         self.assertIn("- the young woman: a red floral dress", p)
         self.assertNotIn("blue shirt", p, "only the characters in the scene")
         self.assertIn("no wedding dress", p)
-        self.assertIn("- A bride and a groom.", p)
+        self.assertIn("set out to show: A bride and a groom.", p)
         self.assertEqual(p.count("white wedding dress."), 1, "the current description is not listed as tried")
+
+    def test_it_keeps_what_the_scene_set_out_to_show(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["content"])
+                return {"drawing": "new"}
+
+        sc = {"n": 4, "narration": "n", "idea": "A duel in front of the town.", "drawing": "Two people face each other.",
+              "rewrites": [{"from": "Two rivals duel, chins up.", "note": "both play accordions"}, {"from": "Two people play."}]}
+        render.rewrite_drawing(Ol(), "m", sc, ["crowded"], "add the town")
+        p = asked[0]
+        self.assertIn("must understand or feel: A duel in front of the town.", p)
+        self.assertIn("set out to show: Two rivals duel, chins up.", p)
+        self.assertEqual(p.count("Two rivals duel"), 1, "the first description is not also listed as tried")
+        self.assertIn("- Two people play.", p)
+        self.assertIn("- both play accordions", p, "what was asked for before is not forgotten")
+        self.assertIn("comes before any rule below: add the town", p)
 
     def test_a_stalled_art_director_keeps_the_description(self):
         asked = {}
