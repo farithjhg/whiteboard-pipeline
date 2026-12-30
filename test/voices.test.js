@@ -32,6 +32,7 @@ test('the render speaks in the video\'s own voice, else the channel\'s', () => {
 async function setup() {
   const root = tmpDir();
   const cfg = makeCfg(root, { render: { python: process.execPath, voice: 'Hugh' } });
+  cfg.paths.configFile = path.join(root, 'wbp.config.json');
   fs.mkdirSync(path.join(root, 'voice'), { recursive: true });
   for (const ext of ['wav', 'txt']) fs.writeFileSync(path.join(root, 'voice', `mine.${ext}`), 'x');
   const store = new Store(cfg.paths.data);
@@ -99,6 +100,42 @@ test('several scenes are improved in one render, each with its own note', async 
     for (const bad of [{}, [], { x: 'a' }, { 0: 'a' }, 'text']) {
       assert.equal((await s.call('POST', '/api/run', { action: 'render', id: s.job.id, improveNotes: bad })).status, 400, JSON.stringify(bad));
     }
+  } finally {
+    s.close();
+  }
+});
+
+test('a voice can be renamed and deleted, without breaking what uses it', async () => {
+  const s = await setup();
+  const dir = path.join(s.cfg.paths.root, 'voice');
+  fs.mkdirSync(path.join(dir, 'pruebas'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'pruebas', 'mine.wav'), 'x');
+  for (const ext of ['wav', 'txt']) fs.writeFileSync(path.join(dir, `other.${ext}`), 'x');
+  try {
+    await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: { kind: 'clone', name: 'mine' } });
+    const use = await s.call('POST', '/api/voice/mine/use', {});
+    assert.equal(use.status, 200, JSON.stringify(use.json));
+
+    assert.equal((await s.call('POST', '/api/voice/mine/rename', { to: 'other' })).status, 409, 'not over another voice');
+    assert.equal((await s.call('POST', '/api/voice/mine/rename', { to: '../x' })).status, 400);
+    const r = await s.call('POST', '/api/voice/mine/rename', { to: 'mi voz' });
+    assert.equal(r.status, 200);
+    assert.ok(fs.existsSync(path.join(dir, 'mi_voz.wav')) && fs.existsSync(path.join(dir, 'pruebas', 'mi_voz.wav')));
+    assert.ok(!fs.existsSync(path.join(dir, 'mine.wav')));
+    assert.equal(JSON.parse(fs.readFileSync(s.cfg.paths.configFile, 'utf8')).render.clone.refAudio, 'voice/mi_voz.wav', 'the channel follows');
+    assert.deepEqual(new Store(s.cfg.paths.data).get(s.job.id).voice, { kind: 'clone', name: 'mi_voz' }, 'the video follows');
+
+    assert.equal((await s.call('DELETE', '/api/voice/mi_voz')).status, 409, 'it narrates new videos');
+    await s.call('POST', '/api/voice/other/use', {});
+    const used = await s.call('DELETE', '/api/voice/mi_voz');
+    assert.equal(used.status, 409, 'a video waiting to be rendered chose it');
+    assert.match(used.json.error, /Change its voice first/);
+    await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: null });
+    const del = await s.call('DELETE', '/api/voice/mi_voz');
+    assert.equal(del.status, 200);
+    assert.ok(!fs.existsSync(path.join(dir, 'mi_voz.wav')));
+    assert.ok(fs.existsSync(path.join(s.cfg.paths.root, del.json.deleted, 'mi_voz.wav')), 'kept in voice/deleted');
+    assert.deepEqual((await s.call('GET', '/api/voices')).json.clones.map((c) => c.name), ['other']);
   } finally {
     s.close();
   }

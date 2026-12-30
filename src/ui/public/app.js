@@ -1966,10 +1966,24 @@ async function voiceView() {
       } catch (err) { toast(err.message, true); }
     } }, 'Use for narration');
 
+    const rename = async () => {
+      const to = await askBox(`Rename ${x.name}`, 'Letters, digits, - and _ (spaces become _). Videos that chose this voice keep it under the new name.', 'e.g. narrador_costeno', 'Rename');
+      if (!to || to === x.name) return;
+      try { await api('POST', `/api/voice/${x.name}/rename`, { to }); toast(`Renamed to ${to.replace(/\s+/g, '_')}`); await refresh(); route(); } catch (err) { toast(err.message, true); }
+    };
+    const remove = async () => {
+      if (!(await confirmBox(`Delete ${x.name}?`, 'Its recording, words and test go to the voice/deleted folder of this channel, from where they can be put back by hand. Videos already rendered keep their sound.', 'Delete'))) return;
+      try { const r = await api('DELETE', `/api/voice/${x.name}`); toast(`${x.name} moved to ${r.deleted}`); route(); } catch (err) { toast(err.message, true); }
+    };
+    const menu = h('div', { class: 'row voice-manage' },
+      h('button', { class: 'quiet small', title: 'Give this voice another name', onclick: rename }, 'Rename'),
+      h('button', { class: 'quiet small danger', disabled: x.active, title: x.active ? 'It narrates new videos: use another voice first' : 'Move this voice to voice/deleted', onclick: remove }, 'Delete'));
+
     return h('article', { class: `voice-card${x.active ? ' active' : ''}` },
       h('div', { class: 'row between' },
         h('h3', { text: x.name }),
         x.active ? h('span', { class: 'chip uploaded', text: 'Narrating new videos' }) : useBtn),
+      menu,
       h('p', { class: 'meta', text: `${x.seconds ?? '?'} s kept${x.source ? `, ${x.source === 'upload' ? 'uploaded file' : 'recorded here'}` : ''}, ${ago(x.createdAt)}` }),
       h('div', { class: 'pair' },
         h('div', {}, h('p', { class: 'label', text: 'Reference' }), h('audio', { controls: true, preload: 'none', src: `/voice-files/${x.name}.wav` })),

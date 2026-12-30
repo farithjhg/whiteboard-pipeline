@@ -95,6 +95,12 @@ export function newName(dir, label) {
 }
 
 // Set render.clone in wbp.config.json, keeping every other setting as it is.
+// A voice's files, relative to voice/: the recording, its words, its notes
+// and its test.
+function voiceFiles(d, name) {
+  return [`${name}.wav`, `${name}.txt`, `${name}.json`, path.join('pruebas', `${name}.wav`)].filter((f) => fs.existsSync(path.join(d, f)));
+}
+
 export function useVoice(cfg, name) {
   const file = cfg.paths.configFile;
   const json = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
@@ -330,6 +336,43 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       await readJson(req);
       useVoice(cfg, g[1]);
       return send(res, 200, list()), true;
+    }
+
+    // Rename a voice: its files, the channel's setting if it narrates, and
+    // the videos that chose it.
+    if (req.method === 'POST' && (g = /^\/api\/voice\/([^/]+)\/rename$/.exec(pathname))) {
+      busy();
+      needVoice(g[1]);
+      const from = g[1];
+      const to = String((await readJson(req)).to ?? '').trim().replace(/\s+/g, '_');
+      if (!NAME.test(to)) throw new HttpError(400, 'A name is 1 to 48 letters, digits, - or _');
+      if (to === from) return send(res, 200, list()), true;
+      if (voiceFiles(dir(), to).length) throw new HttpError(409, `There is already a voice called ${to}`);
+      for (const f of voiceFiles(dir(), from)) fs.renameSync(path.join(dir(), f), path.join(dir(), f.replace(from, to)));
+      if (path.basename(cfg.render.clone?.refAudio ?? '', '.wav') === from) useVoice(cfg, to);
+      const store = app.ctx().store;
+      for (const job of store.all()) {
+        if (job.voice?.kind === 'clone' && job.voice.name === from) store.update(job.id, { voice: { kind: 'clone', name: to } });
+      }
+      return send(res, 200, list()), true;
+    }
+
+    // Delete a voice: it goes to voice/deleted/, from where it can be put
+    // back by hand. Not the one narrating new videos, nor one a video waiting
+    // to be rendered has chosen.
+    if (req.method === 'DELETE' && (g = /^\/api\/voice\/([^/]+)$/.exec(pathname))) {
+      busy();
+      needVoice(g[1]);
+      const name = g[1];
+      if (path.basename(cfg.render.clone?.refAudio ?? '', '.wav') === name) {
+        throw new HttpError(409, `${name} narrates new videos. Use another voice for narration first.`);
+      }
+      const users = app.ctx().store.all().filter((j) => j.voice?.kind === 'clone' && j.voice.name === name && !['rendered', 'uploaded', 'rejected'].includes(j.stage));
+      if (users.length) throw new HttpError(409, `${users.map((j) => j.script?.title ?? j.source?.title ?? j.id).join(', ')} ${users.length > 1 ? 'are' : 'is'} narrated by ${name}. Change ${users.length > 1 ? 'their' : 'its'} voice first.`);
+      const bin = path.join(dir(), 'deleted', `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+      fs.mkdirSync(bin, { recursive: true });
+      for (const f of voiceFiles(dir(), name)) fs.renameSync(path.join(dir(), f), path.join(bin, path.basename(f)));
+      return send(res, 200, { ...list(), deleted: path.relative(cfg.paths.root, bin) }), true;
     }
 
     if (req.method === 'GET' && (g = /^\/voice-files\/(.+)$/.exec(pathname))) {
