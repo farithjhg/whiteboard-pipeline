@@ -89,3 +89,17 @@ test('a recording has no narrator to choose, and a rendered video must be unatta
     s.close();
   }
 });
+
+test('several scenes are improved in one render, each with its own note', async () => {
+  const cfg = makeCfg('/ch', { render: { python: '/py' } });
+  const args = renderCommand(cfg, 'v1', { improveNotes: { 3: 'Colombian hats', 6: '' } })[1];
+  assert.deepEqual(JSON.parse(args[args.indexOf('--improve-notes') + 1]), { 3: 'Colombian hats', 6: '' });
+  const s = await setup();
+  try {
+    for (const bad of [{}, [], { x: 'a' }, { 0: 'a' }, 'text']) {
+      assert.equal((await s.call('POST', '/api/run', { action: 'render', id: s.job.id, improveNotes: bad })).status, 400, JSON.stringify(bad));
+    }
+  } finally {
+    s.close();
+  }
+});

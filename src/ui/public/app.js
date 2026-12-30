@@ -753,7 +753,7 @@ function renderSection(d, { canAttach }) {
     }
   }
 
-  const failedScenes = L?.scenes.filter((s) => s.check && !s.check.passed) ?? [];
+  const failedScenes = L?.scenes.filter((s) => s.image && s.check && !s.check.passed && s.check.source !== 'upload') ?? [];
   const actions = h('div', { class: 'row', style: 'margin-top:16px' });
   if (job.stage === 'approved' && !mine) {
     actions.append(h('button', {
@@ -812,12 +812,16 @@ function renderSection(d, { canAttach }) {
     bits.push(
       h('div', { class: 'scenes-head' },
         h('h3', { text: `Scenes (${L.scenes.length})` }),
-        failedScenes.length > 0 && h('span', { class: 'chip failed', text: `${failedScenes.length} did not pass check` }),
+        failedScenes.length > 0 && h('div', { class: 'row scenes-head-tools' },
+          h('span', { class: 'chip failed', text: `${failedScenes.length} did not pass the check` }),
+          job.stage === 'approved' && !running && h('button', {
+            class: 'primary small',
+            title: 'One render: the art director looks at each of these drawings, rewrites its description and draws it again. The voice and the other scenes are kept.',
+            onclick: (e) => improveDialog(job, failedScenes, e.currentTarget),
+          }, failedScenes.length > 1 ? `Improve the ${failedScenes.length} that failed` : 'Improve the one that failed')),
       ),
     );
-    if (failedScenes.length) {
-      bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: 'Press Improve on a scene: the art director looks at the drawing, rewrites its description and draws it again. Say what to change, or leave it to the agent.' }));
-    }
+    bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: 'Improve: the art director looks at the drawing, rewrites its description and draws it again; the voice and the other scenes stay. Say what to change, or leave it to the agent.' }));
     if (job.stage === 'approved' && running) {
       bits.push(h('p', { class: 'meta', style: 'margin-top:6px', text: mine
         ? 'Improve and Replace image come back when this render or the director finishes. The Models panel shows what it is doing.'
@@ -825,7 +829,8 @@ function renderSection(d, { canAttach }) {
     }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
-      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : `✗ ${c.vision?.problems || c.pixels}`;
+      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : '✗ Check failed';
+      const problem = c && !c.passed && c.source !== 'upload' ? checkProblem(c) : '';
       const editable = job.stage === 'approved' && !running;
       const failed = c && !c.passed && c.source !== 'upload';
       // While a render or the director runs, the buttons stay in view, greyed
@@ -837,13 +842,7 @@ function renderSection(d, { canAttach }) {
         s.image && c?.source !== 'upload' && h('button', {
           class: `${failed ? 'primary' : 'quiet'} small`,
           title: 'The art director looks at this drawing, rewrites its description and draws it again. The voice and the other scenes are kept.',
-          onclick: async (e) => {
-            const note = await askBox(`Improve scene ${s.n}`,
-              `Now: ${s.drawing}${failed ? `\nThe check said: ${c.vision?.problems || c.pixels}` : ''}\n\nWhat should change? Leave it empty and the agent decides from what it sees.`,
-              'e.g. the arrow points up the hill; no people; draw the bus from the side', 'Improve');
-            if (note === null) return;
-            act('render', { id: job.id, improve: s.n, note }, e.currentTarget);
-          },
+          onclick: (e) => improveDialog(job, [s], e.currentTarget),
         }, s.rewrites ? `Improve again (${s.rewrites})` : 'Improve'),
         pickButton('Replace image', 'image/*', async (f) => {
           await sendMedia(job.id, 'scene-image', f, s.n);
@@ -869,11 +868,12 @@ function renderSection(d, { canAttach }) {
               },
             }, h('img', { src: imgUrl, alt: s.drawing, loading: 'lazy' }))
           : h('div', { class: 'empty', text: 'Not drawn yet' }),
-        h('figcaption', { style: 'display:grid;gap:5px' },
+        h('figcaption', { class: 'scene-cap' },
           h('div', { class: 'scene-top' },
             h('strong', { text: `Scene ${s.n}` }),
             verdict && h('span', { class: `verdict ${c.passed ? 'good' : 'bad'}`, text: verdict }),
           ),
+          problem && h('p', { class: 'check-note', text: problem }),
           h('p', { class: 'said', text: `“${s.narration}”` }),
           promptBox(job, s, editable && c?.source !== 'upload'),
           imageTools,
@@ -890,6 +890,53 @@ function renderSection(d, { canAttach }) {
   }
 
   return h('section', {}, bits);
+}
+
+// What the check found wrong with a drawing, in a sentence.
+function checkProblem(c) {
+  const p = c.vision?.problems?.trim();
+  if (p) return p;
+  if (/edges are not white/.test(c.pixels ?? '')) return 'The drawing runs off the edges: there is not enough white around it.';
+  return c.pixels ? `The picture failed the pixel check (${c.pixels}).` : 'The drawing did not pass the check.';
+}
+
+// Improve one scene or several in one render. Each row shows the drawing,
+// what the check found and a note; an empty note leaves it to the art
+// director, who starts from what the check found.
+function improveDialog(job, scenes, btn) {
+  const rows = scenes.map((s) => {
+    const c = s.check;
+    const failed = c && !c.passed && c.source !== 'upload';
+    const note = h('textarea', { rows: 2, class: 'improve-note',
+      placeholder: failed ? 'Optional. Empty: the art director fixes what the check found.' : 'What should change? e.g. fewer people; draw it from the side; no table' });
+    const row = h('div', { class: 'improve-row' },
+      s.image ? h('img', { src: `/files/${job.id}/${s.image}?v=${Date.now()}`, alt: s.drawing }) : h('div', { class: 'empty', text: 'Not drawn yet' }),
+      h('div', { class: 'improve-body' },
+        h('strong', { text: `Scene ${s.n}` }),
+        failed && h('p', { class: 'check-note', text: checkProblem(c) }),
+        h('p', { class: 'meta improve-now', text: `Drawn from: ${s.drawing}` }),
+        note));
+    return { s, note, row };
+  });
+  const many = scenes.length > 1;
+  const d = h('dialog', { class: 'improve-dialog' },
+    h('form', { method: 'dialog' },
+      h('h2', { text: many ? `Improve scenes ${scenes.map((s) => s.n).join(', ').replace(/, (\d+)$/, ' and $1')}` : `Improve scene ${scenes[0].n}` }),
+      h('p', { class: 'meta', text: `The art director looks at ${many ? 'each drawing' : 'the drawing'}, rewrites its description and draws it again, in one render. The voice and the other scenes stay as they are.` }),
+      h('div', { class: 'improve-rows' }, rows.map((r) => r.row)),
+      h('div', { class: 'row end' },
+        h('button', { value: 'cancel', class: 'quiet' }, 'Cancel'),
+        h('button', { value: 'ok', class: 'primary' }, many ? `Improve ${scenes.length} scenes` : 'Improve'))));
+  document.body.append(d);
+  d.showModal();
+  rows[0]?.note.focus();
+  d.addEventListener('close', () => {
+    if (d.returnValue === 'ok') {
+      const improveNotes = Object.fromEntries(rows.map((r) => [r.s.n, r.note.value.trim()]));
+      act('render', many ? { id: job.id, improveNotes } : { id: job.id, improve: scenes[0].n, note: rows[0].note.value.trim() }, btn);
+    }
+    d.remove();
+  }, { once: true });
 }
 
 // What the image model is asked to draw for a scene: seen by anyone, written

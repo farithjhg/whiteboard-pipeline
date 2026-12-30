@@ -153,12 +153,24 @@ function startAction(app, body) {
   const improve = body?.improve == null ? null : Number(body.improve);
   if (improve !== null && !(Number.isInteger(improve) && improve >= 1 && improve <= 999)) throw new HttpError(400, 'improve is a scene number');
   const note = typeof body?.note === 'string' ? body.note.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
+  // Several scenes in one render, each with its own note: {"3": "...", "6": ""}.
+  let improveNotes = null;
+  if (body?.improveNotes != null) {
+    const n = body.improveNotes;
+    if (typeof n !== 'object' || Array.isArray(n) || !Object.keys(n).length || Object.keys(n).length > 60) throw new HttpError(400, 'improveNotes is {"scene number": "note"}');
+    improveNotes = {};
+    for (const [k, v] of Object.entries(n)) {
+      if (!/^\d{1,3}$/.test(k) || Number(k) < 1) throw new HttpError(400, `${k} is not a scene number`);
+      improveNotes[Number(k)] = String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 400);
+    }
+  }
   const spec = ACTIONS[action];
   if (!spec) throw new HttpError(400, `Unknown action "${action}"`);
   if (spec.needsId && !ID.test(id ?? '')) throw new HttpError(400, `${action} needs a job id`);
   const { cfg } = app;
   if (action === 'topic' && !String([].concat(query ?? '')[0] ?? '').trim()) throw new HttpError(400, 'Say what the video is about');
-  const label = improve ? `Improve scene ${improve} of ${id}` : action === 'topic' ? `Research "${String([].concat(query)[0]).trim().slice(0, 60)}"` : `${spec.label}${id ? ` ${id}` : ''}`;
+  const many = improveNotes ? Object.keys(improveNotes) : [];
+  const label = many.length ? `Improve scene${many.length > 1 ? 's' : ''} ${many.join(', ').replace(/, (\d+)$/, ' and $1')} of ${id}` : improve ? `Improve scene ${improve} of ${id}` : action === 'topic' ? `Research "${String([].concat(query)[0]).trim().slice(0, 60)}"` : `${spec.label}${id ? ` ${id}` : ''}`;
   if (action === 'render' || action === 'produce') {
     const busy = rendering(app);
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
@@ -170,7 +182,8 @@ function startAction(app, body) {
   if (action === 'sound' && rendering(app)?.jobId === id) throw new HttpError(409, 'This video is rendering; stop it first');
   if (action === 'upload' && body.confirm !== true) throw new HttpError(400, 'Uploading needs confirm: true');
   // What it was asked, so an interrupted task can be run again.
-  const params = Object.fromEntries(Object.entries(body ?? {}).filter(([k, v]) => k !== 'confirm' && v != null && typeof v !== 'object'));
+  // What Run again sends back: plain values, plus the scenes' notes and the voice.
+  const params = Object.fromEntries(Object.entries(body ?? {}).filter(([k, v]) => k !== 'confirm' && v != null && (typeof v !== 'object' || ['improveNotes', 'voice'].includes(k))));
   return app.tasks.start({ action, jobId: id, label, params }, async (append, task) => {
     const ctx = app.ctx(append);
     switch (action) {
@@ -231,7 +244,7 @@ function startAction(app, body) {
         return;
       }
       case 'render':
-        return runRender(cfg, id, { append, task, spawnImpl: app.spawn, redraw: redraw === true, improve, note, voice: ctx.store.get(id).voice ?? null });
+        return runRender(cfg, id, { append, task, spawnImpl: app.spawn, redraw: redraw === true, improve, note, improveNotes, voice: ctx.store.get(id).voice ?? null });
       case 'attach': {
         const video = path.join(cfg.paths.output, id, 'local', 'video.mp4');
         P.attach(ctx, id, video);

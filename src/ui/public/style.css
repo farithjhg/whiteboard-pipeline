@@ -940,7 +940,8 @@ video { width: 100%; display: block; }
   margin-top: 14px;
 }
 .scene {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
   font-size: var(--step--1);
   margin: 0;
@@ -972,6 +973,31 @@ video { width: 100%; display: block; }
 }
 .scene-img-btn:hover img { transform: scale(1.03); }
 .scene-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.scene-top strong { white-space: nowrap; }
+/* The caption fills the card, so every card's buttons line up at the bottom. */
+.scene-cap { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.scene-cap > .scene-tools:first-of-type { margin-top: auto; }
+.check-note {
+  margin: 0;
+  padding: 7px 9px;
+  border-left: 3px solid var(--red);
+  border-radius: 6px;
+  background: var(--red-wash);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.scenes-head-tools { gap: 10px; align-items: center; }
+
+/* Improve: one or several scenes */
+dialog.improve-dialog { width: min(760px, 94vw); }
+.improve-rows { display: grid; gap: 14px; max-height: 60vh; overflow-y: auto; margin: 8px 0 18px; padding-right: 4px; }
+.improve-row { display: grid; grid-template-columns: 200px 1fr; gap: 14px; align-items: start; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.improve-row img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.improve-body { display: grid; gap: 6px; }
+.improve-body .improve-now { margin: 0; font-size: 12px; }
+.improve-note { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+@media (max-width: 560px) { .improve-row { grid-template-columns: 1fr; } }
 .scene .verdict {
   font-size: 11px;
   font-weight: 700;
