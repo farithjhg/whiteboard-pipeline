@@ -189,7 +189,7 @@ def plan_scenes(script: dict, target_words: int, lang: str) -> list[dict]:
 
 OPENING_MAX_LINES, OPENING_MAX_WORDS = 2, 30  # a quote, not a performance (src/review.js)
 OPENING_DRAWING = (
-    "A vallenato accordion, a diatonic button accordion (round buttons on both ends, folded bellows, no piano keys), resting beside "
+    "A vallenato accordion, a diatonic button accordion (small round pearl buttons on both ends, folded bellows), resting beside "
     "an open songbook, with a few musical notes floating up. Keep everything in the upper two thirds of the "
     "picture; the bottom third is completely empty white."
 )

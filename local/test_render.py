@@ -1411,6 +1411,10 @@ class LearningFromFailedTries(unittest.TestCase):
     HAT = "sombrero vueltiao|hat: the Colombian woven hat, cream colored, with a fairly narrow flat brim; never a Mexican sombrero"
     ACC = "vallenato accordion: a small red diatonic button accordion, never piano keys"
 
+    def test_the_opening_only_says_what_is_in_the_picture(self):
+        p = render.scene_prompt({"drawing": render.OPENING_DRAWING, "opening": {}}, [], render.LOOKS["color"], [self.ACC])
+        self.assertNotIn("piano", p, "the image model reads \"no piano keys\" as \"piano keys\"")
+
     def test_a_look_is_split_in_what_it_is_and_what_it_never_is(self):
         self.assertEqual(render.look_parts(self.HAT.partition(":")[2]),
                          ("the Colombian woven hat, cream colored, with a fairly narrow flat brim", ["never a Mexican sombrero"]))
