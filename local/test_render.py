@@ -605,7 +605,8 @@ class ScenePrompt(unittest.TestCase):
     def test_motifs_are_spelled_out_when_mentioned(self):
         motifs = ["vallenato accordion: a diatonic button accordion with round pearl buttons; never piano keys", "caja vallenata: a small drum"]
         p = render.scene_prompt({"drawing": "He holds a red vallenato accordion."}, [], "STYLE", motifs)
-        self.assertEqual(p, "He holds a red vallenato accordion.\nThe vallenato accordion is a diatonic button accordion with round pearl buttons; never piano keys.\n\nSTYLE")
+        self.assertEqual(p, "He holds a red vallenato accordion.\nThe vallenato accordion is a diatonic button accordion with round pearl buttons.\n\nSTYLE",
+                         "the image model never reads \"never piano keys\": it would draw them")
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") or Path("/opt/homebrew/bin/ffmpeg").exists(), "needs ffmpeg")
@@ -1404,6 +1405,51 @@ class Motifs(unittest.TestCase):
                                motifs=[self.ACC, "sombrero vueltiao|hat: cream"])
         self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[-1])
         self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
+
+
+class LearningFromFailedTries(unittest.TestCase):
+    HAT = "sombrero vueltiao|hat: the Colombian woven hat, cream colored, with a fairly narrow flat brim; never a Mexican sombrero"
+    ACC = "vallenato accordion: a small red diatonic button accordion, never piano keys"
+
+    def test_a_look_is_split_in_what_it_is_and_what_it_never_is(self):
+        self.assertEqual(render.look_parts(self.HAT.partition(":")[2]),
+                         ("the Colombian woven hat, cream colored, with a fairly narrow flat brim", ["never a Mexican sombrero"]))
+        self.assertEqual(render.look_parts(" a small red diatonic button accordion, never piano keys"),
+                         ("a small red diatonic button accordion", ["never piano keys"]))
+
+    def test_the_checker_judges_each_object_on_its_own(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **_):
+                asked.append(messages[0]["content"])
+                return {"white_background": True, "line_art": True, "matches_scene": True, "has_text": False, "problems": "",
+                        "motifs": [{"name": "sombrero vueltiao", "in_image": True, "seen": "wide-brimmed Mexican sombreros", "right": False},
+                                   {"name": "vallenato accordion", "in_image": False, "seen": "", "right": False}]}
+
+        with tempfile.TemporaryDirectory() as d:
+            png = Path(d) / "scene_03.png"
+            png.write_bytes(b"x")
+            v = render.vision_check(Ol(), "m", png, "n", "two men in sombreros vueltiaos", motifs=[self.HAT, self.ACC])
+        self.assertIn("must never be: never a Mexican sombrero", asked[0])
+        self.assertTrue(v["wrong_motif"])
+        self.assertEqual(v["wrong_motifs"], ["sombrero vueltiao"], "an object not in the image is not wrong")
+        self.assertIn("the sombrero vueltiao is drawn as wide-brimmed Mexican sombreros", v["problems"])
+
+    def test_a_failed_try_changes_the_next_prompt(self):
+        sc = {"drawing": "Two men play accordions on a bench."}
+        sc["fixes"] = render.prompt_fixes(sc, {"pixels": "too little white background (54%)"}, [])
+        self.assertEqual(sc["fixes"], [render.SMALLER])
+        sc["fixes"] = render.prompt_fixes(sc, {"pixels": "too little white background (55%)"}, [])
+        self.assertEqual(sc["fixes"], [render.SMALLER, render.FEWER], "smaller, then fewer things")
+        sc["fixes"] = render.prompt_fixes(sc, {"pixels": "ok", "vision": {"wrong_motifs": ["vallenato accordion"], "has_text": True}}, [self.ACC])
+        p = render.scene_prompt(sc, [], "STYLE", [self.ACC])
+        self.assertIn(render.SMALLER, p)
+        self.assertIn(render.NO_TEXT, p)
+        self.assertIn("Important: the vallenato accordion must look exactly like this: a small red diatonic button accordion.", p)
+        self.assertNotIn("piano", p)
+        self.assertNotIn("Important", render.scene_prompt({**sc, "drawing": "A river."}, [], "S", [self.ACC]),
+                         "a motif's fix only where the motif is")
 
 
 class Recording(unittest.TestCase):

@@ -90,6 +90,10 @@ CHECK_SCHEMA = {
         "wrong_motif": {"type": "boolean"},
         "looks_like": {"type": "string"},
         "subject_wrong": {"type": "boolean"},
+        # One answer per recurring object, looked at on its own: one yes/no
+        # for all of them together let wide Mexican brims through.
+        "motifs": {"type": "array", "items": {"type": "object", "required": ["name", "in_image", "seen", "right"], "properties": {
+            "name": {"type": "string"}, "in_image": {"type": "boolean"}, "seen": {"type": "string"}, "right": {"type": "boolean"}}}},
         "problems": {"type": "string"},
     },
 }
@@ -1036,6 +1040,47 @@ def motif_in(m: str, text: str) -> bool:
     return any(re.search(motif_pattern(n), text, re.IGNORECASE) for n in motif_names(m.partition(":")[0]))
 
 
+NEGATIVE = re.compile(r";|,\s*(?=(?:never|not|no|without)\b)", re.IGNORECASE)
+
+
+def look_parts(look: str) -> tuple[str, list[str]]:
+    """A motif's look split in what it is and what it must never be:
+    ("a small red button accordion", ["never piano keys"]). An image model
+    reads "never piano keys" as "piano keys", so it only gets the first;
+    the checker gets both."""
+    parts = [p.strip().rstrip(".") for p in NEGATIVE.split(look) if p.strip()]
+    bad = [p for p in parts if re.match(r"(never|not|no|without)\b", p, re.IGNORECASE)]
+    good = [p for p in parts if p not in bad]
+    return ", ".join(good), bad
+
+
+# Added to a scene's prompt after a try fails, so the next try is drawn
+# differently (the same words with another seed fail the same way).
+SMALLER = "Everything is drawn small in the middle of the page, with wide empty white space on every side; nothing touches the edges."
+FEWER = "Only the one or two main things are drawn, small; no ground, no floor, no background and no extra objects."
+NO_TEXT = "There is no writing, no letters and no numbers anywhere."
+
+
+def motif_fix(m: str) -> str:
+    return f"Important: the {motif_name(m)} must look exactly like this: {look_parts(m.partition(':')[2])[0]}."
+
+
+def prompt_fixes(sc: dict, verdict: dict, motifs: list[str]) -> list[str]:
+    """What to add to the scene's prompt after this try failed."""
+    fixes = list(sc.get("fixes") or [])
+    why = verdict.get("pixels", "")
+    v = verdict.get("vision") or {}
+    if why.startswith(("edges are not white", "too little white")):
+        fixes.append(FEWER if SMALLER in fixes else SMALLER)
+    if v.get("has_text"):
+        fixes.append(NO_TEXT)
+    for name in v.get("wrong_motifs") or []:
+        m = next((m for m in motifs if motif_name(m) == name), None)
+        if m:
+            fixes.append(motif_fix(m))
+    return list(dict.fromkeys(fixes))[-5:]
+
+
 def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | None = None) -> str:
     """What the image model gets: the drawing, with each character's looks
     right after their name (so they stay tied to what that person does), how
@@ -1055,8 +1100,17 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
             extra.append(f"{c['name'][0].upper() + c['name'][1:]}: {c['look']}")
     for m in motifs or []:
         key, _, look = m.partition(":")
-        if look.strip() and key.strip() and motif_in(m, text):
-            extra.append(f"The {motif_name(m)} is {look.strip().rstrip('.')}.")
+        good = look_parts(look)[0]
+        if good and key.strip() and motif_in(m, text):
+            extra.append(f"The {motif_name(m)} is {good}.")
+    # What earlier failed tries taught (see prompt_fixes), for motifs only
+    # when the motif is in this drawing.
+    for f in sc.get("fixes") or []:
+        if f.startswith("Important: the "):
+            m = next((m for m in motifs or [] if f.startswith(f"Important: the {motif_name(m)} ")), None)
+            if m is None or not motif_in(m, text):
+                continue
+        extra.append(f)
     return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 
@@ -1077,14 +1131,39 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         "looks_like: in a few plain words, what the main object in the image actually is.\n"
         "subject_wrong: is the main object actually a different thing from the intended one (for example a "
         "curling stone where a breaking ocean wave was meant, a rock where a fish was meant)?\n"
-        + ("wrong_motif: is any of these objects in the image drawn differently from its description (for "
-           "example piano keys on a button accordion, a Mexican sombrero instead of the woven one)? False if "
-           "they are drawn right or not in the image.\n" + "\n".join(f"- {m}" for m in motifs) + "\n"
+        + ("motifs: look at each of these objects on its own, one entry each, in this order. name: its name as "
+           "written. in_image: is it in the image? seen: in a few plain words, how it is actually drawn (its "
+           "shape, the size of a brim, keys or buttons, colors). right: true only if what you see matches what "
+           "it must look like and shows none of what it must never be. Be strict: a look-alike is wrong.\n"
+           + "\n".join(motif_question(m) for m in motifs) + "\n"
            if motifs else "") +
         "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
-    return ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA,
-                        agent="drawing checker", what=png.stem.replace("_", " "))
+    v = ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA,
+                     agent="drawing checker", what=png.stem.replace("_", " "))
+    return judge_motifs(v, motifs or [])
+
+
+def motif_question(m: str) -> str:
+    good, bad = look_parts(m.partition(":")[2])
+    return f"- {motif_name(m)}: must look like {good}" + (f"; must never be: {'; '.join(b for b in bad)}" if bad else "")
+
+
+def judge_motifs(v: dict, motifs: list[str]) -> dict:
+    """wrong_motif from the answers for each object, and what is wrong with
+    them in problems, so the art director and the next try know."""
+    names = {motif_name(m).lower(): motif_name(m) for m in motifs}
+    wrong = []
+    for a in v.get("motifs") or []:
+        name = names.get(str(a.get("name", "")).strip().lower())
+        if name and a.get("in_image") and not a.get("right"):
+            wrong.append((name, str(a.get("seen", "")).strip()))
+    if wrong:
+        v["wrong_motif"] = True
+        said = "; ".join(f"the {n} is drawn as {seen or 'something else'}" for n, seen in wrong)
+        v["problems"] = "; ".join(x for x in (v.get("problems", "").strip().rstrip("."), said) if x)
+    v["wrong_motifs"] = [n for n, _ in wrong]
+    return v
 
 
 def pixel_advice(why: str) -> str:
@@ -1419,7 +1498,8 @@ def main(argv: list[str] | None = None) -> None:
         png = work / f"scene_{n:02d}.png"
         seen = []
         if png.exists() and not a.no_vision_check:
-            seen.append(check_note(vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look), ""))
+            seen.append(check_note(vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look,
+                                                [m for m in a.motif if motif_in(m, sc["drawing"])]), ""))
         print(f"Improving scene {n:02d}{f' ({notes.get(n, a.note)})' if notes.get(n, a.note) else ''}...")
         old = sc["drawing"]
         note = notes.get(n, a.note)
@@ -1457,6 +1537,11 @@ def main(argv: list[str] | None = None) -> None:
         def draw_tries(sc: dict, rnd: int, seen: list[str], png: Path, usable: Path) -> bool:
             """Up to --tries drawings of one description; True when one passes every check.
             The latest try that passed the pixel test is copied to `usable`."""
+            # A motif drawn wrong in any scene, in this render or an earlier
+            # one, is stressed from the first try in every scene that has it.
+            for m in a.motif:
+                if motif_name(m) in (manifest.get("motif_trouble") or []) and motif_in(m, sc["drawing"]):
+                    sc["fixes"] = list(dict.fromkeys([*(sc.get("fixes") or []), motif_fix(m)]))[-5:]
             for attempt in range(1, a.tries + 1):
                 seed = sc["seed"] + new_seeds.get(sc["n"], 0) + 10 * rnd + attempt - 1
                 with step("illustrator", "Z-Image Turbo", f"scene {sc['n']}, try {attempt}"):
@@ -1480,6 +1565,13 @@ def main(argv: list[str] | None = None) -> None:
                         ok = False
                     why = v.get("problems") or why
                 seen.append(check_note(verdict.get("vision"), why))
+                if not ok:
+                    before = list(sc.get("fixes") or [])
+                    sc["fixes"] = prompt_fixes(sc, verdict, a.motif)
+                    for n in (verdict.get("vision") or {}).get("wrong_motifs") or []:
+                        manifest["motif_trouble"] = list(dict.fromkeys([*(manifest.get("motif_trouble") or []), n]))
+                    if sc["fixes"] != before:
+                        print(f"  scene {sc['n']:02d}: next try adds: {' '.join(f for f in sc['fixes'] if f not in before)}")
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt, "round": rnd}
                 save()
                 print(f"  draw {sc['n']:02d} try {attempt}: {'ok' if ok else 'redo'} ({why})")

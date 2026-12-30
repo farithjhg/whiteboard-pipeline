@@ -962,6 +962,9 @@ function promptBox(job, s, editable) {
     h('summary', { class: 'meta', text: s.hand ? 'Prompt (written by you)' : 'Prompt' }),
     box,
     h('p', { class: 'meta', text: who }),
+    (s.fixes ?? []).length > 0 && h('div', { class: 'prompt-fixes' },
+      h('p', { class: 'meta', text: 'Added by the agents after failed tries:' }),
+      h('ul', {}, s.fixes.map((f) => h('li', { text: f })))),
     editable && h('div', { class: 'row scene-tools' },
       h('button', { type: 'button', class: 'small', title: 'Saves the words and draws only this scene now', onclick: (e) => save(true, e.currentTarget) }, 'Save and draw'),
       h('button', { type: 'button', class: 'quiet small', title: 'Saves the words; the next render draws them', onclick: (e) => save(false, e.currentTarget) }, 'Save')));
