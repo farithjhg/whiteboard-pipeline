@@ -584,9 +584,9 @@ class ScenePrompt(unittest.TestCase):
     def test_only_the_characters_in_the_scene_are_described(self):
         cast = [{"name": "the composer", "look": "thin, yellow shirt"}, {"name": "the singer", "look": "red dress"}]
         p = render.scene_prompt({"drawing": "The composer writes while the singer watches", "cast": ["the composer", "the singer"]}, cast, "STYLE")
-        self.assertEqual(p, "The composer (thin, yellow shirt) writes while the singer (red dress) watches\n\nSTYLE")
+        self.assertEqual(p, f"{render.FULL_LENGTH}\nThe composer (thin, yellow shirt) writes while the singer (red dress) watches\n\nSTYLE")
         p = render.scene_prompt({"drawing": "a man writes", "cast": ["the composer"]}, cast, "STYLE")
-        self.assertEqual(p, "a man writes\nThe composer: thin, yellow shirt\n\nSTYLE", "not named in the text: added after")
+        self.assertEqual(p, f"{render.FULL_LENGTH}\na man writes\nThe composer: thin, yellow shirt\n\nSTYLE", "not named in the text: added after")
         self.assertEqual(render.scene_prompt({"drawing": "a river"}, cast, "STYLE"), "a river\n\nSTYLE")
 
     def test_motif_names_match_plurals(self):
@@ -600,12 +600,12 @@ class ScenePrompt(unittest.TestCase):
     def test_a_look_written_by_the_model_is_replaced_not_doubled(self):
         cast = [{"name": "the young man", "look": "grey t-shirt"}]
         p = render.scene_prompt({"drawing": "The young man (brown skin, orange shirt) packs a suitcase.", "cast": ["the young man"]}, cast, "S")
-        self.assertEqual(p, "The young man (grey t-shirt) packs a suitcase.\n\nS")
+        self.assertEqual(p, f"{render.FULL_LENGTH}\nThe young man (grey t-shirt) packs a suitcase.\n\nS")
 
     def test_motifs_are_spelled_out_when_mentioned(self):
         motifs = ["vallenato accordion: a diatonic button accordion with round pearl buttons; never piano keys", "caja vallenata: a small drum"]
         p = render.scene_prompt({"drawing": "He holds a red vallenato accordion."}, [], "STYLE", motifs)
-        self.assertEqual(p, "He holds a red vallenato accordion.\nThe vallenato accordion is a diatonic button accordion with round pearl buttons.\n\nSTYLE",
+        self.assertEqual(p, f"{render.FULL_LENGTH}\nHe holds a red diatonic button accordion with round pearl buttons.\n\nSTYLE",
                          "the image model never reads \"never piano keys\": it would draw them")
 
 
@@ -1004,6 +1004,124 @@ class EndToEnd(unittest.TestCase):
         return job, [str(job), "--ollama", f"http://127.0.0.1:{server.server_address[1]}", "--scene-words", "25",
                      "--quality", "low", *extra]
 
+    # Stopping a render (the App's Stop button sends SIGINT) at any moment.
+
+    def _stop_at(self, name, real=None):
+        """render.<name> stops the render the way Ctrl-C does, after doing `real`."""
+        original = getattr(render, name)
+
+        def stopped(*a, **k):
+            if real:
+                real(*a, **k)
+            raise KeyboardInterrupt
+
+        setattr(render, name, stopped)
+        self.addCleanup(setattr, render, name, original)
+        return lambda: setattr(render, name, original)
+
+    def test_a_render_stopped_while_a_drawing_is_checked_draws_it_again(self):
+        job, args = self._render_with(FakeDrawer)
+        self._stop_at("vision_check")
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args)
+        work = job / "local"
+        self.assertTrue((work / "scene_01.wav").exists(), "the voices are kept")
+        self.assertFalse((work / "scene_01.png").exists(), "an unchecked try is not the scene's drawing")
+
+    def test_a_render_stopped_after_a_rejected_try_draws_the_scene_again(self):
+        class StopsAtTheSecondTry(FakeDrawer):
+            def draw(self, prompt, seed, out):
+                if seed == 1001:
+                    raise KeyboardInterrupt
+                super().draw(prompt, seed, out)
+
+        FakeOllama.reject_first_drawing = True
+        job, args = self._render_with(StopsAtTheSecondTry)
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args)
+        work = job / "local"
+        self.assertFalse(json.loads((work / "scenes.json").read_text())["scenes"][0]["check"]["passed"])
+        self.assertFalse((work / "scene_01.png").exists())
+
+    def test_a_video_stopped_before_its_last_step_is_not_there_and_the_one_from_before_stays(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        job, args = self._render_with(FakeDrawer)
+        go_on = self._stop_at("normalize_loudness")
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args)
+        work = job / "local"
+        made = ("video.mp4", "video.srt", "sounds.json")
+        self.assertEqual([f for f in made if (work / f).exists()], [], "nothing of an unfinished video")
+        go_on()
+        render.main(args)
+        before = {f: (work / f).read_bytes() for f in made}
+        self.assertFalse(list(work.glob("*.part.*")) + list(work.glob("*.drawing.png")), "no leftovers")
+        self._stop_at("normalize_loudness")
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args + ["--improve", "2", "--note", "a bus", "--draw-max", "2"])
+        self.assertEqual({f: (work / f).read_bytes() for f in made}, before, "the finished video is untouched")
+
+    def test_a_voice_stopped_halfway_is_not_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            wav = Path(d) / "scene_01.wav"
+            real = wave.Wave_write.writeframes
+
+            def half(w, data):
+                real(w, data[: len(data) // 2])
+                raise KeyboardInterrupt
+
+            wave.Wave_write.writeframes = half
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    render.write_wav(wav, b"\x00\x10" * 24_000)
+            finally:
+                wave.Wave_write.writeframes = real
+            self.assertFalse(wav.exists())
+
+    def test_a_cloned_voice_stopped_halfway_is_not_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "ref.wav").write_bytes(b"x")
+            fake = d / "helper.py"
+            # Finishes the first voice, dies while writing the second.
+            fake.write_text("import json, sys\n"
+                            "one, two = json.load(sys.stdin)['items']\n"
+                            "open(one['out'], 'wb').write(b'a' * 5000)\n"
+                            "print(json.dumps({'out': one['out'], 'seconds': 1.0}), flush=True)\n"
+                            "open(two['out'], 'wb').write(b'b' * 5000)\n"
+                            "sys.exit(1)\n")
+            real = render.CLONE_HELPER
+            render.CLONE_HELPER = fake
+            self.addCleanup(setattr, render, "CLONE_HELPER", real)
+            a = argparse.Namespace(tts_python=sys.executable, ref_audio=str(d / "ref.wav"), ref_text="hola", tts_model=None, lang="es")
+            with self.assertRaises(SystemExit):
+                render.clone_voices(a, [(1, "uno", d / "scene_01.wav"), (2, "dos", d / "scene_02.wav")])
+            self.assertEqual((d / "scene_01.wav").stat().st_size, 5000, "the finished voice is kept")
+            self.assertFalse((d / "scene_02.wav").exists())
+
+    def test_scenes_json_is_never_left_half_written(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "scenes.json"
+            render.write_json(f, {"scenes": [1]})
+            with self.assertRaises(TypeError):
+                render.write_json(f, {"scenes": [object()]})
+            real = Path.write_text
+
+            def half(path, text, *a, **k):
+                real(path, text[:3], *a, **k)
+                raise KeyboardInterrupt
+
+            Path.write_text = half
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    render.write_json(f, {"scenes": [2]})
+            finally:
+                Path.write_text = real
+            self.assertEqual(json.loads(f.read_text()), {"scenes": [1]})
+
     def test_a_scene_that_never_passes_the_pixel_test_stops_before_animating(self):
         class GrayFirstScene(FakeDrawer):
             def draw(self, prompt, seed, out):
@@ -1124,6 +1242,66 @@ class EndToEnd(unittest.TestCase):
         render.main(args + ["--improve", "2"])
         self.assertTrue(FakeDrawer.seeds)
         self.assertNotIn(sc["seed"], FakeDrawer.seeds, "the same words and seeds would draw the same picture")
+
+    def _stopped_improve(self):
+        """A finished render, then an Improve of scene 2 stopped at its first
+        try; from there every try is gray unless `mode` says otherwise."""
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+
+        class Moody(FakeDrawer):
+            mode = "good"
+
+            def draw(self, prompt, seed, out):
+                if Moody.mode == "stop":
+                    raise KeyboardInterrupt
+                super().draw(prompt, seed, out)
+                if Moody.mode == "gray":
+                    from PIL import Image
+                    Image.new("RGB", (640, 360), (150, 150, 150)).save(out)
+
+        job, args = self._render_with(Moody, ["--no-vision-check"])
+        render.main(args)
+        work = job / "local"
+        scene = lambda: json.loads((work / "scenes.json").read_text())["scenes"][1]
+        first = ((work / "scene_02.png").read_bytes(), scene()["drawing"])
+        Moody.mode = "stop"
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args + ["--improve", "2", "--note", "a bus"])
+        self.assertFalse((work / "scene_02.png").exists())
+        return Moody, args, work, scene, first
+
+    def test_a_stopped_improve_goes_back_to_the_old_drawing_when_nothing_new_is_usable(self):
+        moody, args, work, scene, (picture, words) = self._stopped_improve()
+        moody.mode = "gray"
+        render.main(args)
+        self.assertEqual((work / "scene_02.png").read_bytes(), picture)
+        self.assertEqual(scene()["drawing"], words, "the description of the drawing kept")
+        self.assertFalse(scene()["check"]["passed"])
+        self.assertTrue((work / "video.mp4").exists(), "the render goes on")
+
+    def test_a_stopped_improve_asked_again_still_goes_back_to_the_first_drawing(self):
+        moody, args, work, scene, (picture, words) = self._stopped_improve()
+        with self.assertRaises(KeyboardInterrupt):
+            render.main(args + ["--improve", "2", "--note", "a bigger bus"])
+        moody.mode = "gray"
+        render.main(args + ["--improve", "2", "--note", "a red bus"])
+        self.assertEqual((work / "scene_02.png").read_bytes(), picture)
+        self.assertEqual(scene()["drawing"], words)
+
+    def test_an_improve_that_was_finished_does_not_bring_an_old_drawing_back_later(self):
+        moody, args, work, scene, _ = self._stopped_improve()
+        moody.mode = "good"
+        render.main(args)
+        self.assertTrue(scene()["check"]["passed"])
+        self.assertTrue((work / "scene_02.before.png").exists())
+        (work / "scene_02.png").unlink()  # a new look for its character, say
+        moody.mode = "gray"
+        with self.assertRaises(SystemExit):
+            render.main(args)
+        self.assertFalse((work / "scene_02.png").exists())
 
     def test_a_prompt_written_by_the_person_is_drawn_as_written_or_the_old_picture_stays(self):
         try:
@@ -1432,7 +1610,7 @@ class Motifs(unittest.TestCase):
         self.assertTrue(render.motif_in(m, "he wears a straw hat"))
         self.assertEqual(render.motif_name(m), "sombrero vueltiao")
         p = render.scene_prompt({"drawing": "a man in a hat"}, [], "S", [m])
-        self.assertIn("The sombrero vueltiao is cream woven hat.", p)
+        self.assertIn("a 40-year-old man in a cream woven hat", p)
 
     def test_the_art_director_is_told_the_names(self):
         asked = []
@@ -1448,6 +1626,173 @@ class Motifs(unittest.TestCase):
                                motifs=[self.ACC, "sombrero vueltiao|hat: cream"])
         self.assertIn("call it by exactly this name and do not describe it: vallenato accordion; sombrero vueltiao", asked[-1])
         self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
+
+
+class Ages(unittest.TestCase):
+    """Two rival men came out as a man and a boy."""
+
+    FOLK = "people: Caribbean people with tan skin"
+
+    def prompt(self, drawing, motifs=(), narration="n", **sc):
+        return render.scene_prompt({"drawing": drawing, "narration": narration, **sc}, [], render.COLOR_STYLE, list(motifs))
+
+    def test_every_adult_without_an_age_gets_one(self):
+        self.assertEqual(render.with_ages("Two tan-skinned men shout. An old woman and a man of about 60 watch."),
+                         "Two tan-skinned 40-year-old men shout. An old woman and a 60-year-old man watch.")
+        for same in ("A woman in her fifties waves.", "The other man laughs.", "A 25-year-old woman runs.", "A red bus."):
+            self.assertEqual(render.with_ages(same), same)
+        p = self.prompt("A person jumps back.")
+        self.assertIn("A 40-year-old person jumps back.", p)
+        self.assertIn("natural adult body proportions", p)
+
+    def test_a_scene_about_somebody_young_is_left_alone(self):
+        for drawing, narration in (("A woman reads to a boy.", "n"), ("A person kicks a ball.", "Cuando era niño, jugaba en la calle.")):
+            p = self.prompt(drawing, narration=narration)
+            self.assertIn(drawing, p)
+            self.assertNotIn("adult", p)
+
+    def test_the_words_a_person_wrote_are_not_changed(self):
+        self.assertIn("A man waves.", self.prompt("A man waves.", hand=True))
+
+    def test_how_people_look_is_not_an_object_to_call_by_its_name(self):
+        self.assertTrue(render.motif_in(self.FOLK, "a man waves"))
+        self.assertIn("How they look: Caribbean people with tan skin.", self.prompt("A man waves.", [self.FOLK]))
+        self.assertNotIn("How they look", self.prompt("A red bus.", [self.FOLK]))
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **k):
+                asked.append(messages[0]["content"])
+                return {"drawing": "a man of about 40 waves"}
+
+        scenes = [{"n": 1, "narration": "n", "drawing": "A man of about 50 in a red shirt sits."}, {"n": 2, "narration": "n", "drawing": "d"}]
+        render.rewrite_drawing(Ol(), "m", scenes[1], [], motifs=[self.FOLK, "drum: a small drum"], others=render.nearby(scenes, 2))
+        self.assertIn("by exactly this name and do not describe it: drum\n", asked[0])
+        self.assertIn("- A man of about 50 in a red shirt sits.", asked[0], "it knows how the other scenes show them")
+        render.rewrite_drawing(Ol(), "m", scenes[1], [], people=[{"who": "Ana", "seen_as": "woman of 30, green dress"}], others=["x"])
+        self.assertIn("- Ana: woman of 30, green dress", asked[1])
+
+    def test_the_storyboards_people_are_kept_for_later_scenes(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **k):
+                asked.append(messages[0]["content"])
+                return {"people": [{"who": "Ana", "seen_as": "woman of 30, green dress"}],
+                        "scenes": [{"index": 1, "idea": "i", "drawing": "d"}]}
+
+        people = []
+        render.write_drawings(Ol(), "m", "T", "", ["uno"], people=people)
+        render.write_drawings(Ol(), "m", "T", "", ["dos"], people=people)
+        self.assertEqual(people, [{"who": "Ana", "seen_as": "woman of 30, green dress"}])
+        self.assertIn("- Ana: woman of 30, green dress", asked[1])
+
+    def test_the_checker_fails_an_adult_drawn_as_a_child(self):
+        asked = []
+
+        class Ol:
+            def chat_json(self, model, messages, schema, **k):
+                asked.append(messages[0]["content"])
+                return {"white_background": True, "line_art": True, "matches_scene": True, "has_text": False,
+                        "ages": "a man, a child", "wrong_age": "wrong_age:" in messages[0]["content"], "problems": ""}
+
+        with tempfile.TemporaryDirectory() as d:
+            png = Path(d) / "scene_01.png"
+            png.write_bytes(b"x")
+            v = render.vision_check(Ol(), "m", png, "n", "Two men argue.")
+            self.assertIn("(a man, a child)", v["problems"])
+            self.assertIn(render.OLDER, render.prompt_fixes({}, {"vision": v}, []))
+            self.assertFalse(render.vision_check(Ol(), "m", png, "n", "A man and a boy wave.")["wrong_age"], "not asked")
+
+
+class SpelledOut(unittest.TestCase):
+    HAT = "sombrero vueltiao: the woven hat, cream colored, with a narrow brim; never a Mexican sombrero"
+
+    def test_the_image_model_never_reads_a_name_that_misleads_it(self):
+        sc = {"drawing": "A man in a yellow shirt and sombrero vueltiao, and two men in sombreros vueltiaos.",
+              "fixes": [render.motif_fix(self.HAT)]}
+        p = render.scene_prompt(sc, [{"name": "the composer", "look": "a sombrero vueltiao"}], "S", [self.HAT])
+        self.assertNotIn("sombrero", p.lower(), "not in the text, nor in what failed tries added")
+        self.assertIn("a yellow shirt and a woven hat, cream colored", p)
+        self.assertIn("Important, exactly like this: the woven hat", p)
+        p = render.scene_prompt({"drawing": "The composer sings.", "cast": ["the composer"]},
+                                [{"name": "the composer", "look": "a sombrero vueltiao"}], "S", [self.HAT])
+        self.assertNotIn("sombrero", p.lower(), "nor in a character's looks")
+
+    def test_a_look_that_uses_its_own_name_gets_its_own_line(self):
+        p = render.scene_prompt({"drawing": "Three people clap."}, [], "S", ["people: Caribbean people with tan skin"])
+        self.assertIn("Three adult people clap.\nHow they look: Caribbean people with tan skin.", p)
+
+    def test_people_are_asked_for_whole_but_not_where_it_would_be_wrong(self):
+        whole = lambda **sc: render.FULL_LENGTH in render.scene_prompt(sc, [], "S")
+        self.assertTrue(whole(drawing="A man waves."))
+        self.assertFalse(whole(drawing="A river and a boat."))
+        self.assertFalse(whole(drawing="A close-up of a woman's face."))
+        self.assertFalse(whole(drawing="A man waves.", hand=True), "the person's words are drawn as written")
+
+
+class Tidy(unittest.TestCase):
+    """Placing problems are put right by code, not by drawing again."""
+
+    def draw(self, boxes, paper=255):
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (640, 360), (paper,) * 3)
+        d = ImageDraw.Draw(im)
+        for b in boxes:
+            d.rectangle(b, fill=(200, 40, 40))
+        f = Path(self.dir.name) / "x.png"
+        im.save(f)
+        return f
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def test_a_drawing_too_big_for_the_page_is_made_smaller(self):
+        f = self.draw([(60, 30, 560, 330)])
+        self.assertFalse(render.pixel_check(f)[0])
+        self.assertIn("smaller", render.tidy_drawing(f))
+        self.assertTrue(render.pixel_check(f)[0])
+
+    def test_people_cut_off_by_the_bottom_end_above_it(self):
+        f = self.draw([(100, 150, 520, 360)])
+        self.assertFalse(render.pixel_check(f)[0])
+        self.assertIn("loose edge", render.tidy_drawing(f))
+        self.assertTrue(render.pixel_check(f)[0])
+
+    def test_an_off_white_page_is_whitened(self):
+        f = self.draw([(250, 120, 390, 240)], paper=236)
+        self.assertIn("whitened", render.tidy_drawing(f))
+        self.assertTrue(render.pixel_check(f)[0])
+
+    def test_scenery_and_filled_or_gray_pages_still_fail(self):
+        for boxes, paper in (([(0, 0, 640, 200)], 255), ([(10, 10, 630, 350)], 255), ([], 150), ([(0, 60, 300, 300)], 255)):
+            f = self.draw(boxes, paper)
+            before = f.read_bytes()
+            render.tidy_drawing(f)
+            if boxes != [(0, 60, 300, 300)]:
+                self.assertFalse(render.pixel_check(f)[0], (boxes, paper))
+            else:
+                self.assertEqual(f.read_bytes(), before, "cut by a side: not touched")
+
+    def test_a_good_drawing_is_not_touched(self):
+        f = self.draw([(250, 120, 390, 240)])
+        before = f.read_bytes()
+        self.assertEqual(render.tidy_drawing(f), "")
+        self.assertEqual(f.read_bytes(), before)
+
+    def test_the_right_subject_beats_a_small_flaw(self):
+        right = {"vision": {"matches_scene": True, "subject_wrong": False, "wrong_motif": True, "problems": "hat"}}
+        wrong = {"vision": {"matches_scene": False, "subject_wrong": True, "wrong_motif": False, "problems": "a rock"}}
+        self.assertGreater(render.try_score(right), render.try_score(wrong))
+
+    def test_only_the_latest_tries_are_kept(self):
+        f = self.draw([(250, 120, 390, 240)])
+        work, sc = Path(self.dir.name), {"n": 3, "drawing": "a"}
+        for seed in range(render.TRIES_KEPT + 3):
+            render.keep_try(work, sc, f, {"seed": seed}, "why", False)
+        self.assertEqual(len(sc["tries"]), render.TRIES_KEPT)
+        self.assertEqual({p.name for p in work.glob("scene_03.try*.png")}, {t["file"] for t in sc["tries"]})
 
 
 class LearningFromFailedTries(unittest.TestCase):

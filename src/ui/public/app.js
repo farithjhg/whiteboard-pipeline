@@ -284,6 +284,7 @@ async function channelsView() {
       h('p', { class: 'meta', text: c.dir }),
       h('p', { class: 'meta', text: [c.language, c.voice && `voice: ${c.voice}`, `${c.videos} video${c.videos === 1 ? '' : 's'}`, c.uploaded && `${c.uploaded} on YouTube`, c.youtube ? 'YouTube keys set' : 'no YouTube keys'].filter(Boolean).join(' · ') }),
       c.running.length > 0 && h('p', { class: 'meta', text: `Working now: ${c.running.join(', ')}` }),
+      c.error && h('p', { class: 'check-note', text: c.error }),
       c.profile.audience && h('p', { class: 'said', text: c.profile.audience }));
     const tools = h('div', { class: 'row' },
       c.id !== CHANNEL && h('button', { class: 'primary small', onclick: () => { location.href = `/c/${encodeURIComponent(c.id)}/#/board`; } }, 'Open'),
@@ -981,7 +982,7 @@ function renderSection(d, { canAttach }) {
     }
     bits.push(h('div', { class: 'scenes' }, L.scenes.map((s) => {
       const c = s.check;
-      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.passed ? `✓ Try ${c.attempts}` : '✗ Check failed';
+      const verdict = !c ? '' : c.source === 'upload' ? 'Your image' : c.source === 'person' ? '✓ Your choice' : c.passed ? `✓ Try ${c.attempts}` : '✗ Check failed';
       const problem = c && !c.passed && c.source !== 'upload' ? checkProblem(c) : '';
       const editable = job.stage === 'approved' && !running;
       const failed = c && !c.passed && c.source !== 'upload';
@@ -996,6 +997,11 @@ function renderSection(d, { canAttach }) {
           title: 'The art director looks at this drawing, rewrites its description and draws it again. The voice and the other scenes are kept.',
           onclick: (e) => improveDialog(job, [s], e.currentTarget),
         }, s.rewrites ? `Improve again (${s.rewrites})` : 'Improve'),
+        s.image && failed && h('button', {
+          class: 'quiet small',
+          title: 'Keep this drawing as it is, although the check failed it. Nothing is drawn again.',
+          onclick: (e) => pickTry(job, s, null, e.currentTarget),
+        }, 'Accept it'),
         pickButton('Replace image', 'image/*', async (f) => {
           await sendMedia(job.id, 'scene-image', f, s.n);
           toast(`Scene ${s.n} uses your image. Render again to use it.`);
@@ -1029,6 +1035,7 @@ function renderSection(d, { canAttach }) {
           h('p', { class: 'said', text: `“${s.narration}”` }),
           promptBox(job, s, editable && c?.source !== 'upload'),
           imageTools,
+          editable && c?.source !== 'upload' && triesBox(job, s),
           s.clip && h('div', { class: 'row scene-tools' },
             h('span', { class: 'chip uploaded', text: `♪ Clip ${s.clip.start.toFixed(1)}–${s.clip.end.toFixed(1)} s` }),
             editable && h('button', { class: 'quiet small', onclick: async () => {
@@ -1042,6 +1049,28 @@ function renderSection(d, { canAttach }) {
   }
 
   return h('section', {}, bits);
+}
+
+// The person's word on a drawing: another of its tries, or the one there.
+async function pickTry(job, s, file, btn) {
+  btn.disabled = true;
+  try {
+    await api('PUT', `/api/jobs/${job.id}/scenes/${s.n}/pick`, file ? { file } : {});
+    toast(file ? `Scene ${s.n} uses that try. Render again to put it in the video.` : `Scene ${s.n} accepted as it is`);
+    route();
+  } catch (err) { toast(err.message, true); btn.disabled = false; }
+}
+
+function triesBox(job, s) {
+  const others = (s.tries ?? []).filter((t) => !t.current);
+  if (!others.length) return null;
+  return h('details', { class: 'prompt-box' },
+    h('summary', { class: 'meta', text: `Other tries (${others.length})` }),
+    h('div', { class: 'tries' }, others.map((t) => h('button', {
+      type: 'button',
+      title: t.why ? `Use this one. The check said: ${t.why}` : 'Use this one',
+      onclick: (e) => pickTry(job, s, t.file, e.currentTarget),
+    }, h('img', { src: `/files/${job.id}/local/${t.file}`, alt: t.why || `Another try of scene ${s.n}`, loading: 'lazy' })))));
 }
 
 // What the check found wrong with a drawing, in a sentence.

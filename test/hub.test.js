@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { startHub } from '../src/ui/hub.js';
 import { loadConfig } from '../src/config.js';
@@ -100,4 +101,46 @@ test('channels are created, edited and taken out from the page', async () => {
   } finally {
     s.close();
   }
+});
+
+test('another site can neither read nor create channels', async () => {
+  const root = tmpDir();
+  const s = await hub(path.join(root, 'home'), [channel(root, 'a')]);
+  const ask = (method, headers, body) => new Promise((resolve) => {
+    const q = http.request({ host: '127.0.0.1', port: s.port, path: '/api/channels', method, headers }, (r) => { r.resume(); r.on('end', () => resolve(r.statusCode)); });
+    q.end(body);
+  });
+  try {
+    const dir = path.join(root, 'planted');
+    const body = JSON.stringify({ name: 'X', dir });
+    assert.equal(await ask('POST', { origin: 'https://evil.example', 'content-type': 'text/plain' }, body), 403);
+    assert.equal(await ask('GET', { host: 'evil.example' }), 403, 'DNS rebinding');
+    assert.equal(fs.existsSync(dir), false);
+  } finally { s.close(); }
+});
+
+test('a channel with broken settings does not stop the others', async () => {
+  const root = tmpDir();
+  const bad = channel(root, 'bad');
+  fs.writeFileSync(path.join(bad, 'wbp.config.json'), '{ broken');
+  const s = await hub(path.join(root, 'home'), [channel(root, 'good'), bad]);
+  try {
+    assert.equal((await s.call('GET', '/c/good/api/state')).status, 200);
+    const list = (await s.call('GET', '/api/channels')).json.channels;
+    assert.equal(list.find((c) => c.id === 'good').error, null);
+    assert.match(list.find((c) => c.id === 'bad').error, /can't be read/);
+    assert.equal((await s.call('GET', '/c/bad/api/state')).status, 500);
+  } finally { s.close(); }
+});
+
+test('one render at a time across every channel', async () => {
+  const root = tmpDir();
+  const s = await hub(path.join(root, 'home'), [channel(root, 'a'), channel(root, 'b')]);
+  let end;
+  try {
+    const { apps } = s.hub;
+    apps.get('a').tasks.start({ action: 'render', jobId: 'v1', label: 'Render v1' }, () => new Promise((r) => { end = r; }));
+    assert.deepEqual(apps.get('b').renderingElsewhere(), { channel: 'a', jobId: 'v1' });
+    assert.equal(apps.get('a').renderingElsewhere(), null);
+  } finally { end?.(); s.close(); }
 });

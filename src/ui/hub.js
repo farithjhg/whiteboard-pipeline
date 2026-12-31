@@ -10,8 +10,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../config.js';
-import { createApp } from './server.js';
+import { createApp, foreignRequest, rendering } from './server.js';
 
 const ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 // What the Channels page edits in channel.json (the channel profile).
@@ -67,8 +68,25 @@ export function createHub({ home = hubHome(), open = [], fetchImpl, spawnImpl, w
     for (let n = 2; list.some((c) => c.id === id); n++) id = `${base}-${n}`;
     return id;
   };
+  // A channel whose settings can't be read stays in the list with its
+  // problem; the other channels work as usual.
   const start = (c) => {
-    apps.set(c.id, createApp({ cfg: loadConfig(c.dir), fetchImpl, spawnImpl, webFetchImpl }));
+    delete c.error;
+    try {
+      const app = createApp({ cfg: loadConfig(c.dir), fetchImpl, spawnImpl, webFetchImpl });
+      // Every channel shares this Mac's memory: one render at a time in all.
+      app.renderingElsewhere = () => {
+        for (const [id, other] of apps) {
+          const t = other !== app && rendering(other);
+          if (t) return { channel: id, jobId: t.jobId };
+        }
+        return null;
+      };
+      apps.set(c.id, app);
+    } catch (err) {
+      c.error = `Its settings can't be read: ${err.message}`;
+      console.warn(`wbp: channel ${c.id} (${c.dir}): ${c.error}`);
+    }
   };
   const stop = (id) => {
     apps.get(id)?.stopActivity?.();
@@ -122,6 +140,7 @@ export function createHub({ home = hubHome(), open = [], fetchImpl, spawnImpl, w
       running: [...(app?.tasks.items.values() ?? [])].filter((t) => t.status === 'running').map((t) => t.label),
       youtube: Boolean(cfg?.env?.youtubeClientId && cfg?.env?.youtubeClientSecret),
       last: c.id === last,
+      error: c.error ?? null,
     };
   }
 
@@ -204,6 +223,8 @@ export function createHub({ home = hubHome(), open = [], fetchImpl, spawnImpl, w
 
   async function handler(req, res) {
     try {
+      const refused = foreignRequest(req);
+      if (refused) throw new HttpError(403, refused);
       const url = new URL(req.url, 'http://127.0.0.1');
       const inside = /^\/c\/([^/]+)(\/.*)?$/.exec(url.pathname);
       const pathname = inside ? inside[2] ?? '/' : url.pathname;
@@ -226,7 +247,8 @@ export function createHub({ home = hubHome(), open = [], fetchImpl, spawnImpl, w
         if (pathname === '/api/state' && (!list.length || id === '_')) {
           return send(res, 200, { channel: null, channelId: null, config: {}, jobs: [], tasks: [], noChannel: true });
         }
-        throw new HttpError(404, `No channel ${id}`);
+        const c = list.find((x) => x.id === id);
+        throw new HttpError(c?.error ? 500 : 404, c?.error ?? `No channel ${id}`);
       }
       if (inside && id !== last && (pathname === '/' || pathname === '/index.html')) {
         last = id;
@@ -242,7 +264,7 @@ export function createHub({ home = hubHome(), open = [], fetchImpl, spawnImpl, w
 
   // The page's files, when there is no channel App to serve them.
   function serveStatic(res, pathname) {
-    const pub = path.join(path.dirname(new URL(import.meta.url).pathname), 'public');
+    const pub = path.join(path.dirname(fileURLToPath(import.meta.url)), 'public');
     const name = pathname === '/' || pathname === '/index.html' ? 'index.html' : path.basename(pathname);
     const f = path.join(pub, name);
     if (!fs.existsSync(f)) return send(res, 404, { error: 'Not found' });

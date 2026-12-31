@@ -1,0 +1,26 @@
+{
+  "about": "Invented scenes of invented channels, for local/bench.py. They belong to no video. Changing one makes its results impossible to compare with earlier runs: add new ones instead.",
+  "channels": {
+    "coast": {"look": "color", "motifs": [
+      "people: Caribbean coast people with brown and tan skin tones",
+      "straw hat: a cream woven hat with a low round crown and a narrow flat brim; never a Mexican sombrero",
+      "button accordion|accordion: a small red accordion with rows of round pearl buttons on both ends and bright bellows; never piano keys"]},
+    "highlands": {"look": "color", "motifs": ["people: Andean highland people with black hair and tan skin"]},
+    "family": {"look": "color", "motifs": []},
+    "science": {"look": "sketch", "motifs": []}
+  },
+  "scenes": [
+    {"id": "duel", "channel": "coast", "drawing": "On the left, a man in a blue shirt plays an accordion with his chin up. On the right, a man in a yellow shirt plays an accordion and frowns.", "people": 2, "children": 0, "things": ["two accordions"]},
+    {"id": "startled", "channel": "coast", "drawing": "On the left, a person in a blue shirt and a straw hat plays a red guitar with a smug smile. On the right, a person in a yellow shirt jumps back with wide eyes and an open mouth.", "people": 2, "children": 0, "things": ["guitar", "hat"]},
+    {"id": "tower", "channel": "coast", "drawing": "On the left, a man of about 40 in a blue shirt looks up with wide eyes. On the right, a man of about 40 in a red shirt and a straw hat looks up at a tall dark stone tower.", "people": 2, "children": 0, "things": ["stone tower", "hat"]},
+    {"id": "clapping", "channel": "coast", "drawing": "A man in a white shirt plays a red guitar. Two women in green and yellow dresses clap.", "people": 3, "children": 0, "things": ["guitar"]},
+    {"id": "market", "channel": "highlands", "drawing": "On the left, an old man holds a brown sack of potatoes. On the right, a woman in a red shawl hands him coins.", "people": 2, "children": 0, "things": ["sack", "red shawl"]},
+    {"id": "rope", "channel": "highlands", "drawing": "Three men in a row pull a thick rope tied to a big gray stone block.", "people": 3, "children": 0, "things": ["rope", "stone block"]},
+    {"id": "reading", "channel": "family", "drawing": "A grandmother in a purple dress reads a book to a boy of 8 in a green shirt.", "people": 2, "children": 1, "things": ["book"]},
+    {"id": "planting", "channel": "family", "drawing": "A girl of 7 in a yellow dress plants a small tree. Her father in a blue shirt holds a watering can.", "people": 2, "children": 1, "things": ["small tree", "watering can"]},
+    {"id": "savings", "channel": "family", "drawing": "On the left, a woman in a green blouse puts a coin in a pink piggy bank. On the right, a man in an orange shirt pulls out his empty pockets with a sad face.", "people": 2, "children": 0, "things": ["piggy bank"]},
+    {"id": "telescope", "channel": "science", "drawing": "A woman with glasses bends over a telescope on a tripod, her mouth open in surprise.", "people": 1, "children": 0, "things": ["telescope"]},
+    {"id": "ramp", "channel": "science", "drawing": "A man pushes a heavy round stone up a ramp, leaning forward with his arms straight.", "people": 1, "children": 0, "things": ["round stone", "ramp"]},
+    {"id": "wave", "channel": "science", "drawing": "A tall breaking ocean wave rises over a small wooden house.", "people": 0, "children": 0, "things": ["ocean wave", "house"]}
+  ]
+}

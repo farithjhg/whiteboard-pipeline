@@ -46,7 +46,7 @@ export function jobDetail(cfg, job) {
         cast: m.cast ?? null,
         scenes: m.scenes.map((s) => {
           const png = `local/scene_${String(s.n).padStart(2, '0')}.png`;
-          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null, cast: s.cast ?? [], rewrites: s.rewrites?.length ?? 0, hand: !!s.hand, before: fs.existsSync(path.join(dir, png.replace(/\.png$/, '.before.png'))) };
+          return { n: s.n, narration: s.narration, drawing: s.drawing, image: fs.existsSync(path.join(dir, png)) ? png : null, check: s.check, clip: s.clip ?? null, cast: s.cast ?? [], rewrites: s.rewrites?.length ?? 0, hand: !!s.hand, fixes: s.fixes ?? [], tries: (s.tries ?? []).filter((t) => fs.existsSync(path.join(dir, 'local', t.file))).map((t) => ({ file: t.file, why: t.why, passed: t.passed, current: t.file === s.check?.file || t.seed === s.check?.seed })), before: fs.existsSync(path.join(dir, png.replace(/\.png$/, '.before.png'))) };
         }),
       };
     } catch {}

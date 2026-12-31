@@ -141,8 +141,18 @@ export class Tasks {
   }
 }
 
+// Why a request is not from this machine's own page, or null.
+export function foreignRequest(req) {
+  const port = req.socket.localPort;
+  const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
+  if (!allowedHosts.includes(req.headers.host ?? '')) return 'Open this page at http://127.0.0.1 on this Mac';
+  const origin = req.headers.origin;
+  if (req.method !== 'GET' && origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) return 'Cross-site request refused';
+  return null;
+}
+
 // The task rendering now: a render, or the director (which renders too).
-function rendering(app) {
+export function rendering(app) {
   return app.tasks.running('render') ?? app.tasks.running('produce');
 }
 
@@ -174,6 +184,8 @@ function startAction(app, body) {
   if (action === 'render' || action === 'produce') {
     const busy = rendering(app);
     if (busy) throw new HttpError(409, `A render is already running (${busy.jobId}). One at a time keeps memory free.`);
+    const elsewhere = app.renderingElsewhere?.();
+    if (elsewhere) throw new HttpError(409, `The channel ${elsewhere.channel} is rendering ${elsewhere.jobId}. One at a time keeps memory free.`);
     const job = app.ctx().store.get(id);
     if (job.stage !== 'approved') throw new HttpError(400, `${id} is ${job.stage}; approve the script first`);
     if (liveRender(cfg, id)) throw new HttpError(409, `${id} is already rendering`);
@@ -631,6 +643,41 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
       return send(res, 200, { ...jobDetail(cfg, edited), redraw: true });
     }
 
+    // The person decides about a drawing: {file} puts another of the scene's
+    // tries in its place, no file accepts the one that is there although the
+    // check failed it. Nothing is drawn again.
+    if (req.method === 'PUT' && (g = m(/^\/api\/jobs\/([^/]+)\/scenes\/(\d{1,3})\/pick$/))) {
+      if (!ID.test(g[1])) throw new HttpError(404, 'Not found');
+      const { file: want } = await readJson(req);
+      const job = app.ctx().store.get(g[1]);
+      if (job.stage !== 'approved') throw new HttpError(409, `${job.id} is ${job.stage}`);
+      if (rendering(app)?.jobId === job.id || liveRender(cfg, job.id)) throw new HttpError(409, 'This video is rendering; stop it first');
+      const dir = path.join(cfg.paths.output, job.id, 'local');
+      const file = path.join(dir, 'scenes.json');
+      if (!fs.existsSync(file)) throw new HttpError(400, 'Render once first');
+      const man = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const sc = man.scenes.find((x) => x.n === Number(g[2]));
+      if (!sc) throw new HttpError(404, `There is no scene ${g[2]}`);
+      if (sc.check?.source === 'upload') throw new HttpError(409, `Scene ${sc.n} uses your image; press "Draw it instead" first`);
+      const png = path.join(dir, `scene_${String(sc.n).padStart(2, '0')}.png`);
+      let job2 = job;
+      if (want == null) {
+        if (!fs.existsSync(png)) throw new HttpError(400, `Scene ${sc.n} has no drawing yet`);
+        sc.check = { ...sc.check, passed: true, source: 'person' };
+      } else {
+        // Only a file listed with the scene, never a path from the request.
+        const t = (sc.tries ?? []).find((x) => x.file === want);
+        if (!t || path.basename(t.file) !== t.file || !fs.existsSync(path.join(dir, t.file))) throw new HttpError(404, 'That try is not there any more');
+        fs.copyFileSync(path.join(dir, t.file), png);
+        if (t.drawing) sc.drawing = t.drawing;
+        sc.check = { seed: t.seed, passed: true, source: 'person' };
+        P.staleRender(cfg, job.id);
+        job2 = app.ctx().store.update(job.id, { editedAt: new Date().toISOString() });
+      }
+      fs.writeFileSync(file, JSON.stringify(man, null, 2));
+      return send(res, 200, jobDetail(cfg, job2));
+    }
+
     // A video from a recording (wbp from-audio): the file is the body. It is
     // kept in data/uploads, written down by Whisper and titled by the editor
     // in a task; the script then waits for a person, like any other.
@@ -733,12 +780,8 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
     const url = new URL(req.url, 'http://localhost');
     // Only this machine's own page may use the API: a wrong Host means DNS
     // rebinding; a foreign Origin means another site's page posting here.
-    const host = req.headers.host ?? '';
-    const port = req.socket.localPort;
-    const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-    if (!allowedHosts.includes(host)) return send(res, 403, { error: 'Open this page at http://127.0.0.1 on this Mac' });
-    const origin = req.headers.origin;
-    if (req.method !== 'GET' && origin && !allowedHosts.map((h) => `http://${h}`).includes(origin)) return send(res, 403, { error: 'Cross-site request refused' });
+    const refused = foreignRequest(req);
+    if (refused) return send(res, 403, { error: refused });
     route(req, res, url).catch((err) => {
       const status = err.status ?? (/^No job /.test(err.message) ? 404 : 400);
       if (!res.headersSent) send(res, status, { error: err.message });

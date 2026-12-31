@@ -1530,3 +1530,9 @@ dialog.new-video .field textarea, dialog.new-video .field select { font-weight: 
 .channel-form .field { display: grid; gap: 4px; font-weight: 600; font-size: var(--step--1); }
 .channel-form input, .channel-form select, .channel-form textarea { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; box-sizing: border-box; width: 100%; }
 .danger:not(:disabled) { color: var(--red); }
+
+/* Other tries of a scene, to choose from. */
+.tries { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+.tries button { padding: 0; border: 1px solid var(--line, #d8dce3); border-radius: 8px; overflow: hidden; background: #fff; cursor: pointer; }
+.tries button:hover, .tries button:focus-visible { outline: 2px solid #1f4fd1; }
+.tries img { display: block; width: 100%; }

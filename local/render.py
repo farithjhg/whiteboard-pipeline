@@ -57,8 +57,8 @@ COLOR_STYLE = (
     "Expressive editorial marker illustration on a pure white background. Confident black ink outlines with "
     "varied line weight, shapes filled with flat marker colors from a warm Caribbean palette: sunflower yellow, "
     "coral red, turquoise, leaf green, warm tan and brown skin tones. Flat color fills with slight marker streaks, "
-    "a little cross-hatching for shadow, small accent strokes for motion and emphasis. Expressive characters with "
-    "big readable faces. One centered composition with generous empty white space around it: every person and object fits whole inside the picture with a clear white margin on all four sides, nothing cut off by the edges. No background "
+    "a little cross-hatching for shadow, small accent strokes for motion and emphasis. Expressive faces and "
+    "natural body proportions. One centered composition with generous empty white space around it: every person and object fits whole inside the picture with a clear white margin on all four sides, nothing cut off by the edges. No background "
     "scenery, no paper texture, no frame or border, no gradients, no photo realism. No text, letters or numbers."
 )
 LOOKS = {"sketch": STYLE, "color": COLOR_STYLE}
@@ -99,6 +99,9 @@ CHECK_SCHEMA = {
         # for all of them together let wide Mexican brims through.
         "motifs": {"type": "array", "items": {"type": "object", "required": ["name", "in_image", "seen", "right"], "properties": {
             "name": {"type": "string"}, "in_image": {"type": "boolean"}, "seen": {"type": "string"}, "right": {"type": "boolean"}}}},
+        # What age everyone looks: "a man and a boy" passed as two rival men.
+        "ages": {"type": "string"},
+        "wrong_age": {"type": "boolean"},
         "problems": {"type": "string"},
     },
 }
@@ -664,6 +667,8 @@ def reuse_scene_files(work: Path, scenes: list[dict]) -> None:
         if m:
             staged[(int(m.group(1)), m.group(2))] = tmp
     for sc in scenes:
+        sc.pop("tries", None)  # their files are numbered by the old scenes
+        sc.pop("improving", None)  # so is the drawing from before
         was = sc.pop("was", None)
         voice = sc.pop("was_voice", None)  # same words, new picture: keep the voice
         for ext in ("png", "wav"):
@@ -816,20 +821,42 @@ def cut_narration(audio: Path, narration: dict, scenes: list[dict], work: Path) 
         if wav.exists():
             continue
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{a:.3f}", "-to", f"{b:.3f}",
-                        "-i", str(audio), "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(wav)],
+                        "-i", str(audio), "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", str(part_of(wav))],
                        check=True, env=env)
+        part_of(wav).replace(wav)
         made += 1
     return made
+
+
+# A render can be stopped at any moment, and the next one keeps every file it
+# finds. So a file is made under another name and takes its own only once it
+# is finished: what carries the real name is always whole.
+
+def part_of(path: Path) -> Path:
+    """Where `path` is made until it is finished (scene_01.part.wav)."""
+    return path.with_name(f"{path.stem}.part{path.suffix}")
+
+
+def write_json(path: Path, data: dict) -> None:
+    text = json.dumps(data, indent=2, ensure_ascii=False)
+    part_of(path).write_text(text)
+    part_of(path).replace(path)
+
+
+def copy_whole(src: Path, out: Path) -> None:
+    shutil.copyfile(src, part_of(out))
+    part_of(out).replace(out)
 
 
 def write_wav(path: Path, pcm: bytes, pad_seconds: float = 0.35) -> float:
     """Write 16-bit mono PCM as a proper WAV (with real lengths), plus a short pause."""
     pcm = pcm + b"\x00\x00" * int(SAMPLE_RATE * pad_seconds)
-    with wave.open(str(path), "wb") as w:
+    with wave.open(str(part_of(path)), "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(SAMPLE_RATE)
         w.writeframes(pcm)
+    part_of(path).replace(path)
     return len(pcm) / 2 / SAMPLE_RATE
 
 
@@ -854,6 +881,83 @@ def pixel_check(png: Path) -> tuple[bool, str]:
     if ink < 0.004:
         return False, "almost blank"
     return True, f"{white:.0%} white, {ink:.1%} ink"
+
+
+def tidy_drawing(png: Path) -> str:
+    """Put right, without drawing again, what is only a matter of placing:
+    a drawing too big for the page is made smaller on white, an off-white
+    page is made white, and people cut off by the bottom edge end in a loose
+    brush edge above it, as the image model itself often draws them. Most
+    tries used to be thrown away for this. Says what it did, "" for nothing.
+    A drawing that runs off the top or the sides (scenery, a filled page) is
+    left as it is and fails the pixel test."""
+    import numpy as np
+    from PIL import Image
+
+    if pixel_check(png)[0]:
+        return ""
+    with Image.open(png) as im:
+        rgb = np.asarray(im.convert("RGB")).astype(np.float32)
+    did = []
+    gray = lambda a: a @ np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    h, w = rgb.shape[:2]
+    b = max(4, min(h, w) // 40)
+    paper = float(np.median(np.concatenate([gray(rgb)[:b, :b].ravel(), gray(rgb)[:b, -b:].ravel()])))
+    if 225 <= paper < 250:
+        rgb = np.clip(rgb * (254 / paper), 0, 255)
+        did.append("whitened the page")
+    ink = gray(rgb) < 240
+    if max(ink[:b].mean(), ink[:, :b].mean(), ink[:, -b:].mean()) > 0.15:
+        return ""
+    if ink[-b:].mean() > 0.02:
+        x = np.arange(w)
+        depth = h * (0.035 + 0.012 * np.sin(x / w * 41) + 0.008 * np.sin(x / w * 97 + 1))
+        rgb[np.arange(h)[:, None] >= (h - depth)[None, :]] = 255
+        ink = gray(rgb) < 240
+        did.append("ended the cut-off bottom in a loose edge")
+    ys, xs = np.where(ink)
+    if not len(ys):
+        return ""
+    y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    margin = 0.05
+    k = min(1.0, w * (1 - 2 * margin) / (x1 - x0), h * (1 - 2 * margin) / (y1 - y0),
+            (0.40 / max(float(ink.mean()), 1e-6)) ** 0.5)
+    if k < 0.75:
+        return ""  # a page filled with color, not a big drawing
+    art = Image.fromarray(rgb.astype(np.uint8)).crop((x0, y0, x1, y1))
+    art = art.resize((max(1, round(art.width * k)), max(1, round(art.height * k))), Image.LANCZOS)
+    page = Image.new("RGB", (w, h), "white")
+    page.paste(art, ((w - art.width) // 2, (h - art.height) // 2))
+    page.save(png)
+    did.append(f"made it smaller ({k:.0%})" if k < 0.995 else "centred it")
+    return ", ".join(did)
+
+
+def try_score(verdict: dict) -> int:
+    """How good a try that passed the pixel test is, to keep the best one
+    when none passes every check: the right subject first, then what the
+    person would have to fix."""
+    v = verdict.get("vision")
+    if not v:
+        return 0
+    return (8 * bool(v.get("matches_scene")) + 4 * (not v.get("subject_wrong")) + 3 * (not v.get("has_text"))
+            + 2 * (not v.get("wrong_motif")) + 2 * bool(v.get("line_art", True)) + 2 * bool(v.get("white_background"))
+            + (not (v.get("problems") or "").strip()))
+
+
+TRIES_KEPT = 8
+
+
+def keep_try(work: Path, sc: dict, png: Path, verdict: dict, why: str, ok: bool) -> None:
+    """Keep a try next to the scene, so the person can choose another one
+    (wbp ui, Other tries) instead of drawing again."""
+    name = f"scene_{sc['n']:02d}.try{verdict['seed']}.png"
+    shutil.copyfile(png, work / name)
+    tries = [t for t in sc.get("tries") or [] if t["file"] != name]
+    tries.append({"file": name, "seed": verdict["seed"], "drawing": sc["drawing"], "why": "" if ok else why, "passed": ok})
+    for t in tries[:-TRIES_KEPT]:
+        (work / t["file"]).unlink(missing_ok=True)
+    sc["tries"] = tries[-TRIES_KEPT:]
 
 
 # ---------- Ollama ----------
@@ -966,6 +1070,9 @@ def picture_rules(cast: bool) -> str:
     know = ("by name" if cast else "one thing to know them by (a blue shirt, grey hair)")
     colors = "" if cast else " Two people in a scene never wear the same color."
     return (
+        "- Say what each person is, with their age: \"a man of about 40\", \"an old woman\", \"a boy of 8\". Never \"a "
+        "person\", \"someone\" or \"people\": the image model then picks for itself and draws adults as children. "
+        "Everyone is an adult unless the story says they are young.\n"
         "- One moment, with one clear action that a viewer understands with the sound off. Feelings show in the face "
         "and the body (leaning in, chin up, mouth open, arms thrown wide).\n"
         "- One to three people, each seen whole from head to feet, small on the page. A crowd or a whole town is three "
@@ -981,21 +1088,30 @@ def picture_rules(cast: bool) -> str:
     )
 
 
+def people_lines(people: list[dict]) -> str:
+    return "\n".join(f"- {x['who']}: {x['seen_as']}" for x in people)
+
+
 def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list[str],
                    look: str = "sketch", motifs: list[str] | None = None,
                    cast: list[dict] | None = None, setting: str | None = None,
-                   pictures: list[str] | None = None) -> list[dict]:
+                   pictures: list[str] | None = None, people: list[dict] | None = None) -> list[dict]:
     """One drawing per scene: {"idea": what it must say, "drawing": str, "cast": [names of cast members in it]}.
+    `people` ({"who", "seen_as"}) are the ones settled before, and gets the new ones.
     `pictures` are the story beats' "Picture:" lines, the writer's own idea
     for each scene, where there is one."""
     hint = lambda i: f"\n   (the script's picture for this scene: {pictures[i]})" if pictures and pictures[i] else ""
     numbered = "\n".join(f"{i + 1}. {s}{hint(i)}" for i, s in enumerate(scenes))
     if look == "color":
         how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
-               "a yellow shirt), so the scene reads at a glance. People are expressive cartoon characters with "
+               "a yellow shirt), so the scene reads at a glance. People are expressive drawn with "
                "clear emotions. ")
     else:
         how = "Do not describe colors. "
+    folk = [m for m in motifs or [] if people_motif(m)]
+    motifs = [m for m in motifs or [] if not people_motif(m)]
+    if folk:
+        how += f"How people look here is added for you: {look_parts(folk[0].partition(':')[2])[0]}. "
     if motifs:
         how += ("These recurring objects are drawn the same way every time. Call each one by exactly its name (the "
                 "words before the colon) and never describe it: its look is added for you.\n"
@@ -1008,10 +1124,12 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
                 + "\n".join(f"- {c['name']}" for c in cast) + "\n")
     else:
         how += ("The image model does not know who anybody is: never write a person's name in a drawing, say what "
-                "is seen (\"a man in a blue shirt\"). First list in \"people\" everyone who appears in more than one "
-                "scene: who they are in the story, and seen_as, the few words they are drawn by (one shirt, each "
+                "is seen (\"a man of about 40 in a blue shirt\"). First list in \"people\" everyone who appears in more than one "
+                "scene: who they are in the story, and seen_as, the few words they are drawn by (man or woman, age, hair, one shirt, each "
                 "person a different one, and a hat if they have one). Use those same words in every scene they are in, "
                 "also in scenes that speak of them without a name (\"two rivals\"). ")
+        if people:
+            how += "Already drawn in this video, always with these words:\n" + people_lines(people) + "\n"
     place = setting or "the place and culture of the story"
     prompt = (
         f'Video title: "{title}"\n\nLoose ideas from the script writer (written before the scenes were split, so they '
@@ -1050,6 +1168,10 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
             listed += [n for k, n in names.items() if k in d.lower() and n not in listed]
             items[int(x["index"])] = {"idea": (x.get("idea") or "").strip(), "drawing": d, "cast": listed}
         if all(i + 1 in items for i in range(len(scenes))):
+            if people is not None and not cast:
+                known = {x["who"].lower() for x in people}
+                people += [{"who": x["who"].strip(), "seen_as": x["seen_as"].strip()} for x in out.get("people") or []
+                           if x.get("who", "").strip() and x.get("seen_as", "").strip() and x["who"].strip().lower() not in known]
             return [items[i + 1] for i in range(len(scenes))]
     raise SystemExit(f"{model} did not return a drawing for every scene; run again, or edit scenes.json by hand")
 
@@ -1076,8 +1198,50 @@ def motif_name(m: str) -> str:
     return m.partition(":")[0].split("|")[0].strip()
 
 
+PEOPLE = re.compile(r"\b(man|men|woman|women|person|people|boys?|girls?|child|children|friends?|couple|crowd|figures?|"
+                    r"musicians?|singers?|players?|dancers?|he|she|they)\b", re.IGNORECASE)
+CHILD = re.compile(r"\b(boys?|girls?|child|children|childhood|kids?|bab(?:y|ies)|toddlers?|teen\w*|young|youth|sons?|daughters?|"
+                   r"grandchild\w*|grandsons?|granddaughters?|pupils?|students?|school\w*|"
+                   r"ni[ñn][oa]s?|ni[ñn]ez|infancia|beb[ée]s?|jov[eé]n(?:es)?|muchach[oa]s?|adolescentes?|hij[oa]s?|niet[oa]s?|"
+                   r"alumn[oa]s?|estudiantes?|escuela|colegio)\b", re.IGNORECASE)
+AGED = re.compile(r"\b(other|old|elderly|middle-aged|aged|adult|grown|\d+)\b", re.IGNORECASE)
+
+
+def grown_ups(narration: str, drawing: str) -> bool:
+    """A scene with people and no word of anybody young: they are adults."""
+    return bool(PEOPLE.search(drawing)) and not CHILD.search(drawing) and not CHILD.search(narration)
+
+
+def with_ages(text: str) -> str:
+    """Each man, woman or person with an age, where the text gives none. The
+    image model drew "a man jumps back with wide eyes" as a child and "a
+    40-year-old man" as a man. Said once for all ("Everyone is an adult"), it
+    added people nobody asked for."""
+    text = re.sub(r"\b(man|woman|person) of (?:about |around )?(\d\d)\b", r"\2-year-old \1", text)
+
+    def put(hit: re.Match) -> str:
+        before = re.split(r"[.,;:()]|\b(?:an?|the|one|two|three|four|and|with|of)\b", text[:hit.start()], flags=re.IGNORECASE)[-1]
+        after = re.match(r"\s*(?:of|aged|in (?:his|her|their))\s[^.,;)]{0,12}", text[hit.end():])
+        if AGED.search(before) or (after and AGED.search(after.group())) or (after and re.search(r"(ties|teens)\b", after.group())):
+            return hit.group()
+        return ("adult " if hit.group().lower() == "people" else "40-year-old ") + hit.group().lower()
+
+    new = re.sub(r"\b(man|men|woman|women|person|people)\b", put, text, flags=re.IGNORECASE)
+    return new[:1].upper() + new[1:] if text[:1].isupper() else new
+
+
+def people_motif(m: str) -> bool:
+    """A motif that says how the channel's people look ("people: Caribbean
+    people with..."), not an object. Listed with the objects to call "by
+    exactly this name", it had the art director write "a person" for every
+    man and woman, and the image model drew some of them as children."""
+    return bool(re.fullmatch(r"people|persons?|everyone|everybody|characters?|men and women", motif_name(m), re.IGNORECASE))
+
+
 def motif_in(m: str, text: str) -> bool:
     """Is this motif ("name: how it looks") in the text?"""
+    if people_motif(m):
+        return bool(PEOPLE.search(text))
     return any(re.search(motif_pattern(n), text, re.IGNORECASE) for n in motif_names(m.partition(":")[0]))
 
 
@@ -1099,6 +1263,7 @@ def look_parts(look: str) -> tuple[str, list[str]]:
 # differently (the same words with another seed fail the same way).
 SMALLER = "Everything is drawn small in the middle of the page, with wide empty white space on every side; nothing touches the edges."
 FEWER = "Only the one or two main things are drawn, small; no ground, no floor, no background and no extra objects."
+OLDER = "Mature faces with lines around the eyes and mouth, small heads on tall adult bodies."
 NO_TEXT = "There is no writing, no letters and no numbers anywhere."
 
 
@@ -1115,11 +1280,46 @@ def prompt_fixes(sc: dict, verdict: dict, motifs: list[str]) -> list[str]:
         fixes.append(FEWER if SMALLER in fixes else SMALLER)
     if v.get("has_text"):
         fixes.append(NO_TEXT)
+    if v.get("wrong_age"):
+        fixes.append(OLDER)
     for name in v.get("wrong_motifs") or []:
         m = next((m for m in motifs if motif_name(m) == name), None)
         if m:
             fixes.append(motif_fix(m))
     return list(dict.fromkeys(fixes))[-5:]
+
+
+# Asked for only in the storyboard's rules, the image model still drew people
+# from the waist up, filling the page. Said first in its own prompt, it works.
+# It names nobody: "everyone is seen whole, standing or sitting" drew extra
+# people, most of them sitting, in 6 of 8 pictures; these words in none of 8.
+FULL_LENGTH = "Full-length view from head to shoes, with wide empty white space all around."
+CLOSE = re.compile(r"\bclose[- ]?up\b|\b(face|hands?) only\b", re.IGNORECASE)
+
+
+def spell_out(m: str, text: str) -> tuple[str, bool]:
+    """A motif's name replaced by how it looks. A name can pull the image
+    model to something else it knows better: with the same seed and the same
+    description next to it, "sombrero vueltiao" drew a wide Mexican sombrero
+    and "a woven hat, cream colored..." a narrow-brimmed one. A look that uses
+    the name itself ("people: Caribbean people with...") is left for a line of
+    its own, and so is an object called only by its main noun."""
+    key, _, look = m.partition(":")
+    good = look_parts(look)[0].strip()
+    names = sorted((n.strip() for n in key.split("|") if n.strip()), key=len, reverse=True)
+    if not good or not names or re.search(motif_pattern(names[0]), good, re.IGNORECASE):
+        return text, False
+    bare = re.sub(r"^(an?|the)\s+", "", good, flags=re.IGNORECASE)
+    pattern = r"(?:\b(an?|the)\s+)?(?:" + "|".join(motif_pattern(n) for n in names) + ")"
+    a = "an " if bare[0].lower() in "aeiou" else "a "
+
+    def put(hit: re.Match) -> str:
+        said = (hit.group(1) or "").lower()
+        joined = re.search(r"\b(and|with|in)\s$", text[:hit.start()], re.IGNORECASE)  # "a yellow shirt and sombrero vueltiao"
+        return ("the " if said == "the" else a if said or joined else "") + bare
+
+    new = re.sub(pattern, put, text, flags=re.IGNORECASE)
+    return new, new != text
 
 
 def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | None = None) -> str:
@@ -1139,19 +1339,36 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
             text = f"{text[:hit.end()]} ({c['look'].rstrip('.')}){text[hit.end():]}"
         else:
             extra.append(f"{c['name'][0].upper() + c['name'][1:]}: {c['look']}")
+    text = "\n".join([text, *extra])
+    extra, listed = [], text
+    spelled = set()
     for m in motifs or []:
         key, _, look = m.partition(":")
         good = look_parts(look)[0]
-        if good and key.strip() and motif_in(m, text):
-            extra.append(f"The {motif_name(m)} is {good}.")
+        if not (good and key.strip() and motif_in(m, listed)):
+            continue
+        text, done = spell_out(m, text)
+        if done:
+            spelled.add(motif_name(m))
+        else:
+            extra.append(f"How they look: {good}." if people_motif(m) else f"The {motif_name(m)} is {good}.")
     # What earlier failed tries taught (see prompt_fixes), for motifs only
-    # when the motif is in this drawing.
+    # when the motif is in this drawing, and never by a name spelled out above.
     for f in sc.get("fixes") or []:
         if f.startswith("Important: the "):
             m = next((m for m in motifs or [] if f.startswith(f"Important: the {motif_name(m)} ")), None)
-            if m is None or not motif_in(m, text):
+            if m is None or not motif_in(m, listed):
                 continue
+            if motif_name(m) in spelled:
+                f = f"Important, exactly like this: {look_parts(m.partition(':')[2])[0]}."
         extra.append(f)
+    if grown_ups(sc.get("narration", ""), listed):
+        if not sc.get("hand") and not sc.get("opening") and not sc.get("cast"):  # the cast's looks say their age
+            text = with_ages(text)
+        style = style.replace("natural body proportions", "natural adult body proportions")
+    # A description the person wrote is drawn as written.
+    if not sc.get("hand") and not sc.get("opening") and not CLOSE.search(listed) and (sc.get("cast") or PEOPLE.search(sc["drawing"])):
+        text = f"{FULL_LENGTH}\n{text}"
     return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 
@@ -1163,7 +1380,7 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
         f"Narration during the scene: {narration}\nIntended drawing: {drawing}\n\n"
         "white_background: is the background plain pure white (no paper texture, gray, color or frame)?\n"
         + ("line_art: is everything drawn as a flat illustration, ink outlines with flat marker color fills, with no "
-           "photographic, metallic or 3D-rendered object? Color fills are fine.\n" if look == "color" else
+           "photographic, metallic or 3D-rendered object? Color fills, marker streaks and hatching for shadow are fine.\n" if look == "color" else
            "line_art: is everything drawn as flat marker line art, with no photographic, metallic or 3D-rendered object?\n") +
         "matches_scene: would a viewer recognize the main subject of the intended drawing while hearing the "
         "narration? Judge the overall idea only. A missing small detail, an arrow pointing another way, extra "
@@ -1177,11 +1394,18 @@ def vision_check(ol: Ollama, model: str, png: Path, narration: str, drawing: str
            "shape, the size of a brim, keys or buttons, colors). right: true only if what you see matches what "
            "it must look like and shows none of what it must never be. Be strict: a look-alike is wrong.\n"
            + "\n".join(motif_question(m) for m in motifs) + "\n"
-           if motifs else "") +
+           if motifs else "")
+        + ("ages: for each person, from left to right, what they look like: a man, a woman, an old man, a teenager, "
+           "a child. Judge the face and the size of the head against the body.\n"
+           "wrong_age: is anybody who should be an adult drawn as a child or a teenager? Everyone here is an adult.\n"
+           if grown_ups(narration, drawing) else "") +
         "problems: one short sentence on what is wrong, or empty. Leave it empty when all is fine."
     )
     v = ol.chat_json(model, [{"role": "user", "content": q, "images": [img]}], CHECK_SCHEMA,
-                     agent="drawing checker", what=png.stem.replace("_", " "))
+                     agent="drawing checker", what=png.stem.split(".")[0].replace("_", " "))
+    if v.get("wrong_age"):
+        said = f"an adult is drawn as a child or a teenager ({v.get('ages', '').strip() or 'wrong age'})"
+        v["problems"] = "; ".join(x for x in (v.get("problems", "").strip().rstrip("."), said) if x)
     return judge_motifs(v, motifs or [])
 
 
@@ -1229,11 +1453,20 @@ def check_note(v: dict | None, pixels: str) -> str:
 ART_DIRECTOR_WAIT = 150  # seconds
 
 
+def nearby(scenes: list[dict], n: int, reach: int = 3) -> list[str]:
+    """What the scenes around this one show, as first described when a
+    rewrite may have lost the people."""
+    return [next((r["from"] for r in x.get("rewrites") or [] if r.get("from")), x["drawing"])
+            for x in scenes if x["n"] != n and abs(x["n"] - n) <= reach and not x.get("opening")]
+
+
 def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str = "", look: str = "sketch",
-                    cast: list[dict] | None = None, motifs: list[str] | None = None) -> str:
+                    cast: list[dict] | None = None, motifs: list[str] | None = None,
+                    people: list[dict] | None = None, others: list[str] | None = None) -> str:
     """The art director: a new description for a scene the image model drew
     badly, from what the checks saw and what the person asked for."""
     who = [c for c in cast or [] if c["name"] in (sc.get("cast") or [])]
+    motifs = [m for m in motifs or [] if not people_motif(m)]
     seen = [x for x in seen if x]
     # What the scene set out to show: without it every rewrite drops a little
     # more, until a duel is "two people face each other".
@@ -1259,6 +1492,11 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
            "Keep them by name and do not describe their looks or clothes: never dress them differently from "
            "this (no wedding dress, uniform or costume of your own), or the character checker will fail it.\n"
            if who else "")
+        # Rewritten on its own, a scene lost what its people look like in the rest.
+        + ("The people of this video and the words they are drawn by in every scene. Use the same words for the ones "
+           "in this scene, never their names:\n" + people_lines(people) + "\n" if people and not who else "")
+        + ("The other scenes, for who looks how: someone who is also in this one keeps the same age, hair and clothes:\n"
+           + "\n".join(f"- {x}" for x in others) + "\n" if others and not people and not who else "")
         + ("This channel's recurring objects, whose looks the image model is given when their name is in the "
            "description. If one is in the scene, call it by exactly this name and do not describe it: "
            + "; ".join(motif_name(m) for m in motifs) + "\n" if motifs else "")
@@ -1341,9 +1579,9 @@ def clone_voices(a, items: list[tuple[int, str, Path]], retry: dict[int, dict] |
         "seed": getattr(a, "tts_seed", None), "style": getattr(a, "tts_style", None),
         "mode": getattr(a, "tts_mode", "hifi"), "steps": getattr(a, "tts_steps", None), "master": getattr(a, "tts_master", True),
         "ref_audio": str(Path(a.ref_audio).resolve()), "ref_text": ref_text, "lang": a.lang,
-        "items": [{"text": text, "out": str(wav.resolve()), **(retry.get(n) or {})} for n, text, wav in items],
+        "items": [{"text": text, "out": str(part_of(wav.resolve())), **(retry.get(n) or {})} for n, text, wav in items],
     }
-    names = {str(wav.resolve()): n for n, _, wav in items}
+    names = {str(part_of(wav.resolve())): (n, wav) for n, _, wav in items}
     env = {**os.environ, "PATH": f"/opt/homebrew/bin:{os.environ.get('PATH', '')}"}  # Whisper needs ffmpeg
     print(f"Narrating {len(items)} scenes in the cloned voice ({getattr(a, 'tts_engine', 'voxcpm2')}, {a.tts_model or 'default model'})...")
     proc = subprocess.Popen([str(python), str(CLONE_HELPER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
@@ -1359,12 +1597,13 @@ def clone_voices(a, items: list[tuple[int, str, Path]], retry: dict[int, dict] |
         if not line.startswith("{"):
             continue  # mlx-audio's own progress output
         r = json.loads(line)
-        print(f"  voice {names.get(r['out'], 0):02d}: {r['seconds']:.1f} s{r.get('note', '')}")
+        n, wav = names[r["out"]]
+        part_of(wav).replace(wav)
+        print(f"  voice {n:02d}: {r['seconds']:.1f} s{r.get('note', '')}")
     err = proc.stderr.read()
     if proc.wait() != 0:
-        for _, _, wav in items:  # a half-written clip would be reused next run
-            if wav.exists() and wav.stat().st_size < 1000:
-                wav.unlink()
+        for _, _, wav in items:
+            part_of(wav).unlink(missing_ok=True)
         raise SystemExit(f"tts_clone.py failed:\n{err[-1500:]}")
 
 
@@ -1404,7 +1643,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--improve", type=int, action="append", default=[], help="scene number to improve: the art director rewrites its drawing and it is drawn again; repeatable")
     ap.add_argument("--improve-notes", default="", help='JSON {"scene": "note"}: scenes to improve, each with its own note (the director uses this)')
     ap.add_argument("--note", default="", help="with --improve: what to change, in your words (\"the arrow points up the hill\")")
-    ap.add_argument("--tries", type=int, default=3, help="drawings per scene; if none passes, the last one that passed the pixel test is kept")
+    ap.add_argument("--tries", type=int, default=3, help="drawings per scene; if none passes, the best one that passed the pixel test is kept")
     ap.add_argument("--no-vision-check", action="store_true")
     ap.add_argument("--quality", default="high", choices=["low", "medium", "high"])
     ap.add_argument("--seed", type=int, default=1000)
@@ -1458,14 +1697,15 @@ def main(argv: list[str] | None = None) -> None:
         cast = write_cast(ol, a.model, script["title"], [sc["narration"] for sc in body], a.look, a.setting) if story else []
         for c in cast:
             print(f"  {c['name']}: {c['look']}")
+        people = []
         new = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in body],
-                             a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in body])
-        manifest["cast"] = cast
+                             a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in body], people)
+        manifest["cast"], manifest["people"] = cast, people
         for i, d in zip(body_idx, new):
             sc = manifest["scenes"][i]
             sc.update(idea=d["idea"], drawing=d["drawing"], cast=d["cast"], check=None)
             (work / f"scene_{sc['n']:02d}.png").unlink(missing_ok=True)
-        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+        write_json(manifest_path, manifest)
     if not manifest or [key(sc) for sc in manifest["scenes"]] != [key(sc) for sc in planned]:
         old = {key(sc): sc for sc in (manifest or {}).get("scenes", [])}
         old_words = {sc["narration"]: sc for sc in (manifest or {}).get("scenes", [])}
@@ -1473,6 +1713,7 @@ def main(argv: list[str] | None = None) -> None:
         cast = manifest.get("cast") if manifest and "cast" in manifest else None
         new_body = [sc for sc in planned if key(sc) not in old and not sc.get("opening")]
         fresh = {}
+        people = list((manifest or {}).get("people") or [])
         if new_body:
             print(f"Writing drawing prompts for {len(new_body)} new scenes with {a.model}...")
             if cast is None and not story:
@@ -1483,9 +1724,9 @@ def main(argv: list[str] | None = None) -> None:
                 for c in cast:
                     print(f"  {c['name']}: {c['look']}")
             drawings = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in new_body],
-                                      a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in new_body])
+                                      a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in new_body], people)
             fresh = {key(sc): d for sc, d in zip(new_body, drawings)}
-        manifest = {"title": script["title"], "cast": cast or [], "scenes": []}
+        manifest = {"title": script["title"], "cast": cast or [], "people": people, "scenes": []}
         for i, p in enumerate(planned):
             spec = {k: v for k, v in p.items() if k != "opening"}
             if key(p) in old:
@@ -1511,8 +1752,13 @@ def main(argv: list[str] | None = None) -> None:
         kept = sum(1 for sc in manifest["scenes"] if sc.get("was"))
         if kept:
             print(f"Kept {kept} unchanged scenes; making {len(planned) - kept} new ones")
-    save = lambda: manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False))
+    save = lambda: write_json(manifest_path, manifest)
     save()
+
+    # What a stopped render left unfinished.
+    for pattern in ("scene_*.part.*", "scenes.part.json", "sounds.part.json", "video.part.*", "scene_*.drawing.png", "scene_*.usable.png"):
+        for f in work.glob(pattern):
+            f.unlink()
 
     # 3. Narration. A recording of your own for the opening (wbp ui, Opening
     # box) is used as it is.
@@ -1520,7 +1766,7 @@ def main(argv: list[str] | None = None) -> None:
     for sc in manifest["scenes"]:
         wav = work / f"scene_{sc['n']:02d}.wav"
         if sc.get("opening") and own.exists() and not wav.exists():
-            shutil.copyfile(own, wav)
+            copy_whole(own, wav)
             print(f"  voice {sc['n']:02d}: your recording ({wav_seconds(wav):.1f} s)")
     # A recording of the whole narration (wbp from-audio): each scene's piece
     # is cut out of it, so nothing is spoken by a model.
@@ -1560,20 +1806,29 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Improving scene {n:02d}{f' ({notes.get(n, a.note)})' if notes.get(n, a.note) else ''}...")
         old = sc["drawing"]
         note = notes.get(n, a.note)
-        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [], a.motif)
+        sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, note, a.look, manifest.get("cast") or [], a.motif,
+                                        manifest.get("people"), nearby(manifest["scenes"], n))
         sc.setdefault("rewrites", []).append({"from": old, "why": seen, "note": note})
         sc.pop("hand", None)  # Improve hands it back to the art director
         sc["check"] = None
         if png.exists():
             png.replace(work / f"scene_{n:02d}.before.png")
-            improved_from[n] = old
+            # Kept until the scene has its new drawing: if this render is
+            # stopped, the next one still knows what to go back to.
+            sc["improving"] = {"from": old}
+            save()
         print(f"  new drawing: {sc['drawing']}")
     if a.improve:
         save()
-    # A description the person wrote on the page (wbp ui): drawn as written,
-    # and if no try is usable, the picture from before stays.
+    # Improved now, or in a render that was stopped: if no try is usable, the
+    # picture from before stays. The same goes for a description the person
+    # wrote on the page (wbp ui), which is drawn as written.
     for sc in manifest["scenes"]:
         n = sc["n"]
+        if (work / f"scene_{n:02d}.png").exists():
+            sc.pop("improving", None)  # it has its drawing (the person's own image, say)
+        elif sc.get("improving"):
+            improved_from[n] = sc["improving"]["from"]
         if (sc.get("hand") and n not in improved_from and (work / f"scene_{n:02d}.before.png").exists()
                 and not (work / f"scene_{n:02d}.png").exists()):
             improved_from[n] = next((r["from"] for r in reversed(sc.get("rewrites") or []) if r.get("from")), sc["drawing"])
@@ -1591,9 +1846,12 @@ def main(argv: list[str] | None = None) -> None:
         # same seeds draw the very same picture.
         new_seeds = {sc["n"]: 100 * len(sc.get("rewrites") or []) for sc in todo}
 
+        best: dict[int, tuple[int, dict, str]] = {}
+
         def draw_tries(sc: dict, rnd: int, seen: list[str], png: Path, usable: Path) -> bool:
             """Up to --tries drawings of one description; True when one passes every check.
-            The latest try that passed the pixel test is copied to `usable`."""
+            The best try that passed the pixel test is copied to `usable`, with
+            its verdict and description in best[n]."""
             # A motif drawn wrong in any scene, in this render or an earlier
             # one, is stressed from the first try in every scene that has it.
             for m in a.motif:
@@ -1603,9 +1861,11 @@ def main(argv: list[str] | None = None) -> None:
                 seed = sc["seed"] + new_seeds.get(sc["n"], 0) + 10 * rnd + attempt - 1
                 with step("illustrator", "Z-Image Turbo", f"scene {sc['n']}, try {attempt}"):
                     drawer.draw(scene_prompt(sc, manifest.get("cast") or [], LOOKS[a.look], a.motif), seed, png)
+                tidied = tidy_drawing(png)
+                if tidied:
+                    print(f"  scene {sc['n']:02d}: {tidied}")
                 ok, why = pixel_check(png)
-                if ok:
-                    shutil.copyfile(png, usable)
+                fits_page = ok
                 verdict = {"seed": seed, "pixels": why}
                 if ok and not a.no_vision_check:
                     v = vision_check(ol, a.model, png, sc["narration"], sc["drawing"], a.look,
@@ -1614,7 +1874,7 @@ def main(argv: list[str] | None = None) -> None:
                     # The opening's drawing illustrates the song, not the verse's words.
                     fits = v["matches_scene"] or bool(sc.get("opening"))
                     ok = (v["white_background"] and v.get("line_art", True) and fits and not v["has_text"]
-                          and not v.get("wrong_motif") and not v.get("subject_wrong"))
+                          and not v.get("wrong_motif") and not v.get("subject_wrong") and not v.get("wrong_age"))
                     # A scene someone asked to improve passes only when the
                     # checker finds nothing wrong at all ("the chair is not
                     # empty" is the very thing they wanted changed).
@@ -1630,6 +1890,13 @@ def main(argv: list[str] | None = None) -> None:
                     if sc["fixes"] != before:
                         print(f"  scene {sc['n']:02d}: next try adds: {' '.join(f for f in sc['fixes'] if f not in before)}")
                 sc["check"] = {**verdict, "passed": ok, "attempts": attempt, "round": rnd}
+                if fits_page:
+                    if not sc.get("opening"):  # its title is written on it later
+                        keep_try(work, sc, png, verdict, why, ok)
+                    score = try_score(verdict)
+                    if sc["n"] not in best or score >= best[sc["n"]][0]:
+                        best[sc["n"]] = (score, dict(sc["check"]), sc["drawing"])
+                        shutil.copyfile(png, usable)
                 save()
                 print(f"  draw {sc['n']:02d} try {attempt}: {'ok' if ok else 'redo'} ({why})")
                 if ok:
@@ -1637,8 +1904,12 @@ def main(argv: list[str] | None = None) -> None:
             return False
 
         for sc in todo:
-            png = work / f"scene_{sc['n']:02d}.png"
-            # The latest try that passed the pixel test: kept if no try passes
+            # Tries are drawn here; the scene's own file appears only when its
+            # drawing is settled, so a stopped render draws the scene again
+            # instead of keeping a try nobody accepted.
+            final = work / f"scene_{sc['n']:02d}.png"
+            png = work / f"scene_{sc['n']:02d}.drawing.png"
+            # The best try that passed the pixel test: kept if no try passes
             # every check, because the animator can still trace it.
             usable = work / f"scene_{sc['n']:02d}.usable.png"
             usable.unlink(missing_ok=True)
@@ -1651,7 +1922,8 @@ def main(argv: list[str] | None = None) -> None:
                 if rnd:
                     old = sc["drawing"]
                     sc["drawing"] = rewrite_drawing(ol, a.model, sc, seen, notes.get(sc["n"], a.note) if sc["n"] in a.improve else "",
-                                                    a.look, manifest.get("cast") or [], a.motif)
+                                                    a.look, manifest.get("cast") or [], a.motif,
+                                                    manifest.get("people"), nearby(manifest["scenes"], sc["n"]))
                     if sc["drawing"] == old:
                         break  # no new words: drawing the same ones again would fail the same way
                     sc.setdefault("rewrites", []).append({"from": old, "why": seen[-a.tries:]})
@@ -1666,8 +1938,9 @@ def main(argv: list[str] | None = None) -> None:
                     # Improving it made nothing usable: the old drawing stays,
                     # so the video (and the director) can carry on.
                     png.rename(work / f"scene_{sc['n']:02d}.rejected.png")
-                    shutil.copyfile(before, png)
+                    copy_whole(before, final)
                     sc["drawing"] = improved_from[sc["n"]]
+                    sc.pop("improving", None)
                     sc["check"] = {"passed": False, "attempts": 0,
                                    "pixels": "the improved drawings were never usable; kept the one from before"}
                     save()
@@ -1681,11 +1954,17 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"  scene {sc['n']:02d}: no try passed the pixel test; set aside as scene_{sc['n']:02d}.rejected.png")
                     continue
                 usable.replace(png)
-                print(f"  scene {sc['n']:02d}: kept the last try that passed the pixel test; look at {png} before uploading")
+                # The verdict and words of the picture kept, not of the last try.
+                _, sc["check"], sc["drawing"] = best[sc["n"]]
+                save()
+                print(f"  scene {sc['n']:02d}: kept the best try; look at {final} before uploading")
             usable.unlink(missing_ok=True)
             if sc.get("opening"):
                 caption(png, sc["opening"]["song"], sc["opening"]["composer"])
                 print(f"  scene {sc['n']:02d}: wrote \"{sc['opening']['song']}\" and {sc['opening']['composer']} on the board")
+            png.replace(final)
+            if sc.pop("improving", None):
+                save()
         if unusable:
             raise SystemExit(
                 f"No usable drawing for scene(s) {unusable}: every try was gray, textured or photo-like. "
@@ -1698,7 +1977,11 @@ def main(argv: list[str] | None = None) -> None:
         import whiteboard_animator  # noqa: F401
     except ImportError:
         raise SystemExit("whiteboard-animator is not installed in this Python. See docs/mac-mini-local.md, step 6.")
-    out = work / "video.mp4"
+    # Made as video.part.mp4: "Use this video" and the final check take
+    # video.mp4, so it appears only when its sound and subtitles are done.
+    # The one from before stays until then, with its own subtitles and sounds.
+    video, srt, sounds = work / "video.mp4", work / "video.srt", work / "sounds.json"
+    out = part_of(video)
     music = work / "music.m4a"
     for f in work.glob("pad_*.wav"):
         f.unlink()
@@ -1731,8 +2014,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     if not durations or len(durations) != len(manifest["scenes"]):
         durations = [wav_seconds(audio[sc["n"]]) for sc in manifest["scenes"]]
-    srt = out.with_suffix(".srt")
-    n_cues = write_srt(srt, manifest["scenes"], [audio[sc["n"]] for sc in manifest["scenes"]], durations)
+    n_cues = write_srt(part_of(srt), manifest["scenes"], [audio[sc["n"]] for sc in manifest["scenes"]], durations)
     print(f"Subtitles: {n_cues} cues -> {srt}")
     layers, ledger = [], []
     if sheet:
@@ -1752,22 +2034,24 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Mixing in {len(layers)} sound layer(s){f' with {len(pads)} interlude(s)' if pads else ''}...")
         mix_layers(voice_only, out, layers)
     # What the mix holds, for the rights check at upload (src/music.js).
-    (work / "sounds.json").write_text(json.dumps({"sounds": ledger, "cueSheet": bool(sheet)}, indent=2, ensure_ascii=False))
+    write_json(part_of(sounds), {"sounds": ledger, "cueSheet": bool(sheet)})
     if a.loudness:
         normalize_loudness(out, a.loudness)
     if band and n_cues:
         from burn_subtitles import burn
         burnt = work / "video.burning.mp4"
-        burn(out, srt, burnt, band=band)
+        burn(out, part_of(srt), burnt, band=band)
         burnt.replace(out)
         print(f"Subtitles written under the drawings ({band:.0%} of the frame)")
+    for f in (sounds, srt, video):
+        part_of(f).replace(f)
     flagged = [sc["n"] for sc in manifest["scenes"] if sc.get("check") and not sc["check"]["passed"]]
-    print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {out}")
+    print(f"\nDone in {(time.time() - t0) / 60:.1f} min: {video}")
     if flagged:
         print(f"Scenes that never passed the check: {flagged}. Watch them, or delete their png and run again.")
     if unlicensed:
         print(f"Not uploadable yet: {len(unlicensed)} sound(s) without a licence (listed at the start).")
-    print(f"Watch it, then: wbp attach {job_id} {out}")
+    print(f"Watch it, then: wbp attach {job_id} {video}")
 
 
 if __name__ == "__main__":

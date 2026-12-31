@@ -624,6 +624,44 @@ test('a scene\'s prompt: seen on the page, written by the person, its old pictur
   }
 });
 
+test('a scene\'s drawing: accept it as it is, or use another of its tries', async () => {
+  const s = await setup({ stage: 'approved' });
+  const local = path.join(s.cfg.paths.output, s.job.id, 'local');
+  fs.mkdirSync(local, { recursive: true });
+  fs.writeFileSync(path.join(local, 'scenes.json'), JSON.stringify({ title: 't', cast: [], scenes: [
+    { n: 1, narration: 'Uno.', drawing: 'new words', fixes: ['smaller'], check: { passed: false, seed: 12 }, tries: [
+      { file: 'scene_01.try11.png', seed: 11, drawing: 'old words', why: 'a hat', passed: false },
+      { file: 'scene_01.try12.png', seed: 12, drawing: 'new words', why: 'a dog', passed: false },
+      { file: 'scene_01.try13.png', seed: 13, drawing: 'gone', why: '', passed: false }] },
+    { n: 2, narration: 'Dos.', drawing: 'b', check: { source: 'upload', passed: true } }] }));
+  fs.writeFileSync(path.join(local, 'scene_01.png'), 'twelve');
+  fs.writeFileSync(path.join(local, 'scene_01.try11.png'), 'eleven');
+  fs.writeFileSync(path.join(local, 'scene_01.try12.png'), 'twelve');
+  fs.writeFileSync(path.join(local, 'video.mp4'), 'video');
+  const url = `/api/jobs/${s.job.id}/scenes/1/pick`;
+  try {
+    let sc = (await s.call('GET', `/api/jobs/${s.job.id}`)).json.local.scenes[0];
+    assert.deepEqual(sc.tries.map((t) => [t.file, t.current]), [['scene_01.try11.png', false], ['scene_01.try12.png', true]], 'only tries still on disk');
+    assert.deepEqual(sc.fixes, ['smaller'], 'what the agents added is shown');
+
+    let r = await s.call('PUT', url, {});
+    assert.equal(r.status, 200, r.json?.error);
+    assert.deepEqual([r.json.local.scenes[0].check.passed, r.json.local.scenes[0].check.source], [true, 'person']);
+    assert.ok(fs.existsSync(path.join(local, 'video.mp4')), 'the same picture: the video still holds');
+
+    r = await s.call('PUT', url, { file: 'scene_01.try11.png' });
+    assert.equal(r.status, 200, r.json?.error);
+    assert.equal(fs.readFileSync(path.join(local, 'scene_01.png'), 'utf8'), 'eleven');
+    assert.equal(r.json.local.scenes[0].drawing, 'old words', 'its own description comes with it');
+    assert.ok(!fs.existsSync(path.join(local, 'video.mp4')), 'the video shows the other picture');
+
+    for (const file of ['../../../secret.png', 'scenes.json', 'scene_01.try13.png']) assert.equal((await s.call('PUT', url, { file })).status, 404, file);
+    assert.equal((await s.call('PUT', `/api/jobs/${s.job.id}/scenes/2/pick`, {})).status, 409);
+  } finally {
+    await s.close();
+  }
+});
+
 test('story format: the brief action, its page data and saving brief.md', async () => {
   const brief = {
     subject: 'Una canción', summary: 's', open_questions: [],
