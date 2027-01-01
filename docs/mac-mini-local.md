@@ -225,6 +225,8 @@ What `local/render.py` does, and what it leaves in `output/<id>/local/`:
 
    People keep their age from scene to scene. The writers say who each person is and how old ("a man of about 40"), the storyboard's list of people is kept in `scenes.json` (`"people"`) for later rewrites, an adult without an age gets one in the prompt, and the check fails an adult drawn as a child. A scene whose narration or drawing speaks of somebody young is left as it is. A motif called `people` says how the channel's people look; it is not an object.
 
+   People are drawn from head to shoes. The image model only draws what it is told of: "a man in a blue shirt" ended at the waist. So the writers name the trousers or skirt and the shoes too, and where a description names only a shirt, blouse, jacket or dress, the prompt adds them. Close-ups and descriptions you wrote yourself are left as they are.
+
    You can stop a render at any moment and run it again. Each file is made under another name (`scene_NN.drawing.png`, `scene_NN.part.wav`, `video.part.mp4`) and takes its own only when it is finished, so what was done is kept, a drawing nobody accepted yet is drawn again, and `video.mp4` is never a video without its sound level or subtitles: until the new one is ready, the one from before stays. A scene whose **Improve** was stopped gets its new drawing in the next render, and if no try is usable it goes back to the drawing it had.
 6. whiteboard-animator draws each picture while its narration plays and joins the scenes into `video.mp4`.
 7. It writes `video.srt`, subtitles made from the approved words (not a transcription), timed by each scene's recording: a cut between sentences falls on the voice's real pause. `wbp attach` keeps it with the video and `wbp upload` sends it to YouTube as a subtitle track in the narration's language: viewers can turn it on and off, and YouTube can translate it. That needs the sign-in to allow captions: if you ran `wbp auth-youtube` before subtitles existed, run it once more. Without that permission the video still goes up, and the log says so; then add the file in Studio: *Subtitles → Add language → Upload file → With timing*.
@@ -415,7 +417,7 @@ Every clip is also polished before levelling: high-pass at 75 Hz, a little less 
 
 ## Measuring a change to the drawings
 
-Two or three pictures cannot tell whether a new prompt is better. `local/bench.py` draws 12 invented scenes (`local/bench_scenes.json`: people arguing, a crowd clapping, a child with an adult, a scene with nobody, in both looks), always from the same seeds, and counts how many come out right: a white page with nothing cut, the right number of people, adults and children as asked, everybody from head to feet, the objects asked for and no writing. They belong to no channel, and no video is read or changed.
+Two or three pictures cannot tell whether a new prompt is better. `local/bench.py` draws 16 invented scenes (`local/bench_scenes.json`: people arguing, a crowd clapping, a child with an adult, a scene with nobody, in both looks), always from the same seeds, and counts how many come out right: a white page with nothing cut, the right number of people, adults and children as asked, everybody from head to feet, the objects asked for and no writing. They belong to no channel, and no video is read or changed.
 
 ```bash
 source ~/wbp-local/bin/activate
@@ -424,7 +426,7 @@ python local/bench.py run after           # after it
 python local/bench.py compare before after
 ```
 
-`--code FOLDER` measures another copy of `local/`, such as an older version. A run is 24 pictures. What was drawn and judged is kept in `~/.wbp/bench`, so a stopped run goes on where it was and a scene whose prompt did not change is not drawn again. While a video renders the bench stops, or waits with `--wait`. `compare` also makes one image with every picture side by side: look at it, because the judge (`gemma4:31b`) can be wrong. Checked by eye on 12 pictures, it was right on the number of people and the feet in all 12 and on the ages in 10. A difference of one or two pictures can be chance; `--seeds 21,22,23,24` gives a firmer answer.
+`--code FOLDER` measures another copy of `local/`, such as an older version. A run is 32 pictures. What was drawn and judged is kept in `~/.wbp/bench`, so a stopped run goes on where it was and a scene whose prompt did not change is not drawn again. While a video renders the bench stops, or waits with `--wait`. `compare` also makes one image with every picture side by side: look at it, because the judge (`gemma4:31b`) can be wrong. Checked by eye on 12 pictures, it was right on the number of people and the feet in all 12 and on the ages in 10. A difference of one or two pictures can be chance; `--seeds 21,22,23,24` gives a firmer answer.
 
 ## 9. When something goes wrong
 

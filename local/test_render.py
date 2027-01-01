@@ -1628,6 +1628,32 @@ class Motifs(unittest.TestCase):
         self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
 
 
+class ToTheFeet(unittest.TestCase):
+    """"A man in a blue shirt" was drawn down to the waist."""
+
+    def test_clothes_named_only_above_go_on_to_the_shoes(self):
+        for said, drawn in (
+            ("A man in a blue shirt sings.", "A man in a blue shirt, long trousers and shoes sings."),
+            ("A man in a red shirt and a straw hat sings.", "A man in a red shirt, long trousers, shoes and a straw hat sings."),
+            ("A woman in a white blouse reads.", "A woman in a white blouse, a long skirt and shoes reads."),
+            ("Two women in green and yellow dresses clap.", "Two women in green and yellow dresses and shoes clap."),
+        ):
+            self.assertEqual(render.to_the_feet(said), drawn)
+
+    def test_what_is_already_said_stays(self):
+        for same in ("A man in a blue shirt and jeans runs.", "A barefoot man in a white shirt digs.", "A woman washes a shirt.",
+                     "A shirt hangs on a line.", "A man pushes a stone."):
+            self.assertEqual(render.to_the_feet(same), same)
+
+    def test_each_sentence_is_looked_at_alone(self):
+        self.assertEqual(render.to_the_feet("A man in a blue shirt and brown pants waves. A boy in a red shirt runs."),
+                         "A man in a blue shirt and brown pants waves. A boy in a red shirt, long trousers and shoes runs.")
+
+    def test_the_image_prompt_has_it(self):
+        p = render.scene_prompt({"drawing": "A man in a blue shirt sings.", "narration": "n"}, [], render.COLOR_STYLE, [])
+        self.assertIn("in a blue shirt, long trousers and shoes sings", p)
+
+
 class Ages(unittest.TestCase):
     """Two rival men came out as a man and a boy."""
 
@@ -1713,7 +1739,7 @@ class SpelledOut(unittest.TestCase):
               "fixes": [render.motif_fix(self.HAT)]}
         p = render.scene_prompt(sc, [{"name": "the composer", "look": "a sombrero vueltiao"}], "S", [self.HAT])
         self.assertNotIn("sombrero", p.lower(), "not in the text, nor in what failed tries added")
-        self.assertIn("a yellow shirt and a woven hat, cream colored", p)
+        self.assertIn("a yellow shirt, long trousers, shoes and a woven hat, cream colored", p)
         self.assertIn("Important, exactly like this: the woven hat", p)
         p = render.scene_prompt({"drawing": "The composer sings.", "cast": ["the composer"]},
                                 [{"name": "the composer", "look": "a sombrero vueltiao"}], "S", [self.HAT])

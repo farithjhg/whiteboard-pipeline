@@ -1050,8 +1050,8 @@ def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str 
         "young woman he leaves behind counts). Give each a short English name "
         "for reference (\"the composer\", \"the young singer\") and describe how to draw them in one or two "
         "sentences, the same way every time: age, build, skin, hair, one or two specific marks (a thin "
-        "moustache, a gap in the teeth, glasses), and one ordinary, slightly worn outfit (a faded shirt "
-        f"with a missing button, a frayed hat). {color}Describe them like ordinary people you would sit "
+        "moustache, a gap in the teeth, glasses), and one ordinary, slightly worn outfit down to the shoes (a faded shirt "
+        f"with a missing button, brown trousers, old sandals). {color}Describe them like ordinary people you would sit "
         "next to on a bus, never as beautiful, handsome or model-like. Real people from the story are drawn "
         "as simple cartoon characters, not as likenesses. Return an empty list if nobody recurs."
     )
@@ -1073,6 +1073,8 @@ def picture_rules(cast: bool) -> str:
         "- Say what each person is, with their age: \"a man of about 40\", \"an old woman\", \"a boy of 8\". Never \"a "
         "person\", \"someone\" or \"people\": the image model then picks for itself and draws adults as children. "
         "Everyone is an adult unless the story says they are young.\n"
+        + ("" if cast else "- Where you name a shirt, blouse or jacket, name the trousers or skirt and the shoes too: the image model only "
+           "draws people whole when it is told what is on their legs and feet.\n") +
         "- One moment, with one clear action that a viewer understands with the sound off. Feelings show in the face "
         "and the body (leaning in, chin up, mouth open, arms thrown wide).\n"
         "- One to three people, each seen whole from head to feet, small on the page. A crowd or a whole town is three "
@@ -1125,7 +1127,7 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     else:
         how += ("The image model does not know who anybody is: never write a person's name in a drawing, say what "
                 "is seen (\"a man of about 40 in a blue shirt\"). First list in \"people\" everyone who appears in more than one "
-                "scene: who they are in the story, and seen_as, the few words they are drawn by (man or woman, age, hair, one shirt, each "
+                "scene: who they are in the story, and seen_as, the few words they are drawn by (man or woman, age, hair, one shirt and the trousers or skirt and shoes that go with it, each "
                 "person a different one, and a hat if they have one). Use those same words in every scene they are in, "
                 "also in scenes that speak of them without a name (\"two rivals\"). ")
         if people:
@@ -1228,6 +1230,30 @@ def with_ages(text: str) -> str:
 
     new = re.sub(r"\b(man|men|woman|women|person|people)\b", put, text, flags=re.IGNORECASE)
     return new[:1].upper() + new[1:] if text[:1].isupper() else new
+
+
+LEGS = re.compile(r"\b(trousers|pants|jeans|shorts|overalls|skirt|shoes|boots|sandals|sneakers|slippers|barefoot|bare feet|suit|uniform|"
+                  r"robe|gown|legs|feet)\b", re.IGNORECASE)
+WORN = re.compile(r"\b((?:in|wearing|wears) (?:an? |his |her |their )?(?:[\w-]+ ){0,3}?)(shirts?|t-shirts?|sweaters?|jackets?|coats?|blouses?|dress(?:es)?)\b"
+                  r"(\s+and\s+(?=an?\s))?", re.IGNORECASE)
+
+
+def to_the_feet(text: str) -> str:
+    """Something on the legs and feet of everyone whose clothes are named
+    only above them. The image model draws what it is told of: "a man in a
+    blue shirt" ended at the waist or the chest in spite of FULL_LENGTH, and
+    "a man in a blue shirt, long trousers and shoes" stands whole."""
+    def put(hit: re.Match) -> str:
+        start = max(text.rfind(c, 0, hit.start()) for c in ".;\n") + 1
+        end = min((i for i in (text.find(c, hit.end()) for c in ".;\n") if i >= 0), default=len(text))
+        if LEGS.search(text[start:end]):
+            return hit.group()
+        top = hit.group(2).lower()
+        more = ["shoes"] if top.startswith("dress") else ["a long skirt" if top.startswith("blouse") else "long trousers", "shoes"]
+        said = hit.group(1) + hit.group(2)
+        return f"{said}, {', '.join(more)} and " if hit.group(3) else said + (", " + more[0] if len(more) > 1 else "") + " and shoes"
+
+    return WORN.sub(put, text)
 
 
 def people_motif(m: str) -> bool:
@@ -1368,7 +1394,7 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
         style = style.replace("natural body proportions", "natural adult body proportions")
     # A description the person wrote is drawn as written.
     if not sc.get("hand") and not sc.get("opening") and not CLOSE.search(listed) and (sc.get("cast") or PEOPLE.search(sc["drawing"])):
-        text = f"{FULL_LENGTH}\n{text}"
+        text = f"{FULL_LENGTH}\n{to_the_feet(text)}"
     return text + "".join(f"\n{e}" for e in extra) + f"\n\n{style}"
 
 

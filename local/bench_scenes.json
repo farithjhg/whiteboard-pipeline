@@ -21,6 +21,10 @@
     {"id": "savings", "channel": "family", "drawing": "On the left, a woman in a green blouse puts a coin in a pink piggy bank. On the right, a man in an orange shirt pulls out his empty pockets with a sad face.", "people": 2, "children": 0, "things": ["piggy bank"]},
     {"id": "telescope", "channel": "science", "drawing": "A woman with glasses bends over a telescope on a tripod, her mouth open in surprise.", "people": 1, "children": 0, "things": ["telescope"]},
     {"id": "ramp", "channel": "science", "drawing": "A man pushes a heavy round stone up a ramp, leaning forward with his arms straight.", "people": 1, "children": 0, "things": ["round stone", "ramp"]},
-    {"id": "wave", "channel": "science", "drawing": "A tall breaking ocean wave rises over a small wooden house.", "people": 0, "children": 0, "things": ["ocean wave", "house"]}
+    {"id": "wave", "channel": "science", "drawing": "A tall breaking ocean wave rises over a small wooden house.", "people": 0, "children": 0, "things": ["ocean wave", "house"]},
+    {"id": "letter", "channel": "highlands", "drawing": "A woman in a white blouse reads a letter and covers her mouth. A man in a brown shirt looks over her shoulder.", "people": 2, "children": 0, "things": ["letter"]},
+    {"id": "doctor", "channel": "coast", "drawing": "On the left, a doctor in a white coat leans forward with a stethoscope. On the right, an old man in a gray sweater breathes in with puffed cheeks.", "people": 2, "children": 0, "things": ["stethoscope"]},
+    {"id": "bread", "channel": "family", "drawing": "A man in a white apron holds a tray of bread. A girl of 6 in a red shirt points at it with a big smile.", "people": 2, "children": 1, "things": ["bread"]},
+    {"id": "telephone", "channel": "science", "drawing": "A man in a striped shirt shouts into an old telephone, his free hand in the air.", "people": 1, "children": 0, "things": ["telephone"]}
   ]
 }
