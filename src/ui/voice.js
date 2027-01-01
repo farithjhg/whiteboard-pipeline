@@ -48,6 +48,18 @@ export function cloneSettings(cfg) {
   };
 }
 
+// The seed a voice's last test was said from. The same seed says a sentence
+// that did not change exactly as before; a new one is another take of every
+// sentence, which sounds like the voice changed when only a word did.
+export function testSeed(cfg, name) {
+  try {
+    const { testSeed: seed } = JSON.parse(fs.readFileSync(path.join(cfg.paths.root, 'voice', `${name}.json`), 'utf8'));
+    return Number.isInteger(seed) ? seed : null;
+  } catch {
+    return null;
+  }
+}
+
 // Merge keys into render.clone in wbp.config.json (null deletes one).
 export function setClone(cfg, patch) {
   const file = cfg.paths.configFile;
@@ -273,10 +285,11 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       const name = g[1];
       const d = dir();
       fs.mkdirSync(path.join(d, 'pruebas'), { recursive: true });
-      // "Try a new seed" draws one; otherwise the kept seed, so a test sounds
-      // like the render will.
+      // "Try a new seed" draws one; otherwise the take heard last goes on,
+      // with the same words or others, and for a voice never tested the
+      // channel's kept seed.
       const settings = cloneSettings(cfg);
-      if (body.newSeed) settings.seed = null;
+      settings.seed = body.newSeed ? null : testSeed(cfg, name) ?? settings.seed;
       if (typeof body.style === 'string') settings.style = body.style.trim().slice(0, 200) || null;
       const job = {
         ...settings,
@@ -289,7 +302,7 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
         const [r] = await runPython(app, python, [TTS_CLONE], { stdin: JSON.stringify(job), append, task: t, cwd: cfg.paths.root });
         const metaFile = path.join(d, `${name}.json`);
         const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
-        fs.writeFileSync(metaFile, `${JSON.stringify({ ...meta, testText: say, testSeed: r?.seed ?? null, testStyle: job.style }, null, 2)}\n`);
+        fs.writeFileSync(metaFile, `${JSON.stringify({ ...meta, testText: say, testSeed: r?.base_seed ?? r?.seed ?? null, testStyle: job.style }, null, 2)}\n`);
         append(`Test ready: ${r?.seconds ?? '?'} s${r?.note ?? ''}`);
       });
       return send(res, 202, { ...app.tasks.summary(task), voice: name }), true;
@@ -371,7 +384,12 @@ export function voiceRoutes({ app, HttpError, send, serveFile, inside, readJson 
       if (users.length) throw new HttpError(409, `${users.map((j) => j.script?.title ?? j.source?.title ?? j.id).join(', ')} ${users.length > 1 ? 'are' : 'is'} narrated by ${name}. Change ${users.length > 1 ? 'their' : 'its'} voice first.`);
       const bin = path.join(dir(), 'deleted', `${name}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
       fs.mkdirSync(bin, { recursive: true });
-      for (const f of voiceFiles(dir(), name)) fs.renameSync(path.join(dir(), f), path.join(bin, path.basename(f)));
+      // The test keeps its folder: it has the recording's own file name, and
+      // moved next to it, took its place.
+      for (const f of voiceFiles(dir(), name)) {
+        fs.mkdirSync(path.dirname(path.join(bin, f)), { recursive: true });
+        fs.renameSync(path.join(dir(), f), path.join(bin, f));
+      }
       return send(res, 200, { ...list(), deleted: path.relative(cfg.paths.root, bin) }), true;
     }
 

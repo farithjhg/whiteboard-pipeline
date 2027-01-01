@@ -395,7 +395,12 @@ test('the opening can be heard in the cloned voice before rendering', async () =
     assert.equal(job.items[0].text, 'primera línea, segunda línea. Una hoja en blanco, de Wilfran Castillo.');
     assert.equal(job.engine, 'voxcpm2');
     assert.equal(job.ref_text, 'Ajá, compadre.');
+    assert.equal(job.seed, null);
     assert.equal((await s.call('GET', r.json.url)).status, 200);
+    fs.writeFileSync(path.join(voiceDir, 'v.json'), JSON.stringify({ testSeed: 77 }));
+    r = await s.call('POST', `/api/jobs/${s.job.id}/opening/preview`, {});
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, 77, 'the take heard last on the Voice page');
   } finally {
     await s.close();
   }
@@ -528,6 +533,11 @@ test('voice: keep the seed of a test take, a delivery hint, and how to say names
     let v = (await s.call('GET', '/api/voice')).json;
     assert.equal(v.voices[0].test.seed, 4242);
     assert.equal(v.voices[0].test.style, 'con energía');
+
+    // other words, the same take: only "Try a new seed" changes the voice
+    r = await s.call('POST', '/api/voice/mia/test', { text: 'Hola, compadre.' });
+    await s.waitTask(r.json.id);
+    assert.equal(JSON.parse(calls.at(-1).stdin()).seed, 4242, 'a changed text stays on the take heard last');
 
     // keep it, and the hint
     v = (await s.call('PUT', '/api/voice/settings', { seed: 4242, style: '  con energía  ' })).json;

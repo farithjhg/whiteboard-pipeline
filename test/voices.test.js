@@ -131,10 +131,13 @@ test('a voice can be renamed and deleted, without breaking what uses it', async 
     assert.equal(used.status, 409, 'a video waiting to be rendered chose it');
     assert.match(used.json.error, /Change its voice first/);
     await s.call('PUT', `/api/jobs/${s.job.id}/voice`, { voice: null });
+    fs.writeFileSync(path.join(dir, 'mi_voz.wav'), 'the recording');
     const del = await s.call('DELETE', '/api/voice/mi_voz');
     assert.equal(del.status, 200);
     assert.ok(!fs.existsSync(path.join(dir, 'mi_voz.wav')));
-    assert.ok(fs.existsSync(path.join(s.cfg.paths.root, del.json.deleted, 'mi_voz.wav')), 'kept in voice/deleted');
+    const kept = path.join(s.cfg.paths.root, del.json.deleted);
+    assert.equal(fs.readFileSync(path.join(kept, 'mi_voz.wav'), 'utf8'), 'the recording', 'kept in voice/deleted, not replaced by its test');
+    assert.ok(fs.existsSync(path.join(kept, 'pruebas', 'mi_voz.wav')));
     assert.deepEqual((await s.call('GET', '/api/voices')).json.clones.map((c) => c.name), ['other']);
   } finally {
     s.close();

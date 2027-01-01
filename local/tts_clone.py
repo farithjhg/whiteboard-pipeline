@@ -388,7 +388,7 @@ def main() -> None:
             if cut:
                 note += f", cut {cut:.1f} s of repeated reference"
             print(json.dumps({"out": str(out), "seconds": round(len(audio) / sr, 2), "cut": round(cut, 2), "match": round(score, 3),
-                              "seed": said[0]["seed"], "text": text, "note": note,
+                              "seed": said[0]["seed"], "base_seed": base_seed, "text": text, "note": note,
                               "clean": all(b["good"] for b in said),
                               "sentences": [{"text": p, "takes": len(b["tries"]), "good": b["good"], "why": b["why"]} for p, b in zip(pieces or [text], said)]}),
                   flush=True)

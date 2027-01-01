@@ -27,7 +27,7 @@ import { fromAudio, AUDIO } from '../fromAudio.js';
 
 export { renderCommand, RENDER_PY };
 import { Activity, PREFIX as AGENT_PREFIX, addSink, inTask } from '../activity.js';
-import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
+import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, testSeed, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 
@@ -536,8 +536,11 @@ export function createApp({ cfg, fetchImpl = globalThis.fetch, spawnImpl, webFet
       const out = path.join(cfg.paths.output, job.id, 'local', 'opening_preview.wav');
       fs.mkdirSync(path.dirname(out), { recursive: true });
       const text = openingNarration(o, voiceLang(cfg));
+      // No seed kept: the take heard last on the Voice page, not a new one each time.
+      const settings = cloneSettings(cfg);
+      settings.seed ??= testSeed(cfg, path.basename(c.refAudio, '.wav'));
       const spec = {
-        ...cloneSettings(cfg),
+        ...settings,
         ref_audio: path.resolve(root, c.refAudio),
         ref_text: fs.readFileSync(path.resolve(root, c.refText), 'utf8').trim(),
         items: [{ text, out }],

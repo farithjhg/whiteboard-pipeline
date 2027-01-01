@@ -2092,8 +2092,8 @@ async function voiceView() {
       h('div', { class: 'row' }, STYLES.map((t) => h('button', { type: 'button', class: 'quiet small', onclick: () => { styleIn.value = t; } }, t)))),
     h('p', { class: 'meta', text: v.seed != null
       ? `Seed ${v.seed} is kept: every scene starts from it, so the voice stays the same through the video.`
-      : 'No seed kept yet: each test draws a new one. When a test sounds right, keep its seed.' }),
-    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; tests draw new ones') }, 'Forget the seed')),
+      : 'No seed kept yet: tests stay on the take you heard last, but each render draws its own. When a test sounds right, keep its seed.' }),
+    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; each render draws its own') }, 'Forget the seed')),
     h('label', { class: 'row' },
       h('input', { type: 'checkbox', checked: v.master !== false, 'aria-label': 'Polish every clip',
         onchange: (e) => saveSettings({ master: e.target.checked }, e.target.checked ? 'Clips are polished (EQ, de-esser, compressor)' : 'Clips are only levelled') }),
@@ -2135,7 +2135,7 @@ async function voiceView() {
       } catch (err) { btn.disabled = false; toast(err.message, true); }
     };
     const testBtn = h('button', { class: 'primary', onclick: runTest(false) }, x.test ? 'Hear it again' : 'Hear a test');
-    const newSeedBtn = x.active && h('button', { onclick: runTest(true), title: 'Same words, a different take of your voice' }, 'Try a new seed');
+    const newSeedBtn = x.test && h('button', { onclick: runTest(true), title: 'Another take of this voice. "Hear it again" stays on the take you heard last, also after you change the text' }, 'Try a new seed');
     const keep = x.active && x.test?.seed != null && x.test.seed !== v.seed && h('button', { class: 'go small', onclick: () => saveSettings({ seed: x.test.seed }, `Seed ${x.test.seed} kept: renders will sound like this test`) }, `Keep this take (seed ${x.test.seed})`);
     const useBtn = h('button', { class: 'go', onclick: async () => {
       if (!(await confirmBox(`Narrate with ${x.name}?`, 'New renders on this channel will speak in this voice. Videos already rendered keep theirs.', 'Use this voice'))) return;
