@@ -1048,7 +1048,7 @@ def write_cast(ol: Ollama, model: str, title: str, scenes: list[str], look: str 
         f"{f', set in {setting}' if setting else ''}.\n\nNarration, split into {len(scenes)} scenes:\n{numbered}\n\n"
         "List the people who appear in more than one scene (at most 5), men and women, named or not (the "
         "young woman he leaves behind counts). Give each a short English name "
-        "for reference (\"the composer\", \"the young singer\") and describe how to draw them in one or two "
+        "for reference that says who they are, never their own name (\"the composer\", \"the young singer\", not \"Pedro\") and describe how to draw them in one or two "
         "sentences, the same way every time: age, build, skin, hair, one or two specific marks (a thin "
         "moustache, a gap in the teeth, glasses), and one ordinary, slightly worn outfit down to the shoes (a faded shirt "
         f"with a missing button, brown trousers, old sandals). {color}Describe them like ordinary people you would sit "
@@ -1070,7 +1070,11 @@ def picture_rules(cast: bool) -> str:
     know = ("by name" if cast else "one thing to know them by (a blue shirt, grey hair)")
     colors = "" if cast else " Two people in a scene never wear the same color."
     return (
-        "- Say what each person is, with their age: \"a man of about 40\", \"an old woman\", \"a boy of 8\". Never \"a "
+        ("- A character on the list is called by exactly the name on the list and nothing else: \"the baker opens the "
+           "door\", never \"the baker, a woman of 30 in an apron\", \"a woman of 30 (the baker)\", \"she wears an apron\" or "
+           "her own name from the narration. Their age, hair and clothes are on the list already, and a second "
+           "description draws somebody else.\n- Anybody who is not on the list: say what they are" if cast else
+           "- Say what each person is") + ", with their age: \"a man of about 40\", \"an old woman\", \"a boy of 8\". Never \"a "
         "person\", \"someone\" or \"people\": the image model then picks for itself and draws adults as children. "
         "Everyone is an adult unless the story says they are young.\n"
         + ("" if cast else "- Where you name a shirt, blouse or jacket, name the trousers or skirt and the shoes too: the image model only "
@@ -1090,6 +1094,57 @@ def picture_rules(cast: bool) -> str:
     )
 
 
+WHO = r"(?:man|woman|person|boy|girl|lady|gentleman|guy)"
+GARMENT = (r"(?:shirt|t-shirt|sweater|jacket|coat|blouse|dress|vest|apron|suit|uniform|robe|gown|skirt|trousers|pants|jeans|shorts|"
+           r"overalls|cap|hat|scarf|shawl|cardigan|poncho|boots|shoes|sandals)")
+
+
+def by_name(text: str, cast: list[dict]) -> str:
+    """The cast by their names alone. Their looks are added from the cast, and
+    gemma4 described them again in its own way, whatever it was told: an
+    elderly man in a light blue shirt was also "a man of 50 in a green vest".
+    It also shortened "Marta the baker" to "Marta", who was then drawn
+    without her looks."""
+    names = [c["name"] for c in cast]
+    for name in names:
+        # "Marta" and "the baker", where the cast has "Marta the baker".
+        two = re.fullmatch(r"([A-Z][\w'-]+),? (the .+)", name)
+        if two and not re.search(re.escape(name), text, re.IGNORECASE):
+            for short in two.groups():
+                if sum(bool(re.search(rf"\b{re.escape(short)}\b", n, re.IGNORECASE)) for n in names) == 1:
+                    text, n = re.subn(rf"\b{re.escape(short)}\b(?!'s\b)", lambda _: name, text, flags=re.IGNORECASE if short.startswith("the") else 0)
+                    if n:
+                        break
+    for name in sorted(names, key=len, reverse=True):
+        called = re.escape(name)
+
+        def put(hit: re.Match) -> str:
+            first = hit.start() == 0 or re.search(r"[.!?]\s*$", text[:hit.start()])
+            return name[0].upper() + name[1:] if first else name
+
+        # "a man of about 70 (the old keeper)"
+        text = re.sub(rf"\b(?:an?|the)\s+(?:(?!(?:an?|and|the)\b)[\w-]+\s+){{0,3}}{WHO}\b[^.,;()]*\({called}\)", put, text, flags=re.IGNORECASE)
+        # "the neighbour, a man of 50 in a green vest, shouts". Not "the neighbour, a man of 50 and a girl of 6".
+        said = rf",\s+an?\s+(?:(?!(?:an?|and|the)\b)[\w-]+\s+){{0,3}}{WHO}\s+(?:of|aged|in|with|wearing)\b(?:(?!\band\s+an?\s+(?:[\w-]+\s+){{0,3}}{WHO}\b)[^.,;()])*"
+        text = re.sub(rf"({called}){said}(?:,(?!\s+and\b)|(?=[.;]))", r"\1", text, flags=re.IGNORECASE)
+        # "the neighbour in a green vest"
+        text = re.sub(rf"({called})\s+(?:in|wearing)\s+(?:an?|his|her)\s+(?:[\w-]+\s+){{0,3}}{GARMENT}\b", r"\1", text, flags=re.IGNORECASE)
+    # "The old keeper sits. He wears a grey sweater."
+    kept: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        worn = re.fullmatch(rf"(.+?) (?:wears?|(?:is|are) (?:wearing|dressed in)) ([^.]*\b{GARMENT}\b[^.]*)\.", s, re.IGNORECASE)
+        if worn and not re.search(r"\b(?:and|while|as)\s+[\w-]+s\s+\w", worn.group(2)):
+            about = worn.group(1).lower()
+            # Whoever "he" is was named in the last sentence that names anybody.
+            before = next((k for k in reversed(kept) if not re.match(r"(?:he|she|they)\b", k, re.IGNORECASE)), "")
+            if about in (n.lower() for n in names) or (
+                    about in ("he", "she", "they") and any(n.lower() in before.lower() for n in names)
+                    and not re.search(rf"\b(?:an?|another|two|three)\s+(?:[\w-]+\s+){{0,3}}(?:{WHO}|men|women)\b", before, re.IGNORECASE)):
+                continue
+        kept.append(s)
+    return " ".join(kept)
+
+
 def people_lines(people: list[dict]) -> str:
     return "\n".join(f"- {x['who']}: {x['seen_as']}" for x in people)
 
@@ -1105,8 +1160,9 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
     hint = lambda i: f"\n   (the script's picture for this scene: {pictures[i]})" if pictures and pictures[i] else ""
     numbered = "\n".join(f"{i + 1}. {s}{hint(i)}" for i, s in enumerate(scenes))
     if look == "color":
-        how = ("Name the main color of each important object or piece of clothing (for example a red dress, "
-               "a yellow shirt), so the scene reads at a glance. People are expressive drawn with "
+        how = (("Name the main color of each important object (for example a red suitcase), " if cast else
+                "Name the main color of each important object or piece of clothing (for example a red dress, a yellow shirt), ")
+               + "so the scene reads at a glance. People are expressive drawn with "
                "clear emotions. ")
     else:
         how = "Do not describe colors. "
@@ -1165,6 +1221,7 @@ def write_drawings(ol: Ollama, model: str, title: str, visual: str, scenes: list
             d = x.get("drawing", "").strip()
             if not d:
                 continue
+            d = by_name(d, cast or [])
             listed = [names[n.strip().lower()] for n in x.get("cast") or [] if n.strip().lower() in names]
             # Also catch a name used in the text but left off the list.
             listed += [n for k, n in names.items() if k in d.lower() and n not in listed]
@@ -1353,6 +1410,8 @@ def scene_prompt(sc: dict, cast: list[dict], style: str, motifs: list[str] | Non
     right after their name (so they stay tied to what that person does), how
     any listed motif looks, and the style."""
     text = sc["drawing"]
+    if not sc.get("hand"):
+        text = by_name(text, [c for c in cast if c["name"] in (sc.get("cast") or [])])
     extra = []
     for c in cast:
         if c["name"] not in (sc.get("cast") or []):
@@ -1553,7 +1612,7 @@ def rewrite_drawing(ol: Ollama, model: str, sc: dict, seen: list[str], note: str
             # gemma4 sometimes marks the names it was given: `vallenato accordion`.
             drawing = re.sub(r"[`*]", "", out.get("drawing") or "").strip()
             if drawing:
-                return drawing
+                return by_name(drawing, who)
             why = "an empty answer"
         except (OSError, ValueError, SystemExit) as e:
             why = str(e) or type(e).__name__

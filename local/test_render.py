@@ -1628,6 +1628,55 @@ class Motifs(unittest.TestCase):
         self.assertNotIn("never piano keys", asked[-1], "only the names: the looks go to the image model")
 
 
+class ByName(unittest.TestCase):
+    """An elderly neighbour in a blue shirt was also "a man of 50 in a green vest"."""
+
+    CAST = [{"name": "the neighbour", "look": "Elderly man in a light blue shirt"}, {"name": "the baker", "look": "Woman in a yellow apron"},
+            {"name": "Luis the brother", "look": "Young man in a white t-shirt"}]
+
+    def same(self, *texts):
+        for t in texts:
+            self.assertEqual(render.by_name(t, self.CAST), t)
+
+    def test_a_second_description_goes(self):
+        for said, kept in (
+            ("On the left, the neighbour, a man of about 50 in a green vest, shouts.", "On the left, the neighbour shouts."),
+            ("The baker stares at the neighbour, a man of 50 in a green vest.", "The baker stares at the neighbour."),
+            ("A man of about 70 (the neighbour) hugs a woman of 30 (the baker).", "The neighbour hugs the baker."),
+            ("The baker in a white apron and the neighbour wearing a green vest laugh.", "The baker and the neighbour laugh."),
+            ("The neighbour sits. He wears a grey sweater. He coughs.", "The neighbour sits. He coughs."),
+            ("The neighbour sits. He leans to a radio. He wears a grey sweater.", "The neighbour sits. He leans to a radio."),
+            ("The baker sits. The baker wears a red dress and a hat.", "The baker sits."),
+        ):
+            self.assertEqual(render.by_name(said, self.CAST), kept)
+
+    def test_everybody_else_keeps_theirs(self):
+        self.same("A man of about 50 (the captain) hugs the baker.",
+                  "The captain, a man of 50 in a black coat, hugs the baker.",
+                  "The baker hugs a man of 50 in a black coat. He wears a hat.",
+                  "The captain wears a wet black coat.")
+
+    def test_what_they_do_and_who_is_with_them_stays(self):
+        self.same("The baker, a man of 50 and a girl of 6 dance.",
+                  "The baker, a man of 50 in a hat, and a girl of 6 dance.",
+                  "The baker holds a white apron.",
+                  "The neighbour sits. He wears a hat and plays a drum.",
+                  "The neighbour, a loaf in his hand, runs.")
+
+    def test_half_a_name_is_still_that_person(self):
+        self.assertEqual(render.by_name("On the right, Luis, a man of 25, sleeps.", self.CAST), "On the right, Luis the brother sleeps.")
+        self.assertEqual(render.by_name("The brother sleeps.", self.CAST), "Luis the brother sleeps.")
+        two = [{"name": "Luis the brother", "look": "x"}, {"name": "Pedro the brother", "look": "y"}]
+        self.assertEqual(render.by_name("The brother sleeps.", two), "The brother sleeps.")
+
+    def test_the_image_model_gets_one_description(self):
+        sc = {"drawing": "The neighbour, a man of 50 in a green vest, shouts.", "narration": "n", "cast": ["the neighbour"]}
+        p = render.scene_prompt(sc, self.CAST, render.COLOR_STYLE, [])
+        self.assertIn("The neighbour (Elderly man in a light blue shirt", p)
+        self.assertNotIn("green vest", p)
+        self.assertIn("green vest", render.scene_prompt({**sc, "hand": True}, self.CAST, render.COLOR_STYLE, []))
+
+
 class ToTheFeet(unittest.TestCase):
     """"A man in a blue shirt" was drawn down to the waist."""
 
