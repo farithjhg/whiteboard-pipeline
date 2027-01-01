@@ -8,19 +8,37 @@ import { fileURLToPath } from 'node:url';
 export const RENDER_PY = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'local', 'render.py');
 const expandHome = (p) => (p?.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
 
+// The seed a voice's last test was said from (voice/<name>.json, written by
+// the Voice page). The same seed says a sentence that did not change exactly
+// as before; a new one is another take of every sentence, which sounds like
+// the voice changed when only a word did.
+export function testSeed(cfg, name) {
+  try {
+    const { testSeed: seed } = JSON.parse(fs.readFileSync(path.join(cfg.paths.root, 'voice', `${name}.json`), 'utf8'));
+    return Number.isInteger(seed) ? seed : null;
+  } catch {
+    return null;
+  }
+}
+
 // improveNotes: {scene: note}, scenes the director sends back to the art director.
 // The voice a video is narrated in: its own choice (job.voice: {kind:
 // "clone", name} for a recording on the Voice page, {kind: "system", name}
 // for a Phonon voice), else the channel's (render.clone, else render.voice).
-// Returns the clone settings, or null for a system voice.
+// Returns the clone settings, or null for a system voice. Its seed is the one
+// kept on the Voice page, else that of the voice's last test, so the video
+// sounds like what was heard there. A kept seed is a take of the channel's
+// voice: another voice goes by its own test first.
 export function cloneFor(cfg, voice) {
   const r = cfg.render;
   if (voice?.kind === 'system') return null;
+  const own = r.clone?.refAudio ? path.basename(r.clone.refAudio, '.wav') : null;
   if (voice?.kind === 'clone' && voice.name) {
     const lang = r.clone?.lang ?? (/spanish|español|espanol/i.test(cfg.script?.language ?? '') ? 'es' : 'en');
-    return { ...(r.clone ?? {}), lang, refAudio: `voice/${voice.name}.wav`, refText: `voice/${voice.name}.txt` };
+    const seed = voice.name === own ? r.clone.seed ?? testSeed(cfg, own) : testSeed(cfg, voice.name);
+    return { ...(r.clone ?? {}), seed, lang, refAudio: `voice/${voice.name}.wav`, refText: `voice/${voice.name}.txt` };
   }
-  return r.clone ?? null;
+  return r.clone ? { ...r.clone, seed: r.clone.seed ?? testSeed(cfg, own) } : null;
 }
 
 // In words, for the page and the log.

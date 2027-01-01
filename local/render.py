@@ -30,6 +30,7 @@ import argparse
 import base64
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -1647,6 +1648,20 @@ class Drawer:
 
 # ---------- cloned voice (mlx-audio, in its own Python) ----------
 
+def voice_take(manifest: dict, ref_audio: str, seed: int | None, started: bool) -> int:
+    """The seed a video is narrated from, kept in scenes.json. A video with
+    scenes already spoken (started) goes on with its own, so a scene said
+    again later sounds like the rest, whatever was tested since. Another
+    voice, or a narration that starts over, takes the seed it is given, or
+    draws one."""
+    voice = Path(ref_audio or "").name
+    take = manifest.get("voice_take") or {}
+    if not (started and take.get("voice") == voice and isinstance(take.get("seed"), int)):
+        take = {"voice": voice, "seed": seed if seed is not None else random.randrange(2**24)}
+    manifest["voice_take"] = take
+    return take["seed"]
+
+
 def clone_voices(a, items: list[tuple[int, str, Path]], retry: dict[int, dict] | None = None) -> None:
     """Narrate (n, text, wav) items in the --ref-audio voice with local/tts_clone.py.
     retry: {n: {"seed_offset", "takes"}} for scenes the director sent back."""
@@ -1811,7 +1826,8 @@ def main(argv: list[str] | None = None) -> None:
             drawings = write_drawings(ol, a.model, script["title"], script["visual"], [sc["narration"] for sc in new_body],
                                       a.look, a.motif, cast, a.setting, [sc.get("picture", "") for sc in new_body], people)
             fresh = {key(sc): d for sc, d in zip(new_body, drawings)}
-        manifest = {"title": script["title"], "cast": cast or [], "people": people, "scenes": []}
+        manifest = {"title": script["title"], "cast": cast or [], "people": people,
+                    **({"voice_take": manifest["voice_take"]} if manifest and manifest.get("voice_take") else {}), "scenes": []}
         for i, p in enumerate(planned):
             spec = {k: v for k, v in p.items() if k != "opening"}
             if key(p) in old:
@@ -1866,6 +1882,9 @@ def main(argv: list[str] | None = None) -> None:
             # A scene the director sent back is spoken again from new seeds, with more takes.
             retry = {sc["n"]: {"seed_offset": 100 * sc["voice_retry"], "takes": min(6, getattr(a, "tts_takes", 1) + 2 * sc["voice_retry"])}
                      for sc in missing if sc.get("voice_retry")}
+            spoken = [sc for sc in manifest["scenes"] if not (sc.get("opening") and own.exists())]
+            a.tts_seed = voice_take(manifest, a.ref_audio, a.tts_seed, started=any(sc not in missing for sc in spoken))
+            save()
             clone_voices(a, [(sc["n"], sc["narration"], work / f"scene_{sc['n']:02d}.wav") for sc in missing], retry)
     else:
         for sc in missing:

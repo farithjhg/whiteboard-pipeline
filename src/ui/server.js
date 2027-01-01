@@ -20,14 +20,14 @@ import { planSound, describeSheet, soundProblems, storyBeats, writeSound, readSo
 import { loadLibrary } from '../music.js';
 import { proofread, describeReport } from '../proofread.js';
 import { runCheck } from '../check.js';
-import { renderCommand, runRender, RENDER_PY, liveRender, liveRenders, followRender } from '../renderer.js';
+import { renderCommand, runRender, RENDER_PY, liveRender, liveRenders, followRender, testSeed } from '../renderer.js';
 import { produce, directorSteps } from '../director.js';
 import { voiceChoices, checkVoice, sameVoice } from '../voices.js';
 import { fromAudio, AUDIO } from '../fromAudio.js';
 
 export { renderCommand, RENDER_PY };
 import { Activity, PREFIX as AGENT_PREFIX, addSink, inTask } from '../activity.js';
-import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, testSeed, TTS_CLONE } from './voice.js';
+import { voiceRoutes, runPython, ttsPython, voiceLang, cloneSettings, TTS_CLONE } from './voice.js';
 
 export { ACTIONS, jobDetail };
 

@@ -29,6 +29,23 @@ test('the render speaks in the video\'s own voice, else the channel\'s', () => {
   assert.equal(voiceLabel(cfg, null), 'your voice (mine)');
 });
 
+test('a video is narrated in the take heard last, and another voice never gets the channel\'s seed', () => {
+  const root = tmpDir();
+  fs.mkdirSync(path.join(root, 'voice'));
+  const cfg = makeCfg(root, { render: { python: '/py', clone: { ...CLONE } } });
+  const seed = (voice) => { const a = renderCommand(cfg, 'v1', { voice })[1]; const i = a.indexOf('--tts-seed'); return i < 0 ? null : a[i + 1]; };
+  const voz2 = { kind: 'clone', name: 'voz-2' };
+  assert.equal(seed(null), null, 'never tested');
+  fs.writeFileSync(path.join(root, 'voice', 'mine.json'), JSON.stringify({ testSeed: 11 }));
+  assert.equal(seed(null), '11');
+  assert.equal(seed({ kind: 'clone', name: 'mine' }), '11');
+  cfg.render.clone.seed = 99;
+  assert.equal(seed(null), '99', 'a kept seed comes first');
+  assert.equal(seed(voz2), null, '99 is a take of another voice');
+  fs.writeFileSync(path.join(root, 'voice', 'voz-2.json'), JSON.stringify({ testSeed: 22 }));
+  assert.equal(seed(voz2), '22');
+});
+
 async function setup() {
   const root = tmpDir();
   const cfg = makeCfg(root, { render: { python: process.execPath, voice: 'Hugh' } });

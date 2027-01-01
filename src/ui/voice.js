@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { testSeed } from '../renderer.js';
 
 const LOCAL = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'local');
 export const VOICE_PREP = path.join(LOCAL, 'voice_prep.py');
@@ -46,18 +47,6 @@ export function cloneSettings(cfg) {
     seed: Number.isInteger(c.seed) ? c.seed : null, style: c.style || null,
     mode: c.mode ?? 'hifi', steps: Number.isInteger(c.steps) ? c.steps : null, master: c.master !== false,
   };
-}
-
-// The seed a voice's last test was said from. The same seed says a sentence
-// that did not change exactly as before; a new one is another take of every
-// sentence, which sounds like the voice changed when only a word did.
-export function testSeed(cfg, name) {
-  try {
-    const { testSeed: seed } = JSON.parse(fs.readFileSync(path.join(cfg.paths.root, 'voice', `${name}.json`), 'utf8'));
-    return Number.isInteger(seed) ? seed : null;
-  } catch {
-    return null;
-  }
 }
 
 // Merge keys into render.clone in wbp.config.json (null deletes one).

@@ -1064,6 +1064,44 @@ class EndToEnd(unittest.TestCase):
             render.main(args + ["--improve", "2", "--note", "a bus", "--draw-max", "2"])
         self.assertEqual({f: (work / f).read_bytes() for f in made}, before, "the finished video is untouched")
 
+    def test_a_scene_said_again_stays_in_the_take_of_its_video(self):
+        try:
+            import whiteboard_animator  # noqa: F401
+        except ImportError:
+            self.skipTest("needs whiteboard-animator")
+        FakeOllama.reject_first_drawing = False
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOllama)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        real = render.Drawer
+        render.Drawer = FakeDrawer
+        self.addCleanup(setattr, render, "Drawer", real)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "mine.wav").write_bytes(b"x")
+            fake = d / "helper.py"
+            fake.write_text("import json, pathlib, sys, wave\n"
+                            "job = json.load(sys.stdin)\n"
+                            f"log = pathlib.Path({str(d / 'seeds')!r})\n"
+                            "log.write_text((log.read_text() if log.exists() else '') + f\"{job['seed']}:{len(job['items'])} \")\n"
+                            "for it in job['items']:\n"
+                            "    w = wave.open(it['out'], 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000)\n"
+                            "    w.writeframes(b'\\x00\\x10' * 48000); w.close()\n"
+                            "    print(json.dumps({'out': it['out'], 'seconds': 2.0}), flush=True)\n")
+            helper = render.CLONE_HELPER
+            render.CLONE_HELPER = fake
+            self.addCleanup(setattr, render, "CLONE_HELPER", helper)
+            job = d / "v20261218-abc123"
+            job.mkdir()
+            (job / "script.md").write_text(SCRIPT_MD)
+            args = [str(job), "--ollama", f"http://127.0.0.1:{server.server_address[1]}", "--scene-words", "25", "--quality", "low", "--draw-max", "2",
+                    "--tts", "clone", "--tts-python", sys.executable, "--ref-audio", str(d / "mine.wav"), "--ref-text", "hola"]
+            render.main(args + ["--tts-seed", "7"])
+            n = len(json.loads((job / "local" / "scenes.json").read_text())["scenes"])
+            (job / "local" / "scene_02.wav").unlink()
+            render.main(args + ["--tts-seed", "8"])
+            self.assertEqual((d / "seeds").read_text().split(), [f"7:{n}", "7:1"])
+
     def test_a_voice_stopped_halfway_is_not_kept(self):
         with tempfile.TemporaryDirectory() as d:
             wav = Path(d) / "scene_01.wav"
@@ -1455,6 +1493,25 @@ class DirectorVoice(unittest.TestCase):
             self.assertEqual((job["items"][1]["seed_offset"], job["items"][1]["takes"]), (100, 4))
             self.assertIn(render.AGENT_PREFIX, out.getvalue(), "the helper's steps are passed on to the panel")
             self.assertIn("voice 02: 1.0 s", out.getvalue())
+
+
+class VoiceTake(unittest.TestCase):
+    """One scene said again came back in another take of the voice."""
+
+    def test_a_video_goes_on_in_its_own_take(self):
+        m = {}
+        self.assertEqual(render.voice_take(m, "voice/mine.wav", 7, started=False), 7)
+        self.assertEqual(m["voice_take"], {"voice": "mine.wav", "seed": 7})
+        self.assertEqual(render.voice_take(m, "voice/mine.wav", 8, started=True), 7, "another test since")
+        self.assertEqual(render.voice_take(m, "voice/mine.wav", None, started=True), 7)
+        self.assertEqual(render.voice_take(m, "voice/mine.wav", 8, started=False), 8, "the whole narration again")
+        self.assertEqual(render.voice_take(m, "voice/other.wav", 9, started=True), 9, "another voice")
+
+    def test_without_a_seed_one_is_drawn_and_kept(self):
+        m = {}
+        drawn = render.voice_take(m, "voice/mine.wav", None, started=False)
+        self.assertIsInstance(drawn, int)
+        self.assertEqual(render.voice_take(m, "voice/mine.wav", None, started=True), drawn)
 
 
 class AgentLog(unittest.TestCase):

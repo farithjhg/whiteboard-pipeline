@@ -2092,8 +2092,8 @@ async function voiceView() {
       h('div', { class: 'row' }, STYLES.map((t) => h('button', { type: 'button', class: 'quiet small', onclick: () => { styleIn.value = t; } }, t)))),
     h('p', { class: 'meta', text: v.seed != null
       ? `Seed ${v.seed} is kept: every scene starts from it, so the voice stays the same through the video.`
-      : 'No seed kept yet: tests stay on the take you heard last, but each render draws its own. When a test sounds right, keep its seed.' }),
-    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; each render draws its own') }, 'Forget the seed')),
+      : 'No seed kept yet: tests and new videos stay on the take you heard last. Keep the seed to hold it there whatever you test next.' }),
+    v.seed != null && h('div', { class: 'row' }, h('button', { class: 'quiet small', onclick: () => saveSettings({ seed: null }, 'Seed forgotten; new videos follow your last test') }, 'Forget the seed')),
     h('label', { class: 'row' },
       h('input', { type: 'checkbox', checked: v.master !== false, 'aria-label': 'Polish every clip',
         onchange: (e) => saveSettings({ master: e.target.checked }, e.target.checked ? 'Clips are polished (EQ, de-esser, compressor)' : 'Clips are only levelled') }),
